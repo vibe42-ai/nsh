@@ -88,7 +88,7 @@ libc = "0.2"
 # env_logger's filter alone, without regular expressions.
 env_filter = { version = "2", default-features = false }
 # C functions over macros Rust cannot call (`nsh-platform-apple`'s `os_log_with_type`).
-cc = "1.8"
+cc = "1.2"
 imagesize = "0.15"
 # A GIF's first frame (the size resvg decodes) for the SVG layer budget.
 gif = "0.14"
