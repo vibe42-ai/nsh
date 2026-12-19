@@ -3384,7 +3384,8 @@ mod tests {
     /// character: a variation selector stays with its ideograph, a mark with
     /// its letter; italic emoji are still upright runs. CJK-form quotes and
     /// ellipses go with the Han next to them, an apostrophe between Latin
-    /// letters stays Latin; `〽` with its emoji selector is an emoji.
+    /// letters stays Latin; `〽` with its emoji selector is an emoji; Hangul,
+    /// enclosed or with its tone mark, keeps the text's size.
     #[test]
     fn chinese_and_japanese_clusters_take_the_cjk_size() {
         let cjk = CjkFont {
@@ -3438,6 +3439,18 @@ mod tests {
             .map(|s| (s.start..s.end, s.style.font_size.0))
             .collect();
         assert_eq!(runs, [(0..2, 14.0), (2..4, 7.0)]);
+        let mut t = AttributedText::default();
+        t.push_with_cjk(
+            "\u{3200}\u{3260}\u{AC00}\u{302E}好",
+            ResolvedTextStyle::default(),
+            Some(&cjk),
+        );
+        let runs: Vec<_> = t
+            .spans
+            .iter()
+            .map(|s| (s.start..s.end, s.style.font_size.0))
+            .collect();
+        assert_eq!(runs, [(0..4, 14.0), (4..5, 7.0)]);
     }
 
     #[test]

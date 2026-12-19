@@ -20,14 +20,17 @@ pub fn is_cjk(c: char) -> bool {
 
 /// Characters of Chinese and Japanese text: Han, kana and Bopomofo with
 /// their punctuation, fullwidth and compatibility forms and the ideographic
-/// variation selectors. Not Hangul, and not the symbols a CJK font has
-/// beside a Latin one ([`is_cjk`]'s box drawing, `①`).
+/// variation selectors. Not Hangul (the parenthesized and circled `㈀`, `㉠`
+/// included), and not the symbols a CJK font has beside a Latin one
+/// ([`is_cjk`]'s box drawing, `①`).
 pub fn is_chinese_or_japanese(c: char) -> bool {
     matches!(c as u32,
         0x2E80..=0x2FDF // CJK radicals, Kangxi radicals
         | 0x2FF0..=0x303F // ideographic description, CJK symbols and punctuation
         | 0x3040..=0x312F // kana, Bopomofo
-        | 0x3190..=0x33FF // Kanbun, Bopomofo extended, strokes, enclosed, compatibility
+        | 0x3190..=0x31FF // Kanbun, Bopomofo extended, strokes, katakana extension
+        | 0x3220..=0x325F // parenthesized and circled ideographs and numbers
+        | 0x3280..=0x33FF // circled ideographs and katakana, compatibility
         | 0x3400..=0x4DBF // Han extension A
         | 0x4E00..=0x9FFF // Han
         | 0xF900..=0xFAFF // Han compatibility
@@ -54,6 +57,8 @@ fn is_hangul(c: char) -> bool {
     matches!(c as u32,
         0x1100..=0x11FF // Hangul Jamo
         | 0x3130..=0x318F // Hangul compatibility Jamo
+        | 0x3200..=0x321E // parenthesized Hangul
+        | 0x3260..=0x327F // circled Hangul, the Korean standard symbol
         | 0xA960..=0xA97F // Hangul Jamo extended A
         | 0xAC00..=0xD7FF // Hangul syllables, Jamo extended B
         | 0xFFA0..=0xFFDF // halfwidth Hangul

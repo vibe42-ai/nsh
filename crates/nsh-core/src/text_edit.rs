@@ -393,9 +393,9 @@ fn prev_char(s: &str, at: usize) -> usize {
     s[..at].char_indices().next_back().map_or(0, |(i, _)| i)
 }
 
-/// True when `c` joins the character before it into one cluster: marks,
-/// variation selectors, emoji modifiers and tags, and what follows a
-/// zero-width joiner.
+/// True when `c` joins the character before it into one cluster: marks
+/// (the ideographic and Hangul tone marks included), variation selectors,
+/// emoji modifiers and tags, and what follows a zero-width joiner.
 fn extends(c: char) -> bool {
     matches!(c as u32,
         0x0300..=0x036F
@@ -408,6 +408,7 @@ fn extends(c: char) -> bool {
         | 0x1DC0..=0x1DFF
         | 0x200C..=0x200D
         | 0x20D0..=0x20FF
+        | 0x302A..=0x302F
         | 0x3099..=0x309A
         | 0xFE00..=0xFE0F
         | 0xFE20..=0xFE2F
