@@ -745,6 +745,43 @@ fn is_emoji_presentation(c: &str) -> bool {
         })
 }
 
+/// Whether the cluster `at..end` of `s`, starting with `c`, closes a quote
+/// of `quotes` (a `”` its `“`, a `’` its `‘`, not an apostrophe between two
+/// letters): then whether that quote is in a CJK run. The quotes it closes,
+/// and those opened inside them, are no longer open.
+fn closing_quote(
+    s: &str,
+    at: usize,
+    end: usize,
+    c: char,
+    quotes: &mut Vec<(bool, usize, bool)>,
+) -> Option<bool> {
+    let single = match c {
+        '\u{201D}' => false,
+        '\u{2019}' => {
+            let letter = |c: Option<char>| {
+                c.is_some_and(|c| c.is_alphabetic() && !script::is_chinese_or_japanese(c))
+            };
+            if letter(s[..at].chars().next_back()) && letter(s[end..].chars().next()) {
+                return None;
+            }
+            true
+        }
+        _ => return None,
+    };
+    let i = quotes.iter().rposition(|q| q.0 == single)?;
+    let cjk = quotes.get(i)?.2;
+    quotes.truncate(i);
+    Some(cjk)
+}
+
+/// The open quotes from `start` on are in the CJK run starting there.
+fn open_quotes_in_cjk(quotes: &mut [(bool, usize, bool)], start: usize) {
+    for q in quotes.iter_mut().rev().take_while(|q| q.1 >= start) {
+        q.2 = true;
+    }
+}
+
 /// The length of `s` in UTF-16 units.
 fn utf16_len(s: &str) -> u32 {
     if s.is_ascii() {
@@ -1404,8 +1441,12 @@ impl AttributedText {
     /// CJK symbols an emoji selector makes emoji stay out of it. The
     /// quotes, dashes and ellipses a CJK font draws in its own forms
     /// ([`script::is_cjk_form_punctuation`]) go with the Chinese or Japanese
-    /// text next to them on either side, as CoreText's language ranges tag
-    /// them; between Latin letters (an apostrophe) they stay Latin.
+    /// text next to them on either side, so that a quotation of Chinese
+    /// text, and Chinese punctuation after Latin words, are set in the CJK
+    /// font; between Latin letters (an apostrophe) they stay Latin. A
+    /// closing `”` or `’` goes with the `“` or `‘` it closes, so the two
+    /// quotes of a pair take one font and size: `“config.json”` in Chinese
+    /// text is quoted in the CJK font on both sides.
     fn push_scripts(&mut self, s: &str, style: ResolvedTextStyle, cjk: Option<&CjkFont>) {
         let Some(cjk) = cjk.filter(|_| !s.is_ascii()) else {
             self.push_run(s, style);
@@ -1415,19 +1456,38 @@ impl AttributedText {
         // `punct`: where the punctuation ending a Latin run starts, which
         // joins the Chinese or Japanese text after it.
         let (mut run, mut at, mut in_cjk, mut punct) = (0, 0, false, None);
+        // The open `“` and `‘` (whether `‘`, where, whether in a CJK run).
+        let mut quotes: Vec<(bool, usize, bool)> = Vec::new();
         while at < s.len() {
             let end = crate::text_edit::next_cluster(s, at);
             let first = s[at..].chars().next();
+            let closed = first.and_then(|c| closing_quote(s, at, end, c, &mut quotes));
+            if let Some(quote_cjk) = closed {
+                if quote_cjk && !in_cjk {
+                    let start = punct.take().unwrap_or(at);
+                    self.push_run(&s[run..start], style);
+                    (run, in_cjk) = (start, true);
+                    open_quotes_in_cjk(&mut quotes, start);
+                } else if !quote_cjk && in_cjk {
+                    self.push_run(&s[run..at], set);
+                    (run, in_cjk) = (at, false);
+                } else if !quote_cjk {
+                    punct = None;
+                }
             // `〽️`, `㊗️`: emoji with their selector, drawn by the emoji font.
-            if first.is_some_and(script::is_chinese_or_japanese)
+            } else if first.is_some_and(script::is_chinese_or_japanese)
                 && !is_emoji_presentation(&s[at..end])
             {
                 if !in_cjk {
                     let start = punct.take().unwrap_or(at);
                     self.push_run(&s[run..start], style);
                     (run, in_cjk) = (start, true);
+                    open_quotes_in_cjk(&mut quotes, start);
                 }
             } else if first.is_some_and(script::is_cjk_form_punctuation) {
+                if let Some(c @ ('\u{201C}' | '\u{2018}')) = first {
+                    quotes.push((c == '\u{2018}', at, in_cjk));
+                }
                 if !in_cjk {
                     punct.get_or_insert(at);
                 }
@@ -3451,6 +3511,46 @@ mod tests {
             .map(|s| (s.start..s.end, s.style.font_size.0))
             .collect();
         assert_eq!(runs, [(0..4, 14.0), (4..5, 7.0)]);
+    }
+
+    /// The two quotes of a pair take one font and size, the opening one's;
+    /// an apostrophe between Latin letters closes nothing.
+    #[test]
+    fn a_closing_quote_goes_with_its_opening_one() {
+        let cjk = CjkFont {
+            family: None,
+            size_adjust: 0.5,
+            size_adjust_min: 0.0,
+        };
+        let runs = |s: &str| {
+            let mut t = AttributedText::default();
+            t.push_with_cjk(s, ResolvedTextStyle::default(), Some(&cjk));
+            t.spans
+                .iter()
+                .map(|s| (s.start..s.end, s.style.font_size.0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            runs("无法打开\u{201C}config.json\u{201D}"),
+            [(0..5, 7.0), (5..16, 14.0), (16..17, 7.0)]
+        );
+        assert_eq!(
+            runs("\u{201C}config\u{201D}中文"),
+            [(0..8, 14.0), (8..10, 7.0)]
+        );
+        assert_eq!(
+            runs("\u{201C}ok 中文\u{201D} ok"),
+            [(0..4, 14.0), (4..6, 7.0), (6..10, 14.0)]
+        );
+        assert_eq!(
+            runs("打开\u{2018}don\u{2019}t\u{2019}"),
+            [(0..3, 7.0), (3..8, 14.0), (8..9, 7.0)]
+        );
+        assert_eq!(runs("中文don\u{2019}t"), [(0..2, 7.0), (2..7, 14.0)]);
+        assert_eq!(
+            runs("他说\u{201C}she said \u{2018}好\u{2019}\u{201D}"),
+            [(0..3, 7.0), (3..12, 14.0), (12..16, 7.0)]
+        );
     }
 
     #[test]
