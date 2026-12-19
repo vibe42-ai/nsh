@@ -9,10 +9,11 @@
 //! view that made them (`webkit_uri_scheme_request_get_web_view`). A
 //! request of a web view that does not serve the scheme fails.
 //!
-//! An answer is an HTTP 200 response with its `Content-Type`,
-//! `Content-Length` and `Access-Control-Allow-Origin: *` headers, so a
-//! page's scripts can `fetch` it whatever the page's origin (a page loaded
-//! from HTML has an opaque one) and read its type.
+//! An answer is an HTTP response of its status (200 by default) with its
+//! `Content-Type`, `Content-Length`, `Access-Control-Allow-Origin: *` and
+//! its own headers ([`WebResource::response_headers`]), so a page's
+//! scripts can `fetch` it whatever the page's origin (a page loaded from
+//! HTML has an opaque one) and read its type.
 //!
 //! Each request is kept, on the main thread, until it is answered: an
 //! answer the app gives on the main thread finishes it at once, one given
@@ -194,15 +195,17 @@ fn finish(id: u64, answer: Option<WebResource>) {
     };
     let length = resource.bytes.len();
     let mime_type = resource.mime_type_or_default().to_owned();
+    let status = resource.status_or_default();
+    let list = resource.response_headers();
     let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(resource.bytes));
     let response = URISchemeResponse::new(&stream, length as i64);
-    // WebKit's MIME type, and the header a page's script reads.
+    // WebKit's MIME type, and the headers a page's script reads.
     response.set_content_type(&mime_type);
-    response.set_status(200);
+    response.set_status(status.into());
     let headers = MessageHeaders::new_response();
-    headers.append("Content-Type", &mime_type);
-    headers.append("Content-Length", &length.to_string());
-    headers.append("Access-Control-Allow-Origin", "*");
+    for (name, value) in &list {
+        headers.append(name, value);
+    }
     response.set_http_headers(headers);
     pending.request.finish_with_response(&response);
 }

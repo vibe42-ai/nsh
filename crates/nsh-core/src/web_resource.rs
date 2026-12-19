@@ -23,7 +23,9 @@
 //! answer given after that is dropped.
 //!
 //! The schemes are read when the platform makes the web view, as
-//! `incognito` is: a web view serves the schemes of its first props.
+//! `incognito` is: a web view serves the schemes of its first props. Those
+//! of the embedding app that the app may load ([`crate::host_scheme`])
+//! come after its own, answered for its VM.
 //!
 //! URLs of the form `scheme://host/path` reach the handler as the page
 //! wrote them on every platform. Windows reads a scheme's URLs as it reads
@@ -96,7 +98,8 @@ impl fmt::Debug for WebUrlScheme {
     }
 }
 
-/// What a scheme's URL serves: its bytes and their MIME type.
+/// What a scheme's URL serves: its bytes and their MIME type, with the
+/// status and headers of the response.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WebResource {
@@ -105,6 +108,14 @@ pub struct WebResource {
     pub mime_type: Arc<str>,
     /// The bytes.
     pub bytes: Arc<[u8]>,
+    /// The HTTP status: 0 (the default) is 200, and one outside 200 to 599
+    /// is 500.
+    pub status: u16,
+    /// More response headers (`Content-Security-Policy`, ...); a name that
+    /// is no HTTP token, a value with a control character, and
+    /// `Content-Type` and `Content-Length`, which the type and the bytes
+    /// give, are left out.
+    pub headers: Vec<(String, String)>,
 }
 
 impl WebResource {
@@ -113,7 +124,57 @@ impl WebResource {
         Self {
             mime_type: mime_type.into(),
             bytes: bytes.into(),
+            ..Self::default()
         }
+    }
+
+    /// The status the platform answers with ([`Self::status`]).
+    #[doc(hidden)]
+    pub fn status_or_default(&self) -> u16 {
+        match self.status {
+            0 => 200,
+            status @ 200..=599 => status,
+            _ => 500,
+        }
+    }
+
+    /// The headers the platform answers with, one per name: the type, the
+    /// length, `Access-Control-Allow-Origin: *` unless [`Self::headers`]
+    /// names another, then those of [`Self::headers`] it keeps, a name
+    /// given twice joined with `, `.
+    #[doc(hidden)]
+    pub fn response_headers(&self) -> Vec<(String, String)> {
+        let mut headers = vec![
+            (
+                "Content-Type".to_owned(),
+                self.mime_type_or_default().to_owned(),
+            ),
+            ("Content-Length".to_owned(), self.bytes.len().to_string()),
+        ];
+        let own = |name: &str| ["content-type", "content-length"].contains(&name);
+        for (name, value) in &self.headers {
+            let lower = name.to_ascii_lowercase();
+            if own(&lower) || !crate::host_scheme::valid_header(name, value) {
+                continue;
+            }
+            match headers
+                .iter_mut()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            {
+                Some((_, joined)) => {
+                    joined.push_str(", ");
+                    joined.push_str(value);
+                }
+                None => headers.push((name.clone(), value.clone())),
+            }
+        }
+        if !headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("access-control-allow-origin"))
+        {
+            headers.push(("Access-Control-Allow-Origin".to_owned(), "*".to_owned()));
+        }
+        headers
     }
 
     /// The MIME type the platform answers with:
@@ -182,6 +243,11 @@ impl WebResourceRequest {
     /// went): work for it can stop, and an answer is dropped.
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// The flag [`Self::is_cancelled`] reads.
+    pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancelled.clone()
     }
 
     /// Answers with `resource`.

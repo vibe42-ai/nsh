@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex, mpsc};
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
 
 use super::*;
 use crate::access::{Access, Capabilities};
@@ -244,4 +247,54 @@ fn capabilities_grant_declared_schemes_only() {
         serde_json::json!(["hs-granted", "hs-other"])
     );
     assert_eq!(Capabilities::all().to_json().get("hostSchemes"), None);
+}
+
+#[test]
+fn web_views_get_whole_answers_for_their_vm() {
+    let mut head = HostHead::new(404);
+    head.mime = Some("text/html".into());
+    head.headers = vec![(
+        "Content-Security-Policy".into(),
+        "default-src 'self'".into(),
+    )];
+    let seen = fake("hs-web", head, vec![b"<p>".to_vec(), b"gone</p>".to_vec()]);
+    let vm = VmId::next();
+    let granted = access(
+        serde_json::json!({ "webview": { "hosts": [] }, "hostSchemes": ["hs-web"] }),
+        None,
+    );
+    let schemes = web_schemes(&granted, vm);
+    let scheme = schemes.iter().find(|s| s.scheme() == "hs-web").unwrap();
+    let ask = |method: &str| {
+        let (tx, rx) = mpsc::channel();
+        let (request, _cancel) = crate::web_resource::WebResourceRequest::new(
+            "hs-web://pages/a.html",
+            method,
+            move |answer| {
+                let _ = tx.send(answer);
+            },
+        );
+        scheme.handle(request);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap()
+    };
+    let page = ask("GET");
+    assert_eq!(&*page.bytes, b"<p>gone</p>");
+    assert_eq!((page.status, &*page.mime_type), (404, "text/html"));
+    let headers = page.response_headers();
+    assert!(headers.contains(&(
+        "Content-Security-Policy".into(),
+        "default-src 'self'".into()
+    )));
+    let request = seen.recv().unwrap();
+    assert_eq!((request.requester, request.method), (vm, HostMethod::Get));
+    let head_only = ask("HEAD");
+    assert!(head_only.bytes.is_empty());
+    assert_eq!(seen.recv().unwrap().method, HostMethod::Head);
+
+    let none = access(serde_json::json!({ "webview": { "hosts": [] } }), None);
+    assert!(
+        web_schemes(&none, vm)
+            .iter()
+            .all(|s| s.scheme() != "hs-web")
+    );
 }

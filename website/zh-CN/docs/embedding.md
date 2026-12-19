@@ -201,6 +201,7 @@ view.load(Bundle::source(std::fs::read_to_string("app/bundle.js")?).into());
 - **原生组件**：宿主注册自己的视图（地图、图表）供应用使用（[原生组件](./native-components.md)）。
 - **主题**：宿主用自己的品牌 token 覆盖应用主题（[iOS](./ios.md#theme-overrides)、[Android](./android.md#theme-overrides)）；语言和字号跟随宿主设置（[设备与环境](./device-and-environment.md#in-an-embedding-app)）。
 - **限制与能力**：每个视图中的应用能使用什么（[沙箱与能力](./sandbox-and-capabilities.md)）。
+- **来自宿主的内容**：宿主自己提供的 URL scheme（`myfiles://…`），在第一个视图之前用 Rust 注册，供应用的图片、`fetch` 和 Web 视图加载，每个请求都带有应用所在的 VM（[`hostSchemes`](./sandbox-and-capabilities.md#hostschemes)）。
 - **更新**：Swift、Java/Kotlin 和 GPUI 宿主可以加载下载的[签名包](./signed-packages.md)。
 - **开发**：Dev 版 framework 和 AAR 连接 `nsh dev` 进行热更新（[iOS](./ios.md#development)、[Android](./android.md#development)）。
 

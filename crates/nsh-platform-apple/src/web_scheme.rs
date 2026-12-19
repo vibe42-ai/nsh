@@ -11,8 +11,9 @@
 //! stopped task cancels its request ([`WebResourceRequest::is_cancelled`]),
 //! and so does the web view going (dropping its [`SchemeServer`]).
 //!
-//! An answer is an HTTP 200 response with its `Content-Type`,
-//! `Content-Length` and `Access-Control-Allow-Origin: *`, so a page's
+//! An answer is an HTTP response of its status (200 by default) with its
+//! `Content-Type`, `Content-Length`, `Access-Control-Allow-Origin: *` and
+//! its own headers ([`WebResource::response_headers`]), so a page's
 //! scripts can `fetch` it whatever the page's origin (a page loaded from
 //! HTML has an opaque one). A failure is `NSURLErrorFileDoesNotExist`.
 
@@ -179,23 +180,17 @@ fn finish(task_key: usize, id: u64, answer: Option<WebResource>) {
         fail(task);
         return;
     };
-    let length = NSString::from_str(&resource.bytes.len().to_string());
-    let headers: Retained<NSDictionary<NSString, NSString>> = NSDictionary::from_slices(
-        &[
-            ns_string!("Content-Type"),
-            ns_string!("Content-Length"),
-            ns_string!("Access-Control-Allow-Origin"),
-        ],
-        &[
-            &*NSString::from_str(resource.mime_type_or_default()),
-            &*length,
-            ns_string!("*"),
-        ],
-    );
+    let (names, values): (Vec<_>, Vec<_>) = (resource.response_headers().iter())
+        .map(|(name, value)| (NSString::from_str(name), NSString::from_str(value)))
+        .unzip();
+    let names: Vec<&NSString> = names.iter().map(|n| &**n).collect();
+    let values: Vec<&NSString> = values.iter().map(|v| &**v).collect();
+    let headers: Retained<NSDictionary<NSString, NSString>> =
+        NSDictionary::from_slices(&names, &values);
     let Some(response) = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
         NSHTTPURLResponse::alloc(),
         &kept.url,
-        200,
+        resource.status_or_default() as isize,
         Some(ns_string!("HTTP/1.1")),
         Some(&headers),
     ) else {

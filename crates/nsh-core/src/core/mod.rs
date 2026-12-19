@@ -2531,6 +2531,9 @@ pub struct Core<M: TextEngine> {
     media_files: Arc<crate::access::MediaFiles>,
     /// The VM the app runs in ([`Core::set_vm`]).
     vm: crate::host_scheme::VmId,
+    /// The embedding app's schemes the app's web views serve besides their
+    /// own ([`crate::host_scheme`]): made when the access or the VM is set.
+    host_web_schemes: Vec<crate::web_resource::WebUrlScheme>,
     /// What the check answered for the network images canvases draw, by
     /// source: a canvas checks its images on every draw. Only answers that
     /// depend on nothing but the grant and the base, which clear it when

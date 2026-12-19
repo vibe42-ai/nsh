@@ -16,6 +16,15 @@
 //! and headers, the body in chunks, then the end, from any thread, now or
 //! later. Who asked may stop waiting at any time ([`HostReply::chunk`]
 //! returns `false`): the handler then stops.
+//!
+//! The image loader of the desktops reads a scheme's bytes on its own
+//! threads, within its limits (`image::loader::MAX_BYTES`, its timeout),
+//! and keeps them in memory for the VM that asked only. `fetch` streams the
+//! body and passes a single `Range` on ([`ByteRange`]). Web views get each
+//! granted scheme as one of theirs (`web_resource`), answered whole. iOS
+//! and Android image views, videos, Android's web views and the web
+//! runtime load none: their sources fail with
+//! `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`.
 
 use std::{
     fmt,
@@ -408,6 +417,86 @@ pub fn registered_scheme(url: &str) -> Option<String> {
 #[doc(hidden)]
 pub fn handler(url: &str) -> Option<Arc<dyn HostSchemeHandler>> {
     find(url).map(|(_, handler)| handler)
+}
+
+/// The web view schemes of what `access` grants, each answering for `vm`
+/// with its handler: what a web view of that VM serves besides its own.
+pub(crate) fn web_schemes(
+    access: &crate::access::Access,
+    vm: VmId,
+) -> Vec<crate::web_resource::WebUrlScheme> {
+    let handlers = HANDLERS.read().unwrap_or_else(PoisonError::into_inner);
+    (handlers.iter())
+        .filter(|(scheme, _)| access.allows_host_scheme(scheme))
+        .filter_map(|(scheme, handler)| {
+            let handler = handler.clone();
+            crate::web_resource::WebUrlScheme::new(scheme, move |request| {
+                serve_web(&*handler, request, vm);
+            })
+            .ok()
+        })
+        .collect()
+}
+
+/// The most bytes a web view's answer gathers, as many as the image loader
+/// reads of one source.
+const MAX_WEB_BYTES: usize = 64 << 20;
+
+/// Answers a web view's `request` with `handler`, for `vm`: whole, once the
+/// body ended, failed past [`MAX_WEB_BYTES`].
+fn serve_web(
+    handler: &dyn HostSchemeHandler,
+    request: crate::web_resource::WebResourceRequest,
+    vm: VmId,
+) {
+    let method = match request.method() {
+        m if m.eq_ignore_ascii_case("GET") => HostMethod::Get,
+        m if m.eq_ignore_ascii_case("HEAD") => HostMethod::Head,
+        _ => return request.fail(),
+    };
+    let host_request = HostRequest {
+        url: request.url().to_owned(),
+        method,
+        range: None,
+        requester: vm,
+    };
+    let cancelled = request.cancel_flag();
+    let mut pending = Some(request);
+    let mut head = None;
+    let mut body = Vec::new();
+    let reply = HostReply::with_cancel(cancelled, move |event| {
+        match event {
+            HostEvent::Head(h) => head = Some(h),
+            HostEvent::Chunk(bytes) if method == HostMethod::Get => {
+                if body.len() + bytes.len() <= MAX_WEB_BYTES {
+                    body.extend(bytes);
+                } else if let Some(request) = pending.take() {
+                    log::warn!("web view: {} is over {MAX_WEB_BYTES} bytes", request.url());
+                    request.fail();
+                }
+            }
+            HostEvent::Chunk(_) => {}
+            HostEvent::End => {
+                if let (Some(request), Some(head)) = (pending.take(), head.take()) {
+                    let mut resource = crate::web_resource::WebResource::new(
+                        head.mime.unwrap_or_default(),
+                        std::mem::take(&mut body),
+                    );
+                    resource.status = head.status;
+                    resource.headers = head.headers;
+                    request.respond(resource);
+                }
+            }
+            HostEvent::Failed(message) => {
+                log::debug!("web view: a host scheme request failed: {message}");
+                if let Some(request) = pending.take() {
+                    request.fail();
+                }
+            }
+        }
+        pending.as_ref().is_some_and(|r| !r.is_cancelled())
+    });
+    handler.open(host_request, reply);
 }
 
 #[cfg(test)]

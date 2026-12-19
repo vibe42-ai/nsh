@@ -44,8 +44,8 @@
 //! navigation is under way is cancelled only with the next document or the
 //! web view, never with a new page's request by mistake.
 //!
-//! An answer is an HTTP 200 response with its `Content-Type`,
-//! `Content-Length` and `Access-Control-Allow-Origin: *` headers, whose
+//! An answer is an HTTP response of its status (200 by default) with its
+//! headers ([`WebResource::response_headers`]), whose
 //! bytes WebView2 reads where the app's answer holds them
 //! ([`BytesStream`]). WebView2 has no way to fail a request with a network
 //! error, so a failed or cancelled request is answered 404: an image fails
@@ -202,17 +202,19 @@ impl Pending {
     /// Ends the request with `answer` (`None`: it failed).
     fn finish(self, answer: Option<&WebResource>) {
         let response = match answer {
-            Some(resource) => response(
-                &self.env,
-                Some(resource.bytes.clone()),
-                200,
-                "OK",
-                &format!(
-                    "Content-Type: {}\r\nContent-Length: {}\r\n{CORS}",
-                    resource.mime_type_or_default(),
-                    resource.bytes.len()
-                ),
-            ),
+            Some(resource) => {
+                let status = resource.status_or_default();
+                let headers: Vec<String> = (resource.response_headers().iter())
+                    .map(|(name, value)| format!("{name}: {value}"))
+                    .collect();
+                response(
+                    &self.env,
+                    Some(resource.bytes.clone()),
+                    status.into(),
+                    if status == 200 { "OK" } else { "" },
+                    &headers.join("\r\n"),
+                )
+            }
             None => response(&self.env, None, 404, "Not Found", CORS),
         };
         // SAFETY: WebView2 calls on the held event, on its thread.

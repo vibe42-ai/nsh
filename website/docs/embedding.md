@@ -226,6 +226,9 @@ The same features are on every host view:
   [Android](./android.md#theme-overrides)); locale and font scale follow the host's settings
   ([Device and environment](./device-and-environment.md#in-an-embedding-app)).
 - **Limits and capabilities**: what each view's app may use ([Sandbox and capabilities](./sandbox-and-capabilities.md)).
+- **Content from the host**: URL schemes the host serves itself (`myfiles://…`), registered in Rust before the first
+  view, for the app's images, `fetch` and web views, each request naming the app's VM
+  ([`hostSchemes`](./sandbox-and-capabilities.md#hostschemes)).
 - **Updates**: Swift, Java/Kotlin and GPUI hosts load [signed packages](./signed-packages.md) they download.
 - **Development**: the Dev framework and AAR connect to `nsh dev` for hot updates ([iOS](./ios.md#development),
   [Android](./android.md#development)).

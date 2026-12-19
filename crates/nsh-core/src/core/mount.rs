@@ -743,10 +743,17 @@ impl<M: TextEngine> Core<M> {
             if flags & dirty::NATIVE != 0
                 && let Some(control) = &node.rare().control
             {
-                self.mount.push(MountItem::NativeProps {
-                    id,
-                    props: (**control).clone(),
-                });
+                let mut props = (**control).clone();
+                // The embedding app's schemes, after the web view's own.
+                if let crate::mount::NativeProps::WebView(web) = &mut props {
+                    let host = self.host_web_schemes.iter();
+                    let new: Vec<_> = host
+                        .filter(|h| !web.url_schemes.iter().any(|s| s.scheme() == h.scheme()))
+                        .cloned()
+                        .collect();
+                    web.url_schemes.extend(new);
+                }
+                self.mount.push(MountItem::NativeProps { id, props });
             }
             if flags & dirty::MODAL != 0
                 && let Some(root) = &node.root

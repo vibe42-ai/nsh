@@ -1473,4 +1473,136 @@ mod tests {
         );
         assert_eq!(download_name("", "https://example.test/a/b/"), "download");
     }
+
+    /// The embedding app's scheme reaches a web view as the core sends its
+    /// props: the page and what it loads are asked for the app's VM, and
+    /// the answers' status and headers hold in the page (its
+    /// `Content-Security-Policy` keeps the image from loading, and a
+    /// `fetch` reads the 404 and the handler's own header).
+    #[test]
+    fn web_views_serve_the_embedding_apps_schemes() {
+        use std::sync::{Arc, Mutex};
+
+        use nsh_core::{
+            NativeProp, Op, Prop, ROOT_ID, Tag,
+            host_scheme::{HostHead, HostReply, HostRequest, HostSchemeHandler, VmId},
+        };
+
+        type Asked = Arc<Mutex<Vec<(String, VmId)>>>;
+        struct Pages(Asked);
+        impl HostSchemeHandler for Pages {
+            fn open(&self, request: HostRequest, mut reply: HostReply) {
+                let page = request
+                    .url
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((page.clone(), request.requester));
+                std::thread::spawn(move || {
+                    let vm = request.requester.get().to_string();
+                    let (status, mime, body, header) = match page.as_str() {
+                        "index.html" => (
+                            200,
+                            "text/html",
+                            r#"<img src="hs-gtk://pages/blocked.png"><script src="hs-gtk://pages/a.js"></script>"#,
+                            ("Content-Security-Policy", "img-src 'none'".to_owned()),
+                        ),
+                        "a.js" => (
+                            200,
+                            "text/javascript",
+                            r#"fetch("hs-gtk://pages/missing").then((r) =>
+                                 fetch(`hs-gtk://pages/seen-${r.status}-${r.headers.get("x-vm")}`));"#,
+                            ("x-vm", vm),
+                        ),
+                        _ => (404, "text/plain", "", ("x-vm", vm)),
+                    };
+                    let mut head = HostHead::new(status);
+                    head.mime = Some(mime.into());
+                    head.headers = vec![(header.0.into(), header.1)];
+                    reply.respond(head);
+                    reply.chunk(body.as_bytes().to_vec());
+                    reply.finish();
+                });
+            }
+        }
+
+        let asked = Asked::default();
+        nsh_core::host_scheme::register("hs-gtk", Arc::new(Pages(asked.clone()))).unwrap();
+        let ran = crate::gtk_test::run(move || {
+            if NetworkSession::new_ephemeral().is_err() {
+                eprintln!("no WebKitGTK: skipped");
+                return false;
+            }
+            let vm = VmId::next();
+            let mut core = nsh_core::Core::new(
+                nsh_core::ApproxTextEngine,
+                nsh_core::geometry::size(nsh_core::Points(200.0), nsh_core::Points(200.0)),
+            );
+            core.set_environment(nsh_core::element::Environment {
+                os: nsh_core::platform::Os::Linux,
+                web_views: true,
+                ..Default::default()
+            });
+            core.set_vm(vm);
+            let caps = r#"{ "webview": { "hosts": [] }, "hostSchemes": ["hs-gtk"] }"#;
+            let access = Arc::new(Access {
+                declared: Capabilities::from_json(&serde_json::from_str(caps).unwrap()).unwrap(),
+                granted: None,
+            });
+            core.set_access(access.clone());
+            let src = Some("hs-gtk://pages/index.html".into());
+            for op in [
+                Op::Create {
+                    id: 2,
+                    tag: Tag::WebView,
+                },
+                Op::SetProp {
+                    id: 2,
+                    prop: Prop::Native(NativeProp::Incognito(true)),
+                },
+                Op::SetProp {
+                    id: 2,
+                    prop: Prop::Native(NativeProp::Src(src)),
+                },
+                Op::Insert {
+                    parent: ROOT_ID,
+                    child: 2,
+                    before: None,
+                },
+            ] {
+                core.apply(op).unwrap();
+            }
+            let batch = core.commit().unwrap();
+            let surface = crate::gtk_test::surface();
+            surface.native.set_access(access);
+            crate::gtk_test::apply(&surface, &batch.items);
+            crate::gtk_test::apply(
+                &surface,
+                &[nsh_core::MountItem::Frame {
+                    id: 2,
+                    frame: crate::gtk_test::frame(0.0, 0.0, 200.0, 200.0),
+                }],
+            );
+            let window = crate::gtk_test::show(&surface);
+            let seen = format!("seen-404-{}", vm.get());
+            let found = |page: &str| asked.lock().unwrap().iter().any(|(p, _)| p == page);
+            let loaded = (0..6).any(|_| crate::gtk_test::wait_until(|| found(&seen)));
+            let asked = asked.lock().unwrap().clone();
+            window.destroy();
+            assert!(loaded, "the page did not read its answers: {asked:?}");
+            assert!(
+                asked.iter().all(|(_, requester)| *requester == vm),
+                "{asked:?}"
+            );
+            assert!(!asked.iter().any(|(p, _)| p == "blocked.png"), "{asked:?}");
+            true
+        });
+        if ran.is_none() {
+            eprintln!("no display: skipped");
+        }
+    }
 }

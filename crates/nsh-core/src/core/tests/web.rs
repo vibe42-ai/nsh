@@ -803,3 +803,122 @@ fn allow_navigation_reaches_the_web_view() {
         "{denied:?}"
     );
 }
+
+/// The embedding app's schemes: a web view of an app that may load one
+/// serves it besides its own, answered for the app's VM; a video of one
+/// loads nothing (unavailable), and an image of one the app does not
+/// declare is refused, also for an app without capabilities.
+#[test]
+fn host_schemes_reach_web_views_and_refuse_what_cannot_load_them() {
+    use crate::host_scheme::{HostHead, HostReply, HostRequest, VmId};
+    struct Echo;
+    impl crate::host_scheme::HostSchemeHandler for Echo {
+        fn open(&self, request: HostRequest, mut reply: HostReply) {
+            reply.respond(HostHead::new(200));
+            reply.chunk(request.requester.get().to_string().into_bytes());
+            reply.finish();
+        }
+    }
+    crate::host_scheme::register("hs-core", Arc::new(Echo)).unwrap();
+    let source = |uri: &str| {
+        Prop::Source(Some(ImageSource {
+            uri: uri.into(),
+            size: None,
+            scales: ImageScales::NONE,
+            data: None,
+        }))
+    };
+    let made = |c: &mut Core<FakeEngine>, id, tag, prop| {
+        apply(
+            c,
+            vec![
+                Op::Create { id, tag },
+                Op::Listen {
+                    id,
+                    event: EventKind::Error,
+                    enabled: true,
+                },
+                Op::SetProp { id, prop },
+                Op::Insert {
+                    parent: ROOT_ID,
+                    child: id,
+                    before: None,
+                },
+            ],
+        );
+    };
+    let codes = |c: &mut Core<FakeEngine>| -> Vec<(NodeId, String)> {
+        let code = |fields: &[(&str, crate::PayloadValue)]| {
+            fields.iter().find_map(|(k, v)| match v {
+                crate::PayloadValue::Str(code) if *k == "code" => Some(code.to_string()),
+                _ => None,
+            })
+        };
+        js_events(c)
+            .into_iter()
+            .filter_map(|e| match e {
+                (id, EventKind::Error, EventPayload::Map(fields)) => Some((id, code(&fields)?)),
+                _ => None,
+            })
+            .collect()
+    };
+    let desktop = || crate::element::Environment {
+        os: crate::platform::Os::MacOs,
+        web_views: true,
+        ..Default::default()
+    };
+
+    let vm = VmId::next();
+    let mut c = core();
+    c.set_environment(desktop());
+    c.set_vm(vm);
+    c.set_access(Arc::new(crate::access::Access {
+        declared: crate::access::Capabilities::from_json(
+            &serde_json::json!({ "webview": { "hosts": [] }, "hostSchemes": ["hs-core"] }),
+        )
+        .unwrap(),
+        granted: None,
+    }));
+    let page = Prop::Native(NativeProp::Src(Some("hs-core://pages/index.html".into())));
+    made(&mut c, 2, Tag::WebView, page);
+    made(&mut c, 3, Tag::Image, source("hs-core://a/b.png"));
+    let video = Prop::Native(NativeProp::Src(Some("hs-core://a/v.mp4".into())));
+    made(&mut c, 4, Tag::Video, video);
+    let batch = c.commit().unwrap();
+    assert_eq!(
+        web_source(&batch, 2),
+        Some(crate::WebSource::Uri("hs-core://pages/index.html".into()))
+    );
+    let schemes = batch.items.iter().find_map(|i| match i {
+        MountItem::NativeProps {
+            id: 2,
+            props: crate::NativeProps::WebView(p),
+        } => Some(p.url_schemes.clone()),
+        _ => None,
+    });
+    let schemes = schemes.unwrap();
+    let scheme = schemes.iter().find(|s| s.scheme() == "hs-core").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (request, _cancel) =
+        crate::web_resource::WebResourceRequest::new("hs-core://pages/a.png", "GET", move |a| {
+            tx.send(a).unwrap();
+        });
+    scheme.handle(request);
+    let answer = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(&*answer.unwrap().bytes, vm.get().to_string().as_bytes());
+    assert_eq!(
+        codes(&mut c),
+        [(4, "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM".to_owned())]
+    );
+
+    let mut c = core();
+    c.set_environment(desktop());
+    made(&mut c, 2, Tag::Image, source("hs-core://a/b.png"));
+    c.commit().unwrap();
+    assert_eq!(codes(&mut c), [(2, "ERR_ACCESS_DENIED".to_owned())]);
+    assert!(
+        c.denied
+            .iter()
+            .any(|m| m.contains("capabilities.hostSchemes"))
+    );
+}

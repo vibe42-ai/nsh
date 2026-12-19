@@ -245,3 +245,10 @@ as written, so the embedder decides what each VM may read and NSH resolves nothi
 loads here (a video; an image of the iOS or Android views; a web view on Android or the web runtime) fails in the
 core with `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`. A consumer asks `host_scheme::handler(url)` with the VM it serves
 and answers its own requests from the reply's events, behind the same grant.
+
+The consumers: images read the schemes through the shared loader (`images.md`); `fetch` through `Net::host`, after
+`Net::request` refused an undeclared scheme before the unrestricted shortcut (GET and HEAD, one `Range` passed on
+as `ByteRange`, the handler's status and headers as given, its chunks streamed, an abort cancelling the
+`HostReply`); web views get each granted scheme as a `WebUrlScheme` the core adds to their props as they go out
+(`Core::host_web_schemes`), answered whole with its status and headers (`WebResource::status`, `headers`, a
+`Content-Security-Policy` among them), at most 64 MiB.

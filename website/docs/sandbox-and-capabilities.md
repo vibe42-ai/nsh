@@ -149,6 +149,7 @@ An app declares what it may reach outside its VM in `nsh.json`:
     "application": true,
     "homeDir": true,
     "host": ["getUserInfo", "bridge.*"],
+    "hostSchemes": ["myfiles"],
     "openUrl": { "schemes": ["https", "mailto"] },
     "windows": { "kinds": ["normal", "dialog", "panel"], "max": 4 }
   }
@@ -382,6 +383,53 @@ if (host.available()) {
 
 `host.available()` is true on platforms that embed a host; elsewhere `host.call` rejects with `code`
 `"ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"`.
+
+### `hostSchemes`
+
+`hostSchemes` lists the URL schemes the embedding app serves itself that the app may load: with
+`"hostSchemes": ["myfiles"]`, `<Image src="myfiles://docs/a.png">`, `fetch("myfiles://docs/a.pdf")` and, with
+`webview`, `<WebView src="myfiles://docs/index.html">` and the page's own `myfiles:` resources come from the
+embedding app. A scheme is never granted by default, also for an app without `"capabilities"`, and the host's
+grant can narrow the list. A URL of a scheme the embedding app serves but the app does not declare is refused
+(`ERR_ACCESS_DENIED`); other URLs are unaffected.
+
+The embedding app registers each scheme in Rust before it shows any app. Its handler gets the URL as written and the
+VM of the app that asks, and answers from any thread with a status, headers and the body in chunks:
+
+```rust
+use std::sync::Arc;
+use nsh_core::host_scheme::{self, HostHead, HostReply, HostRequest, HostSchemeHandler};
+
+struct Files;
+
+impl HostSchemeHandler for Files {
+    fn open(&self, request: HostRequest, mut reply: HostReply) {
+        std::thread::spawn(move || {
+            // What this VM may read is the embedding app's decision.
+            let Some(bytes) = my_store::read(request.requester.get(), &request.url) else {
+                reply.respond(HostHead::new(404));
+                return reply.finish();
+            };
+            let mut head = HostHead::new(200);
+            head.mime = Some("image/png".into());
+            head.length = Some(bytes.len() as u64);
+            if reply.respond(head) && reply.chunk(bytes) {
+                reply.finish();
+            }
+        });
+    }
+}
+
+host_scheme::register("myfiles", Arc::new(Files))?;
+```
+
+`fetch` gets GET and HEAD, the request's `Range` header as one range (`request.range`), and the status and headers
+as the handler gives them (`206`, `404`, `416`, ...), its body streamed; aborting the request cancels the reply
+(`reply.chunk` returns `false`). Images load through the shared image loader of macOS, Windows, Linux, GPUI and the
+terminal, within its size limit and timeout, kept in memory for the asking app alone. Web views on iOS, macOS,
+Linux and Windows serve each granted scheme to their pages, answered whole with the handler's status and headers
+(a `Content-Security-Policy` applies to the page). Videos, the iOS and Android image views, Android's and the web
+runtime's web views do not load these URLs: the element's `onError` reports `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`.
 
 ### What a refusal looks like
 

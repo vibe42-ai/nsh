@@ -133,6 +133,7 @@ release 构建（所有并非从开发服务器加载的代码）在加载时会
     "application": true,
     "homeDir": true,
     "host": ["getUserInfo", "bridge.*"],
+    "hostSchemes": ["myfiles"],
     "openUrl": { "schemes": ["https", "mailto"] },
     "windows": { "kinds": ["normal", "dialog", "panel"], "max": 4 }
   }
@@ -323,6 +324,51 @@ if (host.available()) {
 
 在嵌入了宿主的平台上 `host.available()` 为 true；在其他平台上 `host.call` 会以 `code`
 `"ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"` reject。
+
+### `hostSchemes`
+
+`hostSchemes` 列出嵌入应用自己提供、应用可以加载的 URL scheme：声明 `"hostSchemes": ["myfiles"]` 后，
+`<Image src="myfiles://docs/a.png">`、`fetch("myfiles://docs/a.pdf")`，以及（同时声明 `webview` 时）
+`<WebView src="myfiles://docs/index.html">` 和页面自己的 `myfiles:` 资源都由嵌入应用提供。scheme 从不默认授予，
+没有 `"capabilities"` 的应用也一样；宿主的授权可以缩小这个列表。嵌入应用提供了、但应用没有声明的 scheme 的 URL
+会被拒绝（`ERR_ACCESS_DENIED`）；其他 URL 不受影响。
+
+嵌入应用在显示任何应用之前用 Rust 注册每个 scheme。处理函数拿到原样的 URL 和发起请求的应用所在的 VM，
+可以在任意线程上用状态码、响应头和分块的正文作答：
+
+```rust
+use std::sync::Arc;
+use nsh_core::host_scheme::{self, HostHead, HostReply, HostRequest, HostSchemeHandler};
+
+struct Files;
+
+impl HostSchemeHandler for Files {
+    fn open(&self, request: HostRequest, mut reply: HostReply) {
+        std::thread::spawn(move || {
+            // 这个 VM 能读什么由嵌入应用决定。
+            let Some(bytes) = my_store::read(request.requester.get(), &request.url) else {
+                reply.respond(HostHead::new(404));
+                return reply.finish();
+            };
+            let mut head = HostHead::new(200);
+            head.mime = Some("image/png".into());
+            head.length = Some(bytes.len() as u64);
+            if reply.respond(head) && reply.chunk(bytes) {
+                reply.finish();
+            }
+        });
+    }
+}
+
+host_scheme::register("myfiles", Arc::new(Files))?;
+```
+
+`fetch` 支持 GET 和 HEAD，请求的 `Range` 头按单个范围传给处理函数（`request.range`），状态码和响应头按处理函数给出的
+原样返回（`206`、`404`、`416` 等），正文以流的形式到达；中止请求会取消应答（`reply.chunk` 返回 `false`）。图片通过
+macOS、Windows、Linux、GPUI 和终端共用的图片加载器读取，遵守它的大小上限和超时，只在内存中为发起请求的应用保留。
+iOS、macOS、Linux 和 Windows 上的 Web 视图向页面提供每个获准的 scheme，用处理函数的状态码和响应头整体作答
+（`Content-Security-Policy` 对页面生效）。视频、iOS 和 Android 的图片视图，以及 Android 和 Web 运行时的 Web 视图
+不加载这些 URL：元素的 `onError` 报告 `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`。
 
 ### 被拒绝时的表现
 
