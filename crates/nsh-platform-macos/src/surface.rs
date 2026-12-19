@@ -435,6 +435,9 @@ pub(crate) struct Surface {
     /// The roots the app's `<Image>` files are read under
     /// ([`nsh_engine::Engine::media_files`]).
     pub(crate) media_files: RefCell<Arc<nsh_core::access::MediaFiles>>,
+    /// The VM of the running app ([`nsh_engine::Engine::vm`]): what its
+    /// images are read for from the embedding app's schemes.
+    pub(crate) vm: std::cell::Cell<nsh_core::host_scheme::VmId>,
     /// The window's chrome: title bar, menus ([`crate::chrome`]).
     pub(crate) chrome: crate::chrome::Chrome,
     /// What is held of the main window: its policies, title bar and look
@@ -556,6 +559,7 @@ impl Surface {
             media_session: Default::default(),
             image_cache: RefCell::new(None),
             media_files: RefCell::default(),
+            vm: Default::default(),
             native: Default::default(),
             keymap: Default::default(),
             keyboard: Default::default(),
@@ -673,6 +677,7 @@ impl Surface {
                 // The app's downloaded images go through its disk cache.
                 crate::image::set_disk_cache(self, engine.image_cache());
                 *self.media_files.borrow_mut() = engine.media_files();
+                self.vm.set(engine.vm());
                 // The test moves its clock through the engine.
                 #[cfg(feature = "dev")]
                 if let Some(model) = &*self.test_model.borrow() {

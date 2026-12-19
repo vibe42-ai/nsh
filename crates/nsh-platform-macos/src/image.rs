@@ -154,6 +154,7 @@ fn context(surface: &Surface, uri: &str) -> Context {
             .then(|| surface.image_cache.borrow().clone())
             .flatten(),
         transport: None,
+        requester: surface.vm.get(),
     }
 }
 

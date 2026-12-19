@@ -5,8 +5,10 @@
 //!
 //! - **Locations**: an `http(s)` URL, a file, an `asset:/` URI (a file or the
 //!   dev server's URL by the surface's [`AssetBase`], or the engine's
-//!   reader), or bytes in memory (a `data:` URI, a blob). One source key
-//!   names a location everywhere ([`Location::key`]).
+//!   reader), a URL of the embedding app's schemes ([`crate::host_scheme`],
+//!   read for one VM and never kept on disk), or bytes in memory (a `data:`
+//!   URI, a blob). One source key names a location everywhere
+//!   ([`Location::key`]).
 //! - **Dedup**: one read per source key in flight; later requests wait on it.
 //! - **Pools**: reads and downloads ([`DOWNLOADS`] at once, [`PER_HOST`] to
 //!   one host) apart from decodes ([`decoders`]), so a slow network never
@@ -166,6 +168,10 @@ pub struct Context {
     /// How remote images download: `None`, the process's
     /// ([`set_transport`]), else ureq.
     pub transport: Option<Arc<dyn Transport>>,
+    /// The VM whose images these are: the URLs of the embedding app's
+    /// schemes ([`crate::host_scheme`]) that its access grants are read for
+    /// it; no VM (the default) reads none.
+    pub requester: crate::host_scheme::VmId,
 }
 
 /// One download a [`Transport`] makes.
@@ -227,6 +233,7 @@ impl std::fmt::Debug for Context {
             .field("read_asset", &self.read_asset.is_some())
             .field("disk", &self.disk)
             .field("transport", &self.transport.is_some())
+            .field("requester", &self.requester)
             .finish_non_exhaustive()
     }
 }
@@ -242,8 +249,14 @@ impl Context {
     }
 
     /// Where `uri` points ([`resolve`]); an `asset:/` URI with no base,
-    /// through [`Self::read_asset`].
+    /// through [`Self::read_asset`]; a URL of the embedding app's schemes,
+    /// for [`Self::requester`] when [`Self::access`] grants it.
     pub fn resolve(&self, uri: &str) -> Option<Location> {
+        if let Some(scheme) = crate::host_scheme::registered_scheme(uri) {
+            let granted = self.access.allows_host_scheme(&scheme);
+            let vm = self.requester;
+            return (granted && vm.get() != 0).then(|| Location::Host(uri.to_owned(), vm));
+        }
         if uri.starts_with("asset:/")
             && self.asset_base.is_none()
             && let Some(read) = &self.read_asset
@@ -284,6 +297,9 @@ pub enum Location {
     Memory(Arc<str>, ImageData),
     /// An `asset:/` URI the engine reads.
     Asset(String, ReadAsset),
+    /// A URL of the embedding app's schemes, read for a VM
+    /// ([`crate::host_scheme`]).
+    Host(String, crate::host_scheme::VmId),
 }
 
 impl std::fmt::Debug for Location {
@@ -294,6 +310,7 @@ impl std::fmt::Debug for Location {
             Location::Data(uri) => f.debug_tuple("Data").field(&uri.len()).finish(),
             Location::Memory(uri, _) => f.debug_tuple("Memory").field(uri).finish(),
             Location::Asset(uri, _) => f.debug_tuple("Asset").field(uri).finish(),
+            Location::Host(url, vm) => f.debug_tuple("Host").field(url).field(vm).finish(),
         }
     }
 }
@@ -315,13 +332,15 @@ impl Location {
             Location::Memory(uri, _) => uri.to_string(),
             // An engine's reader resolves for that engine's app alone.
             Location::Asset(uri, read) => format!("{uri}#{}", reader_id(read)),
+            // What the embedding app gave one VM is not another's.
+            Location::Host(url, vm) => format!("{url}#vm{}", vm.get()),
         }
     }
 
     /// The URI's file name density (`logo@2x.png` → 2; 1 without).
     pub fn density(&self) -> f32 {
         match self {
-            Location::Url(uri) | Location::Asset(uri, _) => density(uri),
+            Location::Url(uri) | Location::Asset(uri, _) | Location::Host(uri, _) => density(uri),
             Location::File(path) => density(&path.to_string_lossy()),
             Location::Data(_) | Location::Memory(..) => 1.0,
         }
@@ -964,7 +983,75 @@ fn read(
         Location::Url(url) => {
             fetch(url, context, cancelled, progress).map_err(|e| format!("{url}: {e}"))
         }
+        Location::Host(url, vm) => read_host(url, *vm, MAX_BYTES, cancelled, progress)
+            .map(ImageData::from)
+            .map_err(|e| format!("{url}: {e}")),
     }
+}
+
+/// How often a read of the embedding app's scheme looks whether it was
+/// cancelled.
+const HOST_POLL: Duration = Duration::from_millis(50);
+
+/// Reads the body of a GET of `url`, a URL of the embedding app's scheme,
+/// for `vm` (blocking, on a read thread): at most `max` bytes, within
+/// [`TIMEOUT`], until `cancelled` is set; `progress(loaded, total)` hears
+/// it arrive. A status other than a success is an error.
+fn read_host(
+    url: &str,
+    vm: crate::host_scheme::VmId,
+    max: u64,
+    cancelled: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Vec<u8>, String> {
+    use crate::host_scheme::{HostEvent, HostReply, HostRequest};
+    let handler = crate::host_scheme::handler(url).ok_or("no handler serves this scheme")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (reply, cancel) = HostReply::new(move |event| tx.send(event).is_ok());
+    handler.open(HostRequest::new(url, vm), reply);
+    let deadline = Instant::now() + TIMEOUT;
+    let mut total = 0;
+    let mut body = Vec::new();
+    let result = loop {
+        if cancelled.load(Ordering::Relaxed) {
+            break Err("cancelled".to_owned());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break Err("timed out".to_owned());
+        }
+        let event = match rx.recv_timeout(left.min(HOST_POLL)) {
+            Ok(event) => event,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                break Err("no answer".to_owned());
+            }
+        };
+        match event {
+            HostEvent::Head(head) if !(200..300).contains(&head.status) => {
+                break Err(format!("status {}", head.status));
+            }
+            HostEvent::Head(head) => {
+                total = head.length.unwrap_or(0);
+                if total > max {
+                    break Err(format!("larger than {max} bytes"));
+                }
+            }
+            HostEvent::Chunk(bytes) => {
+                if (body.len() + bytes.len()) as u64 > max {
+                    break Err(format!("larger than {max} bytes"));
+                }
+                body.extend(bytes);
+                progress(body.len() as u64, total);
+            }
+            HostEvent::End => break Ok(std::mem::take(&mut body)),
+            HostEvent::Failed(message) => break Err(message),
+        }
+    };
+    if result.is_err() {
+        cancel.cancel();
+    }
+    result
 }
 
 /// Reads `location`'s bytes here and now (blocking; the engine's bundled

@@ -711,6 +711,120 @@ fn density_ignores_remote_query_and_fragment() {
     assert_eq!(density("asset:/a/b?1@2x.png"), 2.0);
 }
 
+/// The embedding app's handler for the loader's tests: it answers each VM
+/// with its own bytes, in two chunks, or (`slow`) waits until cancelled.
+struct HostImages {
+    asked: Mutex<mpsc::Sender<crate::host_scheme::VmId>>,
+    cancelled: Mutex<mpsc::Sender<()>>,
+}
+
+impl crate::host_scheme::HostSchemeHandler for HostImages {
+    fn open(
+        &self,
+        request: crate::host_scheme::HostRequest,
+        mut reply: crate::host_scheme::HostReply,
+    ) {
+        let _ = self.asked.lock().unwrap().send(request.requester);
+        let cancelled = self.cancelled.lock().unwrap().clone();
+        std::thread::spawn(move || {
+            if request.url.contains("missing") {
+                reply.respond(crate::host_scheme::HostHead::new(404));
+                return reply.finish();
+            }
+            reply.respond(crate::host_scheme::HostHead::new(200));
+            if request.url.contains("slow") {
+                while !reply.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let _ = cancelled.send(());
+                return;
+            }
+            reply.chunk(b"vm".to_vec());
+            reply.chunk(request.requester.get().to_string().into_bytes());
+            reply.finish();
+        });
+    }
+}
+
+#[test]
+fn host_scheme_images_load_for_their_vm_alone() {
+    use crate::host_scheme::VmId;
+    let loader = own_loader();
+    let (asked, asks) = mpsc::channel();
+    let (cancelled, cancels) = mpsc::channel();
+    let handler = HostImages {
+        asked: Mutex::new(asked),
+        cancelled: Mutex::new(cancelled),
+    };
+    crate::host_scheme::register("hs-images", Arc::new(handler)).unwrap();
+    let granted = Arc::new(Access {
+        declared: crate::access::Capabilities::from_json(
+            &serde_json::json!({ "hostSchemes": ["hs-images"] }),
+        )
+        .unwrap(),
+        granted: None,
+    });
+    let context = |requester| Context {
+        access: granted.clone(),
+        requester,
+        ..Context::default()
+    };
+    let (one, two) = (VmId::next(), VmId::next());
+    let read = |context: &Context, uri: &str| {
+        let (tx, rx) = mpsc::channel();
+        let ticket = loader.read(
+            context.resolve(uri).unwrap(),
+            context,
+            Priority::Normal,
+            None,
+            Box::new(move |r| tx.send(r.map(|b| b.to_vec())).unwrap()),
+        );
+        (ticket, rx)
+    };
+    let (ticket, rx) = read(&context(one), "hs-images://a/b.png");
+    assert_eq!(next(&rx), Ok(format!("vm{}", one.get()).into_bytes()));
+    drop(ticket);
+    assert_eq!(next(&asks), one);
+    // Kept for that VM: read again from memory, asking nothing.
+    let (_kept, rx) = read(&context(one), "hs-images://a/b.png");
+    assert_eq!(
+        rx.try_recv(),
+        Ok(Ok(format!("vm{}", one.get()).into_bytes()))
+    );
+    // Another VM's own: asked again, for it.
+    let (_other, rx) = read(&context(two), "hs-images://a/b.png");
+    assert_eq!(next(&rx), Ok(format!("vm{}", two.get()).into_bytes()));
+    assert_eq!(next(&asks), two);
+    assert!(asks.try_recv().is_err());
+    // Nothing for no VM, or an app that does not declare the scheme.
+    assert!(
+        context(VmId::default())
+            .resolve("hs-images://a/b.png")
+            .is_none()
+    );
+    let undeclared = Context {
+        requester: one,
+        ..Context::default()
+    };
+    assert!(undeclared.resolve("hs-images://a/b.png").is_none());
+    // Given up, the handler hears it.
+    let (ticket, _rx) = read(&context(one), "hs-images://a/slow.png");
+    assert_eq!(next(&asks), one);
+    drop(ticket);
+    next(&cancels);
+    // Within the limit, and a success only.
+    let never = AtomicBool::new(false);
+    let mut heard = Vec::new();
+    let small = read_host("hs-images://a/c.png", one, 2, &never, &mut |l, t| {
+        heard.push((l, t))
+    });
+    assert_eq!(small.unwrap_err(), "larger than 2 bytes");
+    assert_eq!(heard, [(2, 0)]);
+    let missing = read_host("hs-images://a/missing.png", one, 64, &never, &mut |_, _| {});
+    assert_eq!(missing.unwrap_err(), "status 404");
+    assert!(asks.try_iter().all(|vm| vm == one));
+}
+
 /// A PNG header of `w`×`h` (all `imagesize` reads).
 fn png(w: u32, h: u32) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();

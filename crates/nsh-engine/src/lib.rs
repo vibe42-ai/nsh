@@ -3371,6 +3371,7 @@ impl<M: TextEngine + 'static> Driver<M> {
             disk: resources.image_cache,
             // The platform's, if it set one ([`nsh_core::image::loader::set_transport`]).
             transport: None,
+            requester: resources.vm,
         });
         core.set_storage(app_storage(&config));
         core.set_data_dir(data_dir(&config));

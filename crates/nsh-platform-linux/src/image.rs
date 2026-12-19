@@ -114,6 +114,7 @@ fn context(surface: &Surface, uri: &str) -> Context {
             .then(|| surface.image_cache.borrow().clone())
             .flatten(),
         transport: None,
+        requester: surface.vm.get(),
     }
 }
 
@@ -125,7 +126,7 @@ pub(crate) fn menu_icon(surface: &Surface, source: &ImageSource) -> Option<gio::
         Location::Memory(_, data) => Some(gio::BytesIcon::new(&glib::Bytes::from(&*data)).upcast()),
         Location::File(path) => Some(gio::FileIcon::new(&gio::File::for_path(path)).upcast()),
         Location::Url(url) => Some(gio::FileIcon::new(&gio::File::for_uri(&url)).upcast()),
-        Location::Data(_) | Location::Asset(..) => None,
+        Location::Data(_) | Location::Asset(..) | Location::Host(..) => None,
     }
 }
 

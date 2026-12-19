@@ -431,6 +431,7 @@ impl AppView {
                 // The app's downloaded images go through its disk cache.
                 disk: engine.image_cache(),
                 transport: None,
+                requester: engine.vm(),
             },
         );
         self.surface.engine = Some(engine);
