@@ -413,3 +413,28 @@ fn an_unhandled_back_goes_back_in_the_window_it_named() {
     assert_eq!(backs(named), [tools]);
     assert_eq!(backs(EventPayload::None), [ROOT_ID]);
 }
+
+/// A back press naming a window released since (JS's fallback, when the
+/// press crossed the window's close) goes back nowhere and is no invalid
+/// op.
+#[test]
+fn a_back_naming_a_released_window_does_nothing() {
+    let mut c = core();
+    while c.commit().is_some() {}
+    let back = Op::Command {
+        id: 4_000_000,
+        command: Command::Back,
+    };
+    assert_eq!(c.apply(back), Ok(()));
+    assert!(c.commit().is_none_or(|batch| {
+        !batch.items.iter().any(|i| {
+            matches!(
+                i,
+                MountItem::Command {
+                    command: Command::Back,
+                    ..
+                }
+            )
+        })
+    }));
+}

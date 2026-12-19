@@ -483,6 +483,12 @@ impl<M: TextEngine> Core<M> {
                 self.answer_scroll_position(id, call);
                 Ok(())
             }
+            // A back press naming a window released since (it crossed the
+            // window's close): nothing to go back in.
+            Op::Command {
+                id,
+                command: Command::Back,
+            } if self.key(id).is_err() => Ok(()),
             // A window's attributes go into its record, sent once per
             // commit; opening one is checked and resolved here.
             Op::Command {
