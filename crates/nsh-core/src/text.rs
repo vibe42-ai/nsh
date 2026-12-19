@@ -1400,7 +1400,8 @@ impl AttributedText {
 
     /// Appends `s` with `style`, its clusters of Chinese and Japanese text
     /// in `cjk`'s font and size: a cluster goes with its first character,
-    /// so marks and variation selectors stay with what they modify. The
+    /// so marks and variation selectors stay with what they modify, and the
+    /// CJK symbols an emoji selector makes emoji stay out of it. The
     /// quotes, dashes and ellipses a CJK font draws in its own forms
     /// ([`script::is_cjk_form_punctuation`]) go with the Chinese or Japanese
     /// text next to them on either side, as CoreText's language ranges tag
@@ -1417,7 +1418,10 @@ impl AttributedText {
         while at < s.len() {
             let end = crate::text_edit::next_cluster(s, at);
             let first = s[at..].chars().next();
-            if first.is_some_and(script::is_chinese_or_japanese) {
+            // `〽️`, `㊗️`: emoji with their selector, drawn by the emoji font.
+            if first.is_some_and(script::is_chinese_or_japanese)
+                && !is_emoji_presentation(&s[at..end])
+            {
                 if !in_cjk {
                     let start = punct.take().unwrap_or(at);
                     self.push_run(&s[run..start], style);
@@ -3380,7 +3384,7 @@ mod tests {
     /// character: a variation selector stays with its ideograph, a mark with
     /// its letter; italic emoji are still upright runs. CJK-form quotes and
     /// ellipses go with the Han next to them, an apostrophe between Latin
-    /// letters stays Latin.
+    /// letters stays Latin; `〽` with its emoji selector is an emoji.
     #[test]
     fn chinese_and_japanese_clusters_take_the_cjk_size() {
         let cjk = CjkFont {
@@ -3422,6 +3426,18 @@ mod tests {
             .map(|s| (s.start..s.end, s.style.font_size.0))
             .collect();
         assert_eq!(runs, [(0..4, 7.0), (4..8, 14.0)]);
+        let mut t = AttributedText::default();
+        t.push_with_cjk(
+            "\u{303D}\u{FE0F}\u{303D}好",
+            ResolvedTextStyle::default(),
+            Some(&cjk),
+        );
+        let runs: Vec<_> = t
+            .spans
+            .iter()
+            .map(|s| (s.start..s.end, s.style.font_size.0))
+            .collect();
+        assert_eq!(runs, [(0..2, 14.0), (2..4, 7.0)]);
     }
 
     #[test]
