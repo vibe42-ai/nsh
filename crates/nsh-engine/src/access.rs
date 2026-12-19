@@ -39,6 +39,15 @@ pub(crate) fn refused(method: &str, url: &str) -> Refused {
     }
 }
 
+/// The refusal of `method` `url`, a URL of the embedding app's `scheme`.
+pub(crate) fn refused_scheme(method: &str, url: &str, scheme: &str) -> Refused {
+    let advice = nsh_core::access::host_scheme_advice(scheme);
+    Refused {
+        message: format!("fetch {method} {url} is not granted: {advice}"),
+        url: url.to_owned(),
+    }
+}
+
 /// A request the engine follows through its redirects.
 #[derive(Debug)]
 pub(crate) struct Followed {

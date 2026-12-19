@@ -485,3 +485,188 @@ fn rust_components_fetch_through_the_platform_network() {
     // they are, and the platform follows their redirects.
     assert_eq!(*follows.lock().unwrap(), [true, true]);
 }
+
+/// The embedding app's `hs-fetch:` scheme: `/a.txt` is `0123456789`, in
+/// three chunks or the range asked for; `/missing` is a 404; `/slow` waits
+/// until it is cancelled.
+struct HostFiles {
+    asked: Arc<Mutex<Vec<nsh_core::host_scheme::HostRequest>>>,
+    cancelled: Arc<Mutex<Vec<String>>>,
+}
+
+impl nsh_core::host_scheme::HostSchemeHandler for HostFiles {
+    fn open(
+        &self,
+        request: nsh_core::host_scheme::HostRequest,
+        mut reply: nsh_core::host_scheme::HostReply,
+    ) {
+        use nsh_core::host_scheme::HostHead;
+        self.asked.lock().unwrap().push(request.clone());
+        let cancelled = self.cancelled.clone();
+        std::thread::spawn(move || {
+            let file = b"0123456789";
+            let mut head = HostHead::new(200);
+            head.mime = Some("text/plain".into());
+            head.total = Some(10);
+            head.headers = vec![("x-vm".into(), request.requester.get().to_string())];
+            if request.url.ends_with("/slow") {
+                reply.respond(head);
+                while !reply.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                cancelled.lock().unwrap().push(request.url);
+                return;
+            }
+            if request.url.ends_with("/missing") {
+                reply.respond(HostHead::new(404));
+                return reply.finish();
+            }
+            let chunks: Vec<&[u8]> = match request.range {
+                Some(range) if range.start >= 10 => {
+                    head.status = 416;
+                    vec![]
+                }
+                Some(range) => {
+                    let end = range.end.unwrap_or(9).min(9) as usize;
+                    head.status = 206;
+                    vec![&file[range.start as usize..=end]]
+                }
+                None => vec![&file[..4], &file[4..8], &file[8..]],
+            };
+            head.length = Some(chunks.iter().map(|c| c.len() as u64).sum());
+            reply.respond(head);
+            for chunk in chunks {
+                std::thread::sleep(Duration::from_millis(5));
+                reply.chunk(chunk.to_vec());
+            }
+            reply.finish();
+        });
+    }
+}
+
+const HOST_SCHEME_APP: &str = r#"
+import { mount, signal, Text } from "nsh";
+const text = signal("loading");
+const show = (r) => r.text().then((t) =>
+  `${r.status} ${r.headers.get("content-type")} ${r.headers.get("content-range")} ${r.headers.get("x-vm")} ${t}`);
+const chunks = async (r) => {
+  const reader = r.body.getReader();
+  let n = 0;
+  for (;;) { const { done } = await reader.read(); if (done) return `chunks ${n}`; n++; }
+};
+const slow = new AbortController();
+fetch("hs-fetch://files/slow", { signal: slow.signal }).catch((e) => console.log(e.name));
+Promise.all([
+  fetch("hs-fetch://files/a.txt").then(show),
+  fetch("hs-fetch://files/a.txt", { headers: { Range: "bytes=2-5" } }).then(show),
+  fetch("hs-fetch://files/a.txt", { headers: { Range: "bytes=50-" } })
+    .then((r) => `${r.status} ${r.headers.get("content-range")}`),
+  fetch("hs-fetch://files/missing").then((r) => `${r.status} ${r.ok}`),
+  fetch("hs-fetch://files/a.txt", { method: "HEAD" })
+    .then((r) => r.text().then((t) => `${r.status} ${r.headers.get("content-length")} [${t}]`)),
+  fetch("hs-fetch://files/a.txt").then(chunks),
+  fetch("hs-undeclared://files/a.txt").then(() => "fetched", (e) => `${e.name} ${e.code}`),
+]).then((r) => { text.set(r.join(" | ")); slow.abort(); });
+mount(() => <Text>{text()}</Text>);
+"#;
+
+/// `fetch` of a scheme the embedding app serves: its status and headers as
+/// it gave them (a range's 206 and 416, a 404), the body as it streams, a
+/// `Range` passed on, the app's VM named, an abort passed on, and a scheme
+/// the app does not declare refused.
+#[test]
+fn fetch_reaches_the_embedding_apps_scheme() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let cancelled = Arc::new(Mutex::new(Vec::new()));
+    let files = Arc::new(HostFiles {
+        asked: asked.clone(),
+        cancelled: cancelled.clone(),
+    });
+    nsh_core::host_scheme::register("hs-fetch", files.clone()).unwrap();
+    nsh_core::host_scheme::register("hs-undeclared", files).unwrap();
+    let dir = std::env::temp_dir().join(format!("nsh-fetch-host-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("App.tsx");
+    std::fs::write(&entry, HOST_SCHEME_APP).unwrap();
+    let bundle = nsh_bundler::bundle(&nsh_bundler::BundleOptions {
+        entry,
+        minify: false,
+        split: false,
+        ui_sets: vec![nsh_base::registry().into()],
+        ..Default::default()
+    })
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let config = EngineConfig {
+        // SAFETY: compiled just now by this runtime.
+        app: nsh_engine::App::Js(
+            unsafe { Bundle::bytecode(nsh_js::compile_bytecode(&bundle.code, false).unwrap()) }
+                .with_capabilities_json(Some(r#"{ "hostSchemes": ["hs-fetch"] }"#))
+                .unwrap(),
+        ),
+        viewport: Size::new(px(320.0), px(480.0)),
+        trace: false,
+        content_culling: false,
+        network: None,
+        websocket: None,
+        refuse_connections: None,
+        filesystem: None,
+        assets: None,
+        environment: Default::default(),
+        header_heights: (nsh_core::Points(44.0), nsh_core::Points(96.0)),
+        limits: nsh_engine::Limits::default(),
+        ui_sets: Vec::new(),
+        runtime: None,
+        support_dir: None,
+        cache: nsh_engine::CacheOptions::off(),
+        storage: None,
+        clock: Default::default(),
+        context: Default::default(),
+        pinned: Default::default(),
+        clipboard: None,
+        host: Default::default(),
+        picker: None,
+        audio: None,
+        windows: None,
+        login_item: None,
+        data_dir: None,
+    };
+    let engine = Engine::start(config, || ApproxTextEngine, Sink(tx)).unwrap();
+    let vm = engine.vm().get();
+    assert_ne!(vm, 0);
+    assert_eq!(
+        texts(&rx.recv_timeout(Duration::from_secs(5)).unwrap()),
+        ["loading"]
+    );
+    let result = texts(&rx.recv_timeout(Duration::from_secs(5)).unwrap()).join("");
+    let parts: Vec<&str> = result.split(" | ").collect();
+    assert_eq!(
+        parts,
+        [
+            format!("200 text/plain null {vm} 0123456789").as_str(),
+            format!("206 text/plain bytes 2-5/10 {vm} 2345").as_str(),
+            "416 bytes */10",
+            "404 false",
+            "200 10 []",
+            "chunks 3",
+            "TypeError ERR_ACCESS_DENIED",
+        ],
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while cancelled.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "not cancelled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*cancelled.lock().unwrap(), ["hs-fetch://files/slow"]);
+    let asked = asked.lock().unwrap();
+    assert!(asked.iter().all(|r| r.requester == engine.vm()));
+    assert!(asked.iter().all(|r| r.url.starts_with("hs-fetch:")));
+    let ranges: Vec<_> = asked.iter().filter_map(|r| r.range).collect();
+    assert_eq!(
+        ranges,
+        [
+            nsh_core::host_scheme::ByteRange::new(2, Some(5)),
+            nsh_core::host_scheme::ByteRange::new(50, None)
+        ]
+    );
+}

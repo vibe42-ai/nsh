@@ -3575,6 +3575,7 @@ impl<M: TextEngine + 'static> Driver<M> {
                 tasks: Vec::new(),
                 abandoned: Vec::new(),
                 access: access.clone(),
+                vm: resources.vm,
                 hops: 0,
                 assets: config.assets.clone(),
                 #[cfg(not(target_arch = "wasm32"))]
@@ -4578,6 +4579,8 @@ struct Net {
     abandoned: Vec<u32>,
     /// What the app may reach.
     access: Arc<nsh_core::access::Access>,
+    /// The VM whose requests these are, to the embedding app's schemes.
+    vm: nsh_core::host_scheme::VmId,
     /// Hops started so far (the id of the next).
     hops: u64,
     /// Where requests of `asset:/` URLs are answered from
@@ -4619,6 +4622,23 @@ impl FetchTask for AssetTask {
     fn finish(&mut self) {}
     fn pause(&mut self, _: bool) {}
     fn cancel(self: Box<Self>) {}
+}
+
+/// The task of a request to the embedding app's scheme: dropping it tells
+/// the handler nobody waits any more.
+struct HostTask(nsh_core::host_scheme::HostCancel);
+
+impl FetchTask for HostTask {
+    fn send(&mut self, _: Vec<u8>) {}
+    fn finish(&mut self) {}
+    fn pause(&mut self, _: bool) {}
+    fn cancel(self: Box<Self>) {}
+}
+
+impl Drop for HostTask {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 /// Whether `url` names a bundled file (`asset:/…`, the scheme in any case,
@@ -4734,8 +4754,20 @@ impl Net {
     }
 
     /// Makes `who`'s request, if the app may (else why not). Bundled files
-    /// are the app's own: their requests need no capability.
+    /// are the app's own: their requests need no capability. The embedding
+    /// app's schemes need `hostSchemes`, also without capabilities.
     fn request(&mut self, who: Requester, mut request: HttpRequest) -> Result<(), access::Refused> {
+        if let Some(scheme) = nsh_core::host_scheme::registered_scheme(&request.url) {
+            if !self.access.allows_host_scheme(&scheme) {
+                return Err(access::refused_scheme(
+                    &request.method,
+                    &request.url,
+                    &scheme,
+                ));
+            }
+            self.host(who, request);
+            return Ok(());
+        }
         if is_asset(&request.url) {
             self.asset(who, request);
             return Ok(());
@@ -4786,6 +4818,75 @@ impl Net {
                 reading: false,
             },
         );
+    }
+
+    /// Asks the embedding app's handler of the scheme for `who`'s request,
+    /// for this VM: its URL as written, its `Range` read as one range. Its
+    /// status and headers make the response; its chunks stream as they
+    /// come.
+    fn host(&mut self, who: Requester, request: HttpRequest) {
+        use nsh_core::host_scheme::{ByteRange, HostEvent, HostMethod, HostReply, HostRequest};
+        self.hops += 1;
+        let hop = self.hops;
+        let fail = |tx: &Sender<Message>, message: String| {
+            let _ = tx.send(Message::Fetch(
+                who,
+                hop,
+                Box::new(FetchEvent::Failed(message)),
+            ));
+        };
+        let method = match request.method.as_str() {
+            "GET" => HostMethod::Get,
+            "HEAD" => HostMethod::Head,
+            method => {
+                let url = &request.url;
+                return fail(
+                    &self.tx,
+                    format!("{method} {url}: the scheme answers GET and HEAD"),
+                );
+            }
+        };
+        let Some(handler) = nsh_core::host_scheme::handler(&request.url) else {
+            return fail(&self.tx, format!("{}: no handler serves it", request.url));
+        };
+        let range = (request.headers.iter())
+            .find(|(name, _)| name.eq_ignore_ascii_case("range"))
+            .and_then(|(_, value)| ByteRange::parse(value));
+        let mut asked = HostRequest::new(request.url.clone(), self.vm);
+        asked.method = method;
+        asked.range = range;
+        let (tx, notify, url) = (self.tx.clone(), self.notify.clone(), request.url);
+        let (reply, cancel) = HostReply::new(move |event| {
+            let event = match event {
+                HostEvent::Head(head) if !(200..=599).contains(&head.status) => {
+                    FetchEvent::Failed(format!("{url}: status {} answers nothing", head.status))
+                }
+                HostEvent::Head(head) => FetchEvent::Head(HttpHead {
+                    status: head.status,
+                    headers: head.http_headers(range),
+                    url: url.clone(),
+                    ..HttpHead::default()
+                }),
+                HostEvent::Chunk(_) if method == HostMethod::Head => return true,
+                HostEvent::Chunk(bytes) => FetchEvent::Data(bytes),
+                HostEvent::End => FetchEvent::End,
+                HostEvent::Failed(message) => FetchEvent::Failed(format!("{url}: {message}")),
+            };
+            let sent = tx.send(Message::Fetch(who, hop, Box::new(event))).is_ok();
+            notify.wake();
+            sent
+        });
+        self.inflight.insert(
+            who,
+            Inflight {
+                task: Box::new(HostTask(cancel)),
+                hop,
+                followed: None,
+                asset: None,
+                reading: false,
+            },
+        );
+        handler.open(asked, reply);
     }
 
     /// Answers `who`'s request of a bundled file (an `asset:/` URL) from

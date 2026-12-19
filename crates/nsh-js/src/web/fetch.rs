@@ -1515,8 +1515,10 @@ fn start_fetch(cx: Ctx, input: Raw, init: Raw) -> R<V> {
             let r = local_response(cx, &url, b.bytes().to_vec(), &mime)?;
             return js::resolved(cx, r.raw());
         }
-        // The engine answers `asset:` from the host's assets.
+        // The engine answers `asset:` from the host's assets, and the
+        // embedding app's schemes from its handlers.
         "http" | "https" | "asset" => {}
+        _ if nsh_core::host_scheme::registered_scheme(&url).is_some() => {}
         other => {
             return js::rejected(
                 cx,
