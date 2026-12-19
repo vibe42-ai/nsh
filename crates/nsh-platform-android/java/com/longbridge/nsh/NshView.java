@@ -1085,6 +1085,7 @@ public class NshView extends FrameLayout {
             // `network()`: the process's default network.
             network.kind, network.expensive ? 1 : 0, network.constrained ? 1 : 0,
             hostUiScale,
+            crossWindowBlurOff() ? 1 : 0,
         }, dark, locale.toLanguageTag(), timeZone,
                 // The user's list (an app's own language first, Android 13's
                 // per-app language included), after the embedding app's own.
@@ -1279,6 +1280,20 @@ public class NshView extends FrameLayout {
     private final android.view.accessibility.AccessibilityManager.TouchExplorationStateChangeListener screenReader =
             enabled -> publishEnvironment(getRootWindowInsets());
 
+    /** Cross-window blur turning on or off (Android 12 on): `reduceTransparency()`. */
+    private final java.util.function.Consumer<Boolean> crossWindowBlur =
+            enabled -> publishEnvironment(getRootWindowInsets());
+
+    /**
+     * Whether windows draw no blur behind them (`reduceTransparency()`): the user, battery saver or the device
+     * turned cross-window blur off. Android before 12 has no such setting.
+     */
+    private boolean crossWindowBlurOff() {
+        if (Build.VERSION.SDK_INT < 31) return false;
+        android.view.WindowManager windows = getContext().getSystemService(android.view.WindowManager.class);
+        return windows != null && !windows.isCrossWindowBlurEnabled();
+    }
+
     /** The host's additional safe-area insets (px: top, right, bottom, left). */
     private int[] additional = new int[4];
 
@@ -1411,6 +1426,10 @@ public class NshView extends FrameLayout {
         firstLayoutInWindow = true;
         getViewTreeObserver().addOnTouchModeChangeListener(keyboardFocus);
         accessibility().addTouchExplorationStateChangeListener(screenReader);
+        if (Build.VERSION.SDK_INT >= 31) {
+            android.view.WindowManager windows = getContext().getSystemService(android.view.WindowManager.class);
+            if (windows != null) windows.addCrossWindowBlurEnabledListener(getContext().getMainExecutor(), crossWindowBlur);
+        }
         Activity activity = activity(getContext());
         if (activity != null) {
             Lifecycles lifecycles = Lifecycles.of(activity);
@@ -1454,6 +1473,10 @@ public class NshView extends FrameLayout {
         // The window it goes back with, if any, has another dispatcher: attached again, the view registers there.
         releaseBackCallback();
         accessibility().removeTouchExplorationStateChangeListener(screenReader);
+        if (Build.VERSION.SDK_INT >= 31) {
+            android.view.WindowManager windows = getContext().getSystemService(android.view.WindowManager.class);
+            if (windows != null) windows.removeCrossWindowBlurEnabledListener(crossWindowBlur);
+        }
         if (Lifecycles.registered != null) Lifecycles.registered.views.remove(this);
         AppFocus.FOCUS.unlisten(appFocusChanged);
         AppFocus.FOCUS.set(this, false);

@@ -1748,6 +1748,9 @@ pub struct EnvironmentPins {
     /// Whether the user asked for less motion
     /// (`Environment::reduce_motion`).
     pub reduce_motion: Option<bool>,
+    /// Whether the user asked for less transparency
+    /// (`Environment::reduce_transparency`).
+    pub reduce_transparency: Option<bool>,
     /// The text size relative to the default (`Environment::font_scale`).
     pub font_scale: Option<f32>,
     /// The embedding app's interface zoom (`Environment::ui_scale`).
@@ -1783,6 +1786,9 @@ impl EnvironmentPins {
         }
         if let Some(reduce_motion) = self.reduce_motion {
             environment.reduce_motion = reduce_motion;
+        }
+        if let Some(reduce) = self.reduce_transparency {
+            environment.reduce_transparency = reduce;
         }
         if let Some(scale) = self.ui_scale {
             environment.ui_scale = nsh_core::platform::clamp_ui_scale(scale);
@@ -5561,6 +5567,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
         accent_color: env.accent_color,
         font_scale: env.font_scale,
         reduce_motion: env.reduce_motion,
+        reduce_transparency: env.reduce_transparency,
         screen_reader: env.screen_reader,
         reads_active_descendants: env.reads_active_descendants,
         keyboard_cues: env.keyboard_cues,
@@ -5615,6 +5622,7 @@ fn class_environment(env: &Environment) -> nsh_core::tailwind::ClassEnvironment 
             Os::MacOs | Os::Windows | Os::Linux => nsh_core::tailwind::Platform::Other,
         },
         reduce_motion: env.reduce_motion,
+        reduce_transparency: env.reduce_transparency,
         pointer: if env.desktop() {
             nsh_core::tailwind::Pointer::Fine
         } else {

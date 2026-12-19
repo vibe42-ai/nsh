@@ -472,6 +472,11 @@ pub struct Environment {
     /// The user asked for less motion (iOS Reduce Motion, Android's
     /// animator duration scale at 0).
     pub reduce_motion: bool,
+    /// The user asked for less transparency, or the system draws no blur
+    /// behind windows: Reduce Transparency on macOS and iOS, transparency
+    /// effects off on Windows, `prefers-reduced-transparency` on the web,
+    /// cross-window blur off on Android. Linux and the terminal report none.
+    pub reduce_transparency: bool,
     /// Device pixels per point.
     pub pixel_ratio: f32,
     /// A screen reader runs (VoiceOver, TalkBack).
@@ -694,6 +699,7 @@ impl Default for Environment {
             ui_scale: 1.0,
             rtl: false,
             reduce_motion: false,
+            reduce_transparency: false,
             pixel_ratio: 1.0,
             screen_reader: false,
             reads_active_descendants: false,
