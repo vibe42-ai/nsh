@@ -378,8 +378,10 @@ tint.set(Some(AdaptiveColor::rgb(0x5080ff, 0x5080ff)));
 On macOS, `macos={{ backdrop: { material, blending, state } }}` selects an `NSVisualEffectView` material of its
 own, with or without a blur. `material` is one of `"titlebar"`, `"selection"`, `"menu"`, `"popover"` (the
 default), `"sidebar"`, `"headerView"`, `"sheet"`, `"windowBackground"`, `"hudWindow"`,
-`"fullScreenUI"`, `"toolTip"`, `"contentBackground"`, `"underWindowBackground"` or
-`"underPageBackground"`; `blending` is `"withinWindow"` (the default) or `"behindWindow"`; `state` is
+`"fullScreenUI"`, `"toolTip"`, `"contentBackground"`, `"underWindowBackground"`,
+`"underPageBackground"` or `"plain"`, which is no material: the `backdropFilter` blur by its own radius and
+untinted, as on the other platforms (the materials blur by AppKit's radius and tint), within the window, and
+nothing without a blur; `blending` is `"withinWindow"` (the default) or `"behindWindow"`; `state` is
 `"followsWindowActiveState"`, `"active"` (the default) or `"inactive"`. An explicit backdrop wins over
 `glassEffect` and `backdropFilter`; without it, macOS keeps the glass on macOS 26 and later and the blur
 elsewhere. Rust uses `.macos_backdrop(backdrop)` with a `MacOsBackdrop` (the struct is `#[non_exhaustive]`: start from

@@ -1022,6 +1022,11 @@ pub enum MacOsBackdropMaterial {
     UnderWindowBackground,
     /// The material under a page's background.
     UnderPageBackground,
+    /// No material: the view's `backdropFilter` blur alone, by its own
+    /// radius and untinted, as CSS draws it (the other materials blur by a
+    /// radius of AppKit's and tint); nothing without a blur. It blurs what
+    /// is behind it in the window whatever `blending` says.
+    Plain,
 }
 
 /// `NSVisualEffectBlendingMode`: what a [`MacOsBackdrop`] blurs.

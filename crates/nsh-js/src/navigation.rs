@@ -256,6 +256,9 @@ export interface DialogProps extends DialogHostProps {
   backdropClass?: string;
   /** Finds the backdrop in tests and `nsh test --trace`. */
   backdropTestID?: string;
+  /** The backdrop's `macos` props: `{ backdrop: { material: "plain" } }`
+   * blurs what is behind it by its `backdrop-blur` radius, untinted. */
+  backdropMacos?: MacOSProps;
   children?: JSX.Element;
   ios?: IOSDialogHostProps;
   android?: AndroidDialogHostProps;
@@ -1369,6 +1372,7 @@ unsafe extern "C" fn modal_run(
                     "backdropClass",
                     "backdropStyle",
                     "backdropTestID",
+                    "backdropMacos",
                     "onInsets",
                     "onOpen",
                     "onClose",
@@ -1588,7 +1592,7 @@ unsafe extern "C" fn dialog_role(
 }
 
 /// The backdrop: a view filling the dialog behind the popup, with the
-/// app's `backdropClass` and `backdropStyle` and no look of its own; a
+/// app's `backdropClass`, `backdropStyle` and `backdropMacos` and no look of its own; a
 /// press on it is a close attempt (`"backdropPress"`).
 unsafe extern "C" fn backdrop_part(
     cx: *mut JsContext,
@@ -1616,6 +1620,10 @@ unsafe extern "C" fn backdrop_part(
         let test_id = reader(cx, props, "backdropTestID");
         let r = dom::bind_prop_with(cx, view, "testID", test_id);
         free(cx, test_id);
+        r?;
+        let macos = reader(cx, props, "backdropMacos");
+        let r = dom::bind_prop_with(cx, view, "macos", macos);
+        free(cx, macos);
         r?;
         // SAFETY: the three data values, which the function keeps dups of.
         let press = native(cx, backdrop_press, 0, unsafe {

@@ -436,8 +436,9 @@ pub(crate) fn has_backdrop(style: &ViewStyle) -> bool {
 
 /// What draws a view's backdrop: `macos={{ backdrop }}` wins (an
 /// `NSVisualEffectView` of that material, blending and state, with or
-/// without a blur filter), then glass where AppKit has it (macOS 26), then
-/// the `backdropFilter` blur (a [`PlainBlur`] when a mask is over it).
+/// without a blur filter; the `plain` material is the blur's own
+/// [`PlainBlur`]), then glass where AppKit has it (macOS 26), then the
+/// `backdropFilter` blur (a [`PlainBlur`] when a mask is over it).
 ///
 /// `glass_available` says whether this Mac has `NSGlassEffectView`: the
 /// class is looked up at run time, so an older macOS keeps the blur, as
@@ -448,8 +449,12 @@ fn backdrop_kind(
     masked: bool,
     glass_available: bool,
 ) -> Option<BackdropKind> {
-    if style.macos_backdrop.is_some() {
-        return Some(BackdropKind::Material);
+    match style.macos_backdrop {
+        Some(b) if b.material == MacOsBackdropMaterial::Plain => {
+            return (radius > 0.0).then_some(BackdropKind::Plain);
+        }
+        Some(_) => return Some(BackdropKind::Material),
+        None => {}
     }
     if style.glass_effect != GlassEffect::None && glass_available {
         return Some(BackdropKind::Glass);
@@ -483,6 +488,8 @@ fn visual_effect_material(material: MacOsBackdropMaterial) -> NSVisualEffectMate
             NSVisualEffectMaterial::UnderWindowBackground
         }
         MacOsBackdropMaterial::UnderPageBackground => NSVisualEffectMaterial::UnderPageBackground,
+        // The view a `PlainBlur` strips (`backdrop_kind` routes it there).
+        MacOsBackdropMaterial::Plain => NSVisualEffectMaterial::Popover,
     }
 }
 
@@ -2587,6 +2594,18 @@ mod tests {
         assert_eq!(
             backdrop_kind(&glass, 12.0, true, true),
             Some(BackdropKind::Material)
+        );
+        backdrop.material = MacOsBackdropMaterial::Plain;
+        glass.macos_backdrop = Some(backdrop);
+        assert_eq!(
+            backdrop_kind(&glass, 4.0, false, true),
+            Some(BackdropKind::Plain),
+            "plain: the blur at its own radius, unmasked too"
+        );
+        assert_eq!(
+            backdrop_kind(&glass, 0.0, false, true),
+            None,
+            "plain draws nothing without a blur"
         );
 
         let mut tinted = ViewStyle {

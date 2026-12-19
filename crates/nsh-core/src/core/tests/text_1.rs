@@ -1822,6 +1822,7 @@ fn macos_backdrop_decodes_and_survives_restyling() {
             "underPageBackground",
             MacOsBackdropMaterial::UnderPageBackground,
         ),
+        ("plain", MacOsBackdropMaterial::Plain),
     ] {
         let prop = decode(HostTestValue::object([(
             "material",
