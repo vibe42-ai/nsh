@@ -1474,10 +1474,13 @@ impl AttributedText {
                 } else if !quote_cjk {
                     punct = None;
                 }
-            // `〽️`, `㊗️`: emoji with their selector, drawn by the emoji font.
-            } else if first.is_some_and(script::is_chinese_or_japanese)
-                && !is_emoji_presentation(&s[at..end])
-            {
+            } else if first.is_some_and(|c| {
+                // `〽️`, `㊗️`: emoji with their selector, drawn by the emoji
+                // font. A lone character is none: no Chinese or Japanese
+                // character has emoji presentation.
+                script::is_chinese_or_japanese(c)
+                    && (end - at == c.len_utf8() || !is_emoji_presentation(&s[at..end]))
+            }) {
                 if !in_cjk {
                     let start = punct.take().unwrap_or(at);
                     self.push_run(&s[run..start], style);
@@ -3551,6 +3554,20 @@ mod tests {
             runs("他说\u{201C}she said \u{2018}好\u{2019}\u{201D}"),
             [(0..3, 7.0), (3..12, 14.0), (12..16, 7.0)]
         );
+    }
+
+    /// Single characters skip the emoji check of Chinese and Japanese text,
+    /// which holds as long as none of them has emoji presentation.
+    #[test]
+    fn no_chinese_or_japanese_character_is_an_emoji_alone() {
+        let mut buf = [0; 4];
+        let emoji: Vec<char> = (0..=char::MAX as u32)
+            .filter_map(char::from_u32)
+            .filter(|&c| {
+                script::is_chinese_or_japanese(c) && is_emoji_presentation(c.encode_utf8(&mut buf))
+            })
+            .collect();
+        assert_eq!(emoji, Vec::<char>::new());
     }
 
     #[test]
