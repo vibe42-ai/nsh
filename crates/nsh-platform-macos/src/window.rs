@@ -492,6 +492,9 @@ pub(crate) struct AppWindow {
     /// The title bar area last reported to the app.
     title_bar_area: Cell<Option<Edges<Points>>>,
     showing: Cell<Showing>,
+    /// It closed by itself ([`dismiss`]) and was not shown since: it waits
+    /// for the app to remove its root.
+    closed: Cell<bool>,
     /// The app called `focus()` while it waited for its first frame
     /// (`Window.open(..).focus()`): it shows focused.
     focus_requested: Cell<bool>,
@@ -856,6 +859,16 @@ pub(crate) fn is_window(surface: &Surface, id: NodeId) -> bool {
         .windows
         .try_borrow()
         .is_ok_and(|windows| windows.contains_key(&id))
+}
+
+/// Whether window `id` is on the screen (or minimized) and did not close
+/// by itself: a back queued before it closed or hid finds it gone.
+pub(crate) fn shows(surface: &Surface, id: NodeId) -> bool {
+    let closed = surface
+        .windows
+        .try_borrow()
+        .is_ok_and(|windows| windows.get(&id).is_some_and(|w| w.closed.get()));
+    !closed && window_of(surface, id).is_some_and(|w| w.isVisible() || w.isMiniaturized())
 }
 
 /// The window showing root `id` (the main window's for the root).
@@ -1555,6 +1568,9 @@ fn show(surface: &Surface, id: NodeId, window: &NSWindow, focus: bool) {
     if id == ROOT_ID {
         ensure_main_chrome(surface, window);
     }
+    if let Some(w) = surface.windows.borrow().get(&id) {
+        w.closed.set(false);
+    }
     if let Some(w) = surface.windows.borrow().get(&id)
         && let Showing::Waiting(_) = w.showing.get()
     {
@@ -1831,6 +1847,7 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
             state: Cell::new(None),
             title_bar_area: Cell::new(None),
             showing: Cell::new(Showing::Waiting(0)),
+            closed: Cell::new(false),
             focus_requested: Cell::new(false),
             opened: OPENED.with(|n| {
                 n.set(n.get() + 1);
@@ -2588,12 +2605,16 @@ pub(crate) fn main_should_close(surface: &Rc<Surface>, window: &NSWindow) -> boo
 /// Window `id` of the app's own closes without the app closing it (a
 /// close press, Escape, losing the focus, its parent closing): it hides,
 /// the windows it owns close with it, and the app is told, which removes
-/// the root (the window goes then, [`removed`]).
+/// the root (the window goes then, [`removed`]). Once: a window closed
+/// already is left as it is until it shows again.
 fn dismiss(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
     let Some(window) = window_of(surface, id) else {
         return;
     };
     if let Some(w) = surface.windows.borrow().get(&id) {
+        if w.closed.replace(true) {
+            return;
+        }
         w.showing.set(Showing::Done);
     }
     crate::input::window_hidden(surface, id);

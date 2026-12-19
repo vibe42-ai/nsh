@@ -321,6 +321,9 @@ pub(crate) struct AppWindow {
     pending: Option<bool>,
     /// `focus()` came while it waited for its first frame.
     focus_on_show: bool,
+    /// A policy closed it ([`policy_close`]) and it was not shown since: it
+    /// waits for the app to remove its root.
+    closed: bool,
     header: Header,
     /// The window buttons at the start and the end, while the title bar is
     /// hidden.
@@ -461,6 +464,13 @@ pub(crate) fn main_content_overlay(surface: &Surface) -> Option<gtk::Overlay> {
 /// The window the surface is in.
 fn main_window(surface: &Surface) -> Option<gtk::Window> {
     surface.root.root().and_downcast::<gtk::Window>()
+}
+
+/// Whether window `id` is on the screen and no policy closed it: a back
+/// queued before it closed or hid finds it gone.
+pub(crate) fn shows(surface: &Surface, id: NodeId) -> bool {
+    let closed = surface.windows.borrow().get(&id).is_some_and(|w| w.closed);
+    !closed && gtk_window(surface, id).is_some_and(|w| w.is_visible())
 }
 
 /// The `gtk::Window` of window `id` (its root node).
@@ -650,6 +660,7 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
             reported: already_laid_out.then_some(content),
             pending: Some(already_laid_out),
             focus_on_show: false,
+            closed: false,
             header: Header::System,
             controls: None,
             decoration_watch: None,
@@ -1050,6 +1061,7 @@ fn show_first(surface: &Rc<Surface>, id: NodeId) {
 fn show(surface: &Rc<Surface>, id: NodeId) {
     let Some((window, activates)) = surface.windows.borrow_mut().get_mut(&id).map(|w| {
         w.pending = None;
+        w.closed = false;
         w.active_once = false;
         let activates =
             std::mem::take(&mut w.focus_on_show) || w.attributes.activate != Some(false);
@@ -1777,6 +1789,7 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
                     w.focus_on_show = true;
                     return;
                 }
+                w.closed = false;
                 SHOWN.set(SHOWN.get() + 1);
                 w.shown = SHOWN.get();
             }
@@ -1949,8 +1962,17 @@ fn close_press(surface: &Surface, id: NodeId, reason: CloseReason) {
 }
 
 /// Closes window `id` by a policy: it hides, the app hears why and removes
-/// its root; the windows it owns close with it.
+/// its root; the windows it owns close with it. Once: a window closed
+/// already is left as it is until it shows again.
 fn policy_close(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
+    let first = surface
+        .windows
+        .borrow_mut()
+        .get_mut(&id)
+        .is_some_and(|w| !std::mem::replace(&mut w.closed, true));
+    if !first {
+        return;
+    }
     hide(surface, id);
     report(surface, id, WindowEvent::Closed { cause });
     parent_closed(surface, id);

@@ -4,8 +4,8 @@
 //! window, and a dialog open there takes Escape first. A listener added in
 //! another window does not hear them; when none takes a back key, it goes
 //! back in the window it was pressed in (`Command::Back` on that window's
-//! root), where a window with `closeOnEscape` closes. Read from real
-//! AppKit key events.
+//! root), where a window with `closeOnEscape` closes, once however many
+//! such keys came. Read from real AppKit key events.
 
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -41,10 +41,13 @@ enum Case {
     /// The window's listener leaves Option+Left: the window, with
     /// nothing to go back to, closes on it.
     Leaves = 3,
+    /// The listener leaves two Option+Left pressed before the first
+    /// `Command::Back` came: the window closes once.
+    Twice = 4,
 }
 
 impl Case {
-    const ALL: [(Self, &'static str); 4] = [
+    const ALL: [(Self, &'static str); 5] = [
         (
             Self::Keys,
             "Escape, Option+Left and Command+[ reach the window's listener",
@@ -57,6 +60,10 @@ impl Case {
         (
             Self::Leaves,
             "a back key the listener leaves closes the window",
+        ),
+        (
+            Self::Twice,
+            "two back keys the listener leaves close the window once",
         ),
     ];
 
@@ -72,6 +79,8 @@ static PRESSES: AtomicUsize = AtomicUsize::new(0);
 static DIALOG_CANCELS: AtomicUsize = AtomicUsize::new(0);
 /// The dialog is open.
 static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+/// The probe window's closes the app heard.
+static CLOSES: AtomicUsize = AtomicUsize::new(0);
 
 const PROBE: &str = "NSH Back probe";
 const OTHER: &str = "NSH Back other";
@@ -79,7 +88,7 @@ const OTHER: &str = "NSH Back other";
 fn listen() {
     on_back_press(|| {
         PRESSES.fetch_add(1, Ordering::SeqCst);
-        Case::current() != Case::Leaves
+        !matches!(Case::current(), Case::Leaves | Case::Twice)
     });
 }
 
@@ -118,7 +127,10 @@ fn Opener() -> impl IntoElement {
     let case = Case::current();
     let mut attributes = WindowAttributes::default();
     attributes.activate = Some(false);
-    attributes.close_on_escape = Some(matches!(case, Case::OtherWindow | Case::Leaves));
+    attributes.close_on_escape = Some(matches!(
+        case,
+        Case::OtherWindow | Case::Leaves | Case::Twice
+    ));
     let mut quiet = WindowAttributes::default();
     quiet.activate = Some(false);
     view()
@@ -130,6 +142,11 @@ fn Opener() -> impl IntoElement {
                 .kind(WindowKind::Normal)
                 .attributes(attributes)
                 .open(true)
+                .on_open_change(|change| {
+                    if !change.open {
+                        CLOSES.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
                 .content(probe),
         )
         .child(when(
@@ -192,6 +209,7 @@ pub(super) fn run() {
         PRESSES.store(0, Ordering::SeqCst);
         DIALOG_CANCELS.store(0, Ordering::SeqCst);
         DIALOG_OPEN.store(false, Ordering::SeqCst);
+        CLOSES.store(0, Ordering::SeqCst);
         // SAFETY: created on the main thread and retained until after close.
         let main = unsafe {
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -266,6 +284,15 @@ pub(super) fn run() {
                     "the listener leaves Option+Left and the window closes",
                     || PRESSES.load(Ordering::SeqCst) == 1 && !probe.isVisible(),
                 );
+            }
+            Case::Twice => {
+                send_key(&app, &probe, "\u{f702}", NSEventModifierFlags::Option, 123);
+                send_key(&app, &probe, "\u{f702}", NSEventModifierFlags::Option, 123);
+                until("the listener leaves both and the window closes", || {
+                    PRESSES.load(Ordering::SeqCst) == 2 && CLOSES.load(Ordering::SeqCst) >= 1
+                });
+                settle();
+                assert_eq!(CLOSES.load(Ordering::SeqCst), 1, "the window closes once");
             }
         }
         surface.stop();

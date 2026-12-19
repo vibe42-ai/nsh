@@ -1590,10 +1590,13 @@ pub(crate) fn default_back(surface: &Rc<Surface>, id: NodeId) {
         let Some(surface) = Surface::with_key(key) else {
             return;
         };
-        // A window closed since.
+        // A window closed or hidden since.
         let Some(root) = crate::window::root_view(&surface, id) else {
             return;
         };
+        if !crate::window::shows(&surface, id) {
+            return;
+        }
         let went = match surface.nav.try_borrow_mut() {
             Ok(mut nav) => crate::surface::quiet(|| nav.default_back(&surface, &root)),
             Err(_) => return,
