@@ -1400,23 +1400,38 @@ impl AttributedText {
 
     /// Appends `s` with `style`, its clusters of Chinese and Japanese text
     /// in `cjk`'s font and size: a cluster goes with its first character,
-    /// so marks and variation selectors stay with what they modify.
+    /// so marks and variation selectors stay with what they modify. The
+    /// quotes, dashes and ellipses a CJK font draws in its own forms
+    /// ([`script::is_cjk_form_punctuation`]) go with the Chinese or Japanese
+    /// text next to them on either side, as CoreText's language ranges tag
+    /// them; between Latin letters (an apostrophe) they stay Latin.
     fn push_scripts(&mut self, s: &str, style: ResolvedTextStyle, cjk: Option<&CjkFont>) {
         let Some(cjk) = cjk.filter(|_| !s.is_ascii()) else {
             self.push_run(s, style);
             return;
         };
         let set = cjk.style(style);
-        let (mut run, mut at, mut in_cjk) = (0, 0, false);
+        // `punct`: where the punctuation ending a Latin run starts, which
+        // joins the Chinese or Japanese text after it.
+        let (mut run, mut at, mut in_cjk, mut punct) = (0, 0, false, None);
         while at < s.len() {
             let end = crate::text_edit::next_cluster(s, at);
-            let cluster_cjk = s[at..]
-                .chars()
-                .next()
-                .is_some_and(script::is_chinese_or_japanese);
-            if cluster_cjk != in_cjk {
-                self.push_run(&s[run..at], if in_cjk { set } else { style });
-                (run, in_cjk) = (at, cluster_cjk);
+            let first = s[at..].chars().next();
+            if first.is_some_and(script::is_chinese_or_japanese) {
+                if !in_cjk {
+                    let start = punct.take().unwrap_or(at);
+                    self.push_run(&s[run..start], style);
+                    (run, in_cjk) = (start, true);
+                }
+            } else if first.is_some_and(script::is_cjk_form_punctuation) {
+                if !in_cjk {
+                    punct.get_or_insert(at);
+                }
+            } else if in_cjk {
+                self.push_run(&s[run..at], set);
+                (run, in_cjk) = (at, false);
+            } else {
+                punct = None;
             }
             at = end;
         }
@@ -3363,7 +3378,9 @@ mod tests {
 
     /// Chinese and Japanese clusters take the CJK font's size by their first
     /// character: a variation selector stays with its ideograph, a mark with
-    /// its letter; italic emoji are still upright runs.
+    /// its letter; italic emoji are still upright runs. CJK-form quotes and
+    /// ellipses go with the Han next to them, an apostrophe between Latin
+    /// letters stays Latin.
     #[test]
     fn chinese_and_japanese_clusters_take_the_cjk_size() {
         let cjk = CjkFont {
@@ -3393,6 +3410,18 @@ mod tests {
                 (9..10, 7.0, true),
             ]
         );
+        let mut t = AttributedText::default();
+        t.push_with_cjk(
+            "\u{201C}好\u{201D}\u{2026}x\u{2019}s\u{2014}",
+            ResolvedTextStyle::default(),
+            Some(&cjk),
+        );
+        let runs: Vec<_> = t
+            .spans
+            .iter()
+            .map(|s| (s.start..s.end, s.style.font_size.0))
+            .collect();
+        assert_eq!(runs, [(0..4, 7.0), (4..8, 14.0)]);
     }
 
     #[test]

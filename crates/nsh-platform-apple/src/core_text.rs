@@ -1,6 +1,9 @@
 use std::{ptr::NonNull, sync::OnceLock};
 
-use nsh_core::{FamilyName, ResolvedTextStyle, TextAlign, script::is_cjk};
+use nsh_core::{
+    FamilyName, ResolvedTextStyle, TextAlign,
+    script::{is_cjk, is_cjk_form_punctuation},
+};
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFIndex, CFMutableAttributedString, CFRange, CFRetained,
     CFString, CFType, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize,
@@ -1954,14 +1957,6 @@ pub fn language_ranges(text: &str, language: &str) -> Vec<std::ops::Range<usize>
         }
     }
     ranges
-}
-
-/// Punctuation whose glyph a CJK font draws differently from a Latin one:
-/// quotes, dashes, the ellipsis and the middle dot.
-fn is_cjk_form_punctuation(c: char) -> bool {
-    matches!(c as u32,
-        0x00B7 | 0x2014..=0x2016 | 0x2018..=0x201F | 0x2025..=0x2027 | 0x2030 | 0x2032..=0x2033 | 0x203B
-    )
 }
 
 /// Combining marks, variation selectors and joiners: they shape with the

@@ -189,7 +189,7 @@ The theme's `font-sans` is the app's font: every text that sets no family of its
 
 The full fallback list is preserved, just like `fontFamily` ([Fallback lists](#fallback-lists)); a list that names only generic sans/serif families (`system-ui`, `sans-serif`, `serif`) leaves the font to the system. The font can also be set on a container: the texts inside inherit it.
 
-A CJK font often draws its ideographs larger than the Latin font beside it. `font-cjk` gives the Chinese and Japanese characters (Han, kana, Bopomofo and their punctuation) of text in the system font, `font-sans` or `font-mono` a font of their own, and `cjk-size-adjust` scales them, as CSS's `size-adjust` on a CJK `@font-face` does: `"font-cjk": "'PingFang SC', 'Noto Sans CJK SC', sans-serif"`, `"cjk-size-adjust": "0.94"` and `"cjk-size-adjust-min": "11px"` draw them at `max(size × 0.94, min(size, 11))` beside the Latin text at its size. Hangul and text that sets a family of its own keep their font and size.
+A CJK font often draws its ideographs larger than the Latin font beside it. `font-cjk` gives the Chinese and Japanese characters (Han, kana, Bopomofo and their punctuation, with the curly quotes, dashes and ellipses next to them) of text in the system font, `font-sans` or `font-mono` a font of their own, and `cjk-size-adjust` scales them, as CSS's `size-adjust` on a CJK `@font-face` does: `"font-cjk": "'PingFang SC', 'Noto Sans CJK SC', sans-serif"`, `"cjk-size-adjust": "0.94"` and `"cjk-size-adjust-min": "11px"` draw them at `max(size × 0.94, min(size, 11))` beside the Latin text at its size. Hangul and text that sets a family of its own keep their font and size.
 
 ```tsx tabs
 import { mount, View } from "nsh";
