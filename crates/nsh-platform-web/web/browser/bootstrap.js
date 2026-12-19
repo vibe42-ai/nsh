@@ -5686,6 +5686,7 @@
 						"backdropStyle",
 						"backdropClass",
 						"backdropTestID",
+						"backdropMacos",
 						"open",
 						"animation",
 						"onOpen",
