@@ -167,7 +167,7 @@ A window's `kind` says what it is for. Each kind is a set of defaults for the at
 | Kind | For | Defaults |
 |---|---|---|
 | `"normal"` (the default) | Document windows, the first window | In the taskbar, activates, resizable. |
-| `"dialog"` | Settings, about, confirmations | Owned by the window that opened it and centered on it; no minimize or maximize; Escape closes it; not in the taskbar. `modal: true` keeps its parent from taking input while it is open. |
+| `"dialog"` | Settings, about, confirmations | Owned by the window that opened it and centered on it; no minimize or maximize; Escape and the other back keys close it (`closeOnEscape`); not in the taskbar. `modal: true` keeps its parent from taking input while it is open. |
 | `"panel"` | Inspectors, palettes, tool windows | Floats over its parent; no minimize or maximize; not in the taskbar; does not activate the app. |
 | `"popup"` | Launchers, tray popovers, command palettes | No frame; not resizable; Escape and losing the focus close it; floats on every workspace; not in the taskbar. |
 | `"overlay"` | HUDs, captions, annotations, desktop pets | Transparent, the pointer passes through it (`pointerEvents: "none"`), never takes the focus, above the Dock and the taskbar, on every workspace, no shadow. Needs the `windows` capability's `overlay`. |
@@ -206,7 +206,7 @@ Each platform shows a kind as its own windows of that role: an `NSPanel` on macO
 | | `focusable` | It takes the keyboard focus. |
 | | `activate` | It activates the app and takes the focus when it opens or shows. On macOS a popup takes the focus without activating the app, as Spotlight does. |
 | Closing | `closeOnPress` | A press of its close button or the close key closes it at once (`true`, the default); `false`: the app hears `closePress` and closes it when it decides ([Closing](#closing)). |
-| | `closeOnEscape`, `closeOnBlur` | Escape, or losing the focus, closes it. |
+| | `closeOnEscape`, `closeOnBlur` | A back key nothing in it took (Escape, Option/Alt+Left, Cmd+[, the mouse's back button), or losing the focus, closes it. |
 | Layering | `level` | `"normal"`, `"floating"` (above normal windows), `"aboveDock"` (above the Dock and the taskbar), `"desktopIcon"` (macOS desktop icon level on every space or the bottom of the z-order on Windows), or `"screenSaver"` (above popup menus on macOS). |
 | | `taskbar` | It has a taskbar button (Windows). |
 | | `workspaces` | `"current"` or `"all"`: the workspaces (macOS's spaces) it shows on. On macOS, only a window that does not activate the app (every `"popup"`, and `"panel"` or `"overlay"` with `activate: false`, their default) shows over another app's full screen space; a `"normal"` window or a `"dialog"` stays on the desktop's spaces. |
@@ -364,7 +364,7 @@ function Editor() {
 }
 ```
 
-`closeOnEscape` and `closeOnBlur` close a window the same way, with `reason` `"escape"` or `"blur"`; a window whose parent closes closes with it (`"parentClose"`).
+`closeOnEscape` and `closeOnBlur` close a window the same way, with `reason` `"escape"` or `"blur"`; a window whose parent closes closes with it (`"parentClose"`). `closeOnEscape` closes it on any back key, as a dialog's does: Escape, Option/Alt+Left, Cmd+[ and the mouse's back button, once nothing in the window took the key (its newest dialog, the [`BackHandler`](./nsh-mobile.md#backhandler) listeners, its stacks). A listener added in the window that returns `true` keeps it open for all of them; a [`keymap`](./nsh.md#keymap) binding of `"escape"` or `"alt+left"` takes that key before the window sees it.
 
 ### The app host and the first window
 

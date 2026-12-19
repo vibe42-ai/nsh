@@ -262,7 +262,7 @@ F11 cannot be bound.
 Shortcuts work with any keyboard layout (on a Cyrillic or Greek one, Ctrl+C is the key that types C on a US layout).
 A return that commits an input method's composition (Chinese, Japanese, ...) never submits. `onKeyPress` reports
 what React Native reports: the typed text, `"Enter"`, `"Backspace"`, and `"Escape"`; it is observational and does not
-prevent `closeOnEscape` dismissal (bind `Escape` via [`keymap`](../modules/nsh.md#keymap) to intercept it first), and
+prevent `closeOnEscape` dismissal (bind `Escape` via [`keymap`](../modules/nsh.md#keymap) to intercept it first; a window's `closeOnEscape` also closes it on Alt+Left, the Back key and the mouse's back button, which a [`BackHandler`](../modules/nsh-mobile.md#backhandler) listener added in the window keeps by returning `true`), and
 pasted text is not reported.
 
 Web views are WebKitGTK pages, drawn inside NSH's views: sheets, dialogs, toasts and views after them draw over a page,
