@@ -794,7 +794,8 @@ password required right after sleep) to run tests that way.
 - **Backdrops.** `macos={{ backdrop: { material, blending, state } }}` puts an `NSVisualEffectView` below the view with
   that AppKit material, blending and state (AppKit's own roles: titlebar … underPageBackground; defaults popover,
   withinWindow, active), whether or not a `backdropFilter` blur is set; the `plain` material is the blur's
-  radius-exact `PlainBlur` instead, untinted and within the window, and nothing without a blur. Without it, `glassEffect` puts an
+  radius-exact `PlainBlur` instead, untinted and within the window, and nothing without a blur (nor where AppKit's layers
+  have no Gaussian blur for it to keep: no blur rather than the tinted material). Without it, `glassEffect` puts an
   `NSGlassEffectView` there on macOS 26 and later (looked up at run time, `setStyle:` regular / clear,
   `setCornerRadius:` the shared radius, `glassTintColor` as its `tintColor` where the class has the setter, and `glassEffect`'s `interactive` as its `effectIsInteractive` via `setEffectIsInteractive:` on macOS 27 and later); before,
   the `backdropFilter: blur()` blur stands in (an `NSVisualEffectView` with the popover material and withinWindow
