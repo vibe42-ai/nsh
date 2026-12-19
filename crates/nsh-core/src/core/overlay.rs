@@ -2387,10 +2387,10 @@ impl<M: TextEngine> Core<M> {
             .any(|&dialog| dialog != host && self.is_ancestor(host, dialog))
     }
 
-    /// Escape pressed in window `window` (its root node), or the back
-    /// button when `back` (the main window's, [`crate::ROOT_ID`]):
-    /// `onCancel` of that window's top overlay listening to it; whether
-    /// one took it.
+    /// Escape pressed in window `window` (its root node), or a back key or
+    /// button there when `back` (Android's is the main window's,
+    /// [`crate::ROOT_ID`]): `onCancel` of that window's top overlay
+    /// listening to it; whether one took it.
     pub(super) fn overlay_cancel(&mut self, window: NodeId, back: bool) -> bool {
         let Some(key) = self.top_cancel_overlay(window, back) else {
             return false;

@@ -386,6 +386,10 @@ pub(crate) struct Nav {
     /// Pages and dialogs with a shader deleted in this batch: their shaders
     /// go at its end, once their leave in it went through them.
     deleted: Vec<NodeId>,
+    /// The window of the app's own whose back the app's listeners hear now,
+    /// and whether Escape went back: `Command::Back` goes back there when
+    /// none takes it. `None`: the main window.
+    back_window: Option<(NodeId, bool)>,
 }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Points> {
@@ -1196,24 +1200,35 @@ impl Nav {
     /// first when it listens (it sends `Command::Back` when no listener
     /// takes it), else the innermost stack pops. Whether something took it.
     fn go_back(&mut self, surface: &Rc<Surface>) -> bool {
-        if self.newest_in(surface, ROOT_ID).is_none()
-            && surface.root.state().events.contains(EventKind::BackPress)
-        {
-            surface.event(ROOT_ID, EventKind::BackPress, EventPayload::None);
-            return true;
-        }
-        self.default_back(surface)
+        self.go_back_in(surface, ROOT_ID, false)
     }
 
-    /// Going back as without the app's listeners (`Command::Back`): a
-    /// stack inside the newest modal pops, else the modal asks to close,
-    /// else the innermost stack pops. Whether something took it.
-    fn default_back(&mut self, surface: &Rc<Surface>) -> bool {
-        self.back_in(surface, ROOT_ID)
+    /// [`Self::go_back`] in window `window` (the main one or one of the
+    /// app's own): a window of the app's own names itself to the app's
+    /// listeners, which hear it when added in it or outside every window.
+    /// `escape`: Escape went back, so a window with `closeOnEscape` closes
+    /// when nothing in it does.
+    fn go_back_in(&mut self, surface: &Rc<Surface>, window: NodeId, escape: bool) -> bool {
+        if self.newest_in(surface, window).is_none()
+            && surface.root.state().events.contains(EventKind::BackPress)
+        {
+            let own = window != ROOT_ID;
+            self.back_window = own.then_some((window, escape));
+            let payload = if own {
+                EventPayload::Value(PayloadValue::Number(f64::from(window)))
+            } else {
+                EventPayload::None
+            };
+            surface.event(ROOT_ID, EventKind::BackPress, payload);
+            return true;
+        }
+        self.back_in(surface, window)
     }
 
     /// Going back in window `window` (the main one or one of the app's
-    /// own): its newest modal and its stacks only.
+    /// own) as without the app's listeners (`Command::Back`): a stack
+    /// inside the newest modal pops, else the modal asks to close, else the
+    /// innermost stack pops. Whether something took it.
     fn back_in(&mut self, surface: &Rc<Surface>, window: NodeId) -> bool {
         let newest = self.newest_in(surface, window);
         // A window of the app's own: only the stacks inside it.
@@ -1438,14 +1453,25 @@ pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
 }
 
 /// `Command::Back`: goes back as without the app's listeners, once the
-/// batch being applied is in.
+/// batch being applied is in, in the window whose back they heard; when
+/// Escape went back and nothing there did, a window with `closeOnEscape`
+/// closes.
 pub(crate) fn default_back(surface: &Rc<Surface>) {
     let surface = Rc::downgrade(surface);
     glib::idle_add_local_once(move || {
-        if let Some(surface) = surface.upgrade()
-            && let Ok(mut nav) = surface.nav.try_borrow_mut()
-        {
-            nav.default_back(&surface);
+        let Some(surface) = surface.upgrade() else {
+            return;
+        };
+        let unused_escape = match surface.nav.try_borrow_mut() {
+            Ok(mut nav) => {
+                let (window, escape) = nav.back_window.take().unwrap_or((ROOT_ID, false));
+                let went = nav.back_in(&surface, window);
+                (escape && !went).then_some(window)
+            }
+            Err(_) => None,
+        };
+        if let Some(window) = unused_escape {
+            crate::window::escape(&surface, window);
         }
     });
 }
@@ -1515,13 +1541,13 @@ pub(crate) fn key_pressed_in(
         // A field in the newest dialog hands its Escape to the dialog, as
         // native dialogs close on the first Escape; the field keeps the
         // focus until the app removes the dialog.
-        if focus_in_modal(surface, window, &root) && go_back_in(surface, window) {
+        if focus_in_modal(surface, window, &root) && go_back_in(surface, window, true) {
             return true;
         }
         root.set_focus(None::<&gtk::Widget>);
         return true;
     }
-    back && go_back_in(surface, window)
+    back && go_back_in(surface, window, key == gdk::Key::Escape)
 }
 
 /// Whether the keyboard focus of `root` (window `window`'s) is inside the
@@ -1537,15 +1563,12 @@ fn focus_in_modal(surface: &Surface, window: NodeId, root: &gtk::Root) -> bool {
     })
 }
 
-/// Goes back in window `window` (the main one, with the app's
-/// `onBackPress`, or one of the app's own: its newest modal, else its
-/// innermost stack): whether something took it.
-pub(crate) fn go_back_in(surface: &Rc<Surface>, window: NodeId) -> bool {
-    if window == ROOT_ID {
-        return go_back(surface);
-    }
+/// Goes back in window `window` (the main one or one of the app's own: its
+/// newest modal, else the app's `onBackPress`, else its innermost stack):
+/// whether something took it. `escape`: Escape went back.
+pub(crate) fn go_back_in(surface: &Rc<Surface>, window: NodeId, escape: bool) -> bool {
     match surface.nav.try_borrow_mut() {
-        Ok(mut nav) => nav.back_in(surface, window),
+        Ok(mut nav) => nav.go_back_in(surface, window, escape),
         Err(_) => false,
     }
 }

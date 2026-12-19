@@ -16,7 +16,7 @@ use std::{
     ptr,
 };
 
-use nsh_core::{EventKind, Tag, platform::Os};
+use nsh_core::{EventKind, NodeId, Tag, platform::Os};
 use rquickjs::qjs;
 
 use crate::{
@@ -34,11 +34,10 @@ const UNDEFINED: JsValue = qjs::JS_UNDEFINED;
 #[derive(Default)]
 pub(crate) struct PlatformModules {
     /// `BackHandler.on("press", …)` listeners, in order (id, owned
-    /// function).
-    back: RefCell<Vec<(u32, JsValue)>>,
-    /// `BackHandler.on("progress", …)` listeners, in order (id, owned
-    /// function).
-    back_progress: RefCell<Vec<(u32, JsValue)>>,
+    /// function, the window it was added in: `None` outside every window).
+    back: RefCell<Vec<(u32, JsValue, Option<NodeId>)>>,
+    /// `BackHandler.on("progress", …)` listeners, in order (as `back`).
+    back_progress: RefCell<Vec<(u32, JsValue, Option<NodeId>)>>,
     /// `host.on` listeners, in order (id, event, owned function).
     host_listeners: RefCell<Vec<(u32, String, JsValue)>>,
     next: std::cell::Cell<u32>,
@@ -55,7 +54,7 @@ impl PlatformModules {
             .borrow_mut()
             .drain(..)
             .collect::<Vec<_>>();
-        for (_, f) in back.into_iter().chain(progress) {
+        for (_, f, _) in back.into_iter().chain(progress) {
             // SAFETY: owned values; no JS runs from here on.
             unsafe { qjs::JS_FreeValue(raw, f) };
         }
@@ -133,7 +132,10 @@ fn back_handler(cx: *mut JsContext) -> JsValue {
 
 /// The `BackHandler` events: their listeners and the root's event that
 /// calls them.
-fn back_listeners(m: &PlatformModules, kind: EventKind) -> &RefCell<Vec<(u32, JsValue)>> {
+fn back_listeners(
+    m: &PlatformModules,
+    kind: EventKind,
+) -> &RefCell<Vec<(u32, JsValue, Option<NodeId>)>> {
     match kind {
         EventKind::BackProgress => &m.back_progress,
         _ => &m.back,
@@ -143,7 +145,8 @@ fn back_listeners(m: &PlatformModules, kind: EventKind) -> &RefCell<Vec<(u32, Js
 /// `BackHandler.on("press" | "progress", f)`: a function that removes the
 /// listener, which goes by itself with the owner it was added under (the
 /// component rendering), or when hot module replacement runs the module
-/// that added it again.
+/// that added it again. A listener added inside a `<Window>` hears that
+/// window's back keys, one added outside every window each window's.
 unsafe extern "C" fn add_back_listener(
     cx: *mut JsContext,
     _this: JsValue,
@@ -167,10 +170,11 @@ unsafe extern "C" fn add_back_listener(
     let m = modules(cx);
     let id = m.next.get() + 1;
     m.next.set(id);
+    let window = crate::window::current_node(cx);
     // SAFETY: a dup the listeners own.
     let first = {
         let mut back = back_listeners(m, kind).borrow_mut();
-        back.push((id, unsafe { qjs::JS_DupValue(cx, f) }));
+        back.push((id, unsafe { qjs::JS_DupValue(cx, f) }, window));
         back.len() == 1
     };
     if first {
@@ -178,7 +182,7 @@ unsafe extern "C" fn add_back_listener(
             EventKind::BackProgress => {
                 reactive::new_function(cx, c"onBackProgress", on_back_progress, 1)
             }
-            _ => reactive::new_function(cx, c"onBackPress", on_back_press, 0),
+            _ => reactive::new_function(cx, c"onBackPress", on_back_press, 1),
         };
         let r = dom::set_handler(cx, 1, kind, on);
         // SAFETY: ours.
@@ -222,7 +226,7 @@ unsafe extern "C" fn remove_back_listener(
     };
     let (gone, empty) = {
         let mut back = back_listeners(modules(cx), kind).borrow_mut();
-        let i = back.iter().position(|(i, _)| *i == id as u32);
+        let i = back.iter().position(|(i, _, _)| *i == id as u32);
         (i.map(|i| back.remove(i).1), back.is_empty())
     };
     if let Some(f) = gone {
@@ -252,7 +256,7 @@ unsafe extern "C" fn on_back_progress(
         .iter()
         .rev()
         // SAFETY: dups for the calls.
-        .map(|&(_, f)| unsafe { qjs::JS_DupValue(cx, f) })
+        .map(|&(_, f, _)| unsafe { qjs::JS_DupValue(cx, f) })
         .collect();
     let mut first = None;
     let mut fatal = false;
@@ -291,20 +295,32 @@ unsafe extern "C" fn on_back_progress(
 
 /// The back button: the newest listener first; when none handles it (`true`
 /// handles), the platform goes back as without listeners (a stack pops, or
-/// the app leaves).
+/// the app leaves). A window of the app's own names itself (its root node):
+/// its back goes to the listeners added in it and outside every window;
+/// the main window's and Android's, which name none, to all.
 unsafe extern "C" fn on_back_press(
     cx: *mut JsContext,
     _this: JsValue,
-    _argc: c_int,
-    _argv: *mut JsValue,
+    argc: c_int,
+    argv: *mut JsValue,
 ) -> JsValue {
+    let window = arg(argc, argv, 0);
+    let mut number = 0f64;
+    // SAFETY: an inline check, then a number's conversion.
+    let window = (unsafe { qjs::JS_IsNumber(window) }
+        && unsafe { qjs::JS_ToFloat64(cx, &mut number, window) } == 0)
+        .then_some(number as NodeId)
+        .filter(|&w| w != nsh_core::ROOT_ID);
     let listeners: Vec<JsValue> = modules(cx)
         .back
         .borrow()
         .iter()
         .rev()
+        .filter(|&&(_, _, added_in)| {
+            window.is_none_or(|w| added_in.is_none_or(|added_in| added_in == w))
+        })
         // SAFETY: dups for the calls.
-        .map(|&(_, f)| unsafe { qjs::JS_DupValue(cx, f) })
+        .map(|&(_, f, _)| unsafe { qjs::JS_DupValue(cx, f) })
         .collect();
     let mut handled = false;
     let mut failed = None;
@@ -358,8 +374,12 @@ export interface BackListeners {
   /** Listens to the back button's `press`: `listener` returns true when it
    * handled the press; the most recently added listener runs first, after
    * modals and before stacks. Without a listener that handles it, the top
-   * stack pops, else the app exits. The returned function stops listening;
-   * a listener added while a component renders stops with the component. */
+   * stack pops, else the app exits. On the desktops the back keys (Escape,
+   * Alt+Left, Cmd+[ on macOS, the mouse's back button) press it too: a
+   * listener added inside a `<Window>` hears that window's, one added
+   * outside every window every window's. The returned function stops
+   * listening; a listener added while a component renders stops with the
+   * component. */
   on(event: "press", listener: () => boolean | void): () => void;
   /** Follows the system's back gesture (predictive back, Android 14 and
    * later): `listener` hears each step of a gesture no modal takes, from

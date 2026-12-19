@@ -2460,14 +2460,20 @@ pub fn keystroke_label(keystroke: crate::keymap::Keystroke) -> String {
     keystroke.pressed(ctrl).label(os, apple)
 }
 
-/// Listens to the Android back button while the current owner lives (TS:
-/// `BackHandler.on("press", f)`): when no modal is
-/// shown, `f` runs before the stack pops, newest listener first, and returns
-/// true when it handled the press. While one listens, a back gesture does
-/// not preview the pop.
+/// Listens to the Android back button and the desktops' back keys while
+/// the current owner lives (TS: `BackHandler.on("press", f)`): when no
+/// modal is shown, `f` runs before the stack pops, newest listener first,
+/// and returns true when it handled the press. While one listens, a back
+/// gesture does not preview the pop. Added in a window of the app's own, it
+/// hears that window's back keys; added outside every window, every
+/// window's.
 pub fn on_back_press(f: impl Fn() -> bool + 'static) {
     let owner = Owner::current();
-    let listener: super::back::BackListener = Rc::new(move || owner.run(&f));
+    let listener = super::back::BackListener {
+        handler: Rc::new(move || owner.run(&f)),
+        window: super::use_context::<super::desktop::WindowRef>().and_then(|w| w.dialog_root()),
+        owner,
+    };
     let back = &executor().back;
     let id = back.borrow_mut().add(listener);
     let subscription = super::back::Subscription::new(back, id);

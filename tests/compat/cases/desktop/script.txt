@@ -81,6 +81,18 @@ expect Result: outside TypeError, bar 0 0, state null null
 covers [nsh/desktop] currentWindow
 covers [nsh/desktop] titleBar
 covers [nsh/desktop] windowState
+# window-back: a listener in the window the app shows in. A dialog open
+# there takes the back first; the listener does not hear it. (This runtime's
+# back is the main window's: the native and engine tests check that a
+# window's own back reaches its listeners.)
+tap id:case-window-back
+expect Back presses: 0, listening true
+tap text:Open dialog
+expect Window dialog
+back
+absent Window dialog
+expect Back presses: 0, listening true
+covers [nsh/mobile] BackHandler
 # window-props
 tap id:case-window-props
 expect Document

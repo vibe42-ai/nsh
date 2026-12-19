@@ -199,6 +199,8 @@ mod web_load_wait;
 #[cfg(target_os = "macos")]
 mod window_alert;
 #[cfg(target_os = "macos")]
+mod window_back;
+#[cfg(target_os = "macos")]
 mod window_blur;
 #[cfg(target_os = "macos")]
 mod window_bounds_animation;
@@ -232,6 +234,8 @@ fn main() {
                 layout_animation_bench::run();
             } else if std::env::var_os("NSH_WINDOW_ESCAPE_CHECK_ONLY").is_some() {
                 window_escape::run();
+            } else if std::env::var_os("NSH_WINDOW_BACK_CHECK_ONLY").is_some() {
+                window_back::run();
             } else if std::env::var_os("NSH_TAP_FEEDBACK_CHECK_ONLY").is_some() {
                 tap_feedback::run();
             } else if std::env::var_os("NSH_SCROLLBAR_SELECTION_CHECK_ONLY").is_some() {
@@ -582,6 +586,7 @@ fn main() {
                 // Last: they leave the app an accessory, never activated.
                 press_momentum::run();
                 window_escape::run();
+                window_back::run();
                 momentum_bounce::run();
                 tap_feedback::run();
                 unbound_animation::run();

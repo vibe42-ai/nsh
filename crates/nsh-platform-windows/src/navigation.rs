@@ -1484,6 +1484,8 @@ impl Nav {
     /// asks to close; without a modal the app's `onBackPress` hears it
     /// first when it listens (it sends `Command::Back` when no listener
     /// takes it), else the innermost stack pops. Whether something took it.
+    /// A window of the app's own names itself to the listeners, which hear
+    /// it when added in it or outside every window.
     fn go_back(&mut self, surface: &Rc<Surface>) -> bool {
         self.go_back_to(
             surface,
@@ -1497,7 +1499,15 @@ impl Nav {
         match self.back_target_in(back_press, window.as_ref()) {
             Some(Back::Stack(stack)) => self.back(surface, stack),
             Some(Back::Modal(id)) => self.request_close(surface, id),
-            Some(Back::App) => surface.event(ROOT_ID, EventKind::BackPress, EventPayload::None),
+            Some(Back::App) => {
+                let payload = match &window {
+                    Some(window) => {
+                        EventPayload::Value(PayloadValue::Number(f64::from(window.id())))
+                    }
+                    None => EventPayload::None,
+                };
+                surface.event(ROOT_ID, EventKind::BackPress, payload);
+            }
             None => return false,
         }
         true
@@ -1544,11 +1554,11 @@ impl Nav {
     }
 
     /// What going back acts on in the window whose root view is `window`
-    /// (`None`: the main window): its newest modal, else its stacks. Only
-    /// the main window's `onBackPress` hears it.
+    /// (`None`: the main window): its newest modal, else the app's
+    /// `onBackPress` when `back_press`, else its stacks.
     fn back_target_in(&self, back_press: bool, window: Option<&NshView>) -> Option<Back> {
         let newest = self.newest(window.map(NshView::id));
-        back_target(newest, back_press && window.is_none(), |modal| {
+        back_target(newest, back_press, |modal| {
             let view = modal
                 .and_then(|id| self.modals.get(&id)?.view.clone())
                 .or_else(|| window.cloned());
@@ -2176,6 +2186,43 @@ mod tests {
         // Popped down to one screen: the modal is asked to close.
         nav.stacks.get_mut(&32).unwrap().screens.pop();
         assert_eq!(nav.back_target(true), Some(Back::Modal(30)));
+    }
+
+    #[test]
+    fn a_window_of_the_apps_own_gives_its_back_to_the_app() {
+        let root = root();
+        // A window of the app's own: its root view, attached as the main one.
+        let window = NshView::new(40, ViewKind::View);
+        window.set_invalidate(Rc::new(|_| {}));
+        let mut nav = Nav::default();
+        // The app's listeners hear it, as they hear the main window's.
+        assert_eq!(nav.back_target_in(true, Some(&window)), Some(Back::App));
+        // A dialog over the main window leaves it to them.
+        let main_modal = child(&root, 30, ViewKind::Modal);
+        nav.modals.insert(
+            30,
+            ModalNav {
+                view: Some(main_modal),
+                ..ModalNav::default()
+            },
+        );
+        nav.order.push(30);
+        assert_eq!(nav.back_target_in(true, Some(&window)), Some(Back::App));
+        // A dialog in it takes it first.
+        let modal = child(&window, 42, ViewKind::Modal);
+        nav.modals.insert(
+            42,
+            ModalNav {
+                view: Some(modal),
+                host: Some(window.clone()),
+                ..ModalNav::default()
+            },
+        );
+        nav.order.push(42);
+        assert_eq!(
+            nav.back_target_in(true, Some(&window)),
+            Some(Back::Modal(42))
+        );
     }
 
     #[test]

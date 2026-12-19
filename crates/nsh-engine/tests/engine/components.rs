@@ -687,6 +687,87 @@ fn unhandled_back_presses_go_back_natively_on((engine, rx): (Engine, Receiver<Mo
     );
 }
 
+const WINDOW_BACK: &str = r#"import { mount, signal, Text } from "nsh";
+import { Window } from "nsh/desktop";
+import { BackHandler } from "nsh/mobile";
+
+const heard = signal<string[]>([]);
+const hear = (name: string, handled: boolean) =>
+  BackHandler.on("press", () => {
+    heard.update((h) => [...h, name]);
+    return handled;
+  });
+hear("app", true);
+
+function Listener(props: { name: string }) {
+  hear(props.name, false);
+  return <Text>{props.name}</Text>;
+}
+
+mount(() => (
+  <Window id="main">
+    <Listener name="main" />
+    <Text>{`heard ${heard().join(" ") || "none"}`}</Text>
+    <Window id="tools">
+      <Listener name="tools" />
+    </Window>
+  </Window>
+));
+"#;
+
+/// A window of the app's own names itself in its back press: the
+/// listeners added in it and those added outside every window hear it,
+/// newest first; one naming no window (Android's button) reaches all.
+#[test]
+fn js_back_listeners_hear_the_back_of_their_window() {
+    use nsh_core::{PayloadValue, desktop::DesktopCommand};
+
+    let environment = Environment {
+        os: nsh_engine::Os::MacOs,
+        ..Environment::default()
+    };
+    let (engine, rx) = start_in(WINDOW_BACK, environment);
+    let mut windows = Vec::new();
+    let batches = until(&rx, |batch| {
+        for item in &batch.items {
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+                && let DesktopCommand::OpenWindow(open) = &**command
+            {
+                windows.push((open.options.id.clone(), *id));
+            }
+        }
+        shows(batch, "heard none")
+    });
+    assert!(batches.iter().any(|b| shows(b, "heard none")));
+    let window = |name: &str| {
+        let node = windows
+            .iter()
+            .find(|(id, _)| id == name)
+            .map(|&(_, node)| node)
+            .expect(name);
+        EventPayload::Value(PayloadValue::Number(f64::from(node)))
+    };
+    let control = engine.control();
+    for (payload, heard) in [
+        (window("tools"), "heard tools app"),
+        (window("main"), "heard tools app main app"),
+        (
+            EventPayload::None,
+            "heard tools app main app tools main app",
+        ),
+    ] {
+        control.dispatch_event(ROOT_ID, EventKind::BackPress, payload);
+        let batches = until(&rx, |b| shows(b, heard));
+        assert!(
+            batches.iter().any(|b| shows(b, heard)),
+            "{heard}: {batches:?}"
+        );
+    }
+}
+
 #[test]
 fn js_back_progress_listeners_follow_the_back_gesture() {
     let (engine, rx) = start(BACK_PROGRESS);

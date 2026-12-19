@@ -1,4 +1,3 @@
-
 use std::cell::Cell;
 
 use super::*;
@@ -287,5 +286,74 @@ fn a_measure_watch_in_a_window_hears_the_width_of_its_content_as_laid_out() {
         c.set_root_size(window, size_pt(width, 480.0), EdgeInsets::default());
         while c.commit().is_some() {}
         assert_eq!(WINDOW_ROOT.get(), width);
+    }
+}
+
+thread_local! {
+    static HEARD: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn hear(name: &'static str, handled: bool) {
+    on_back_press(move || {
+        HEARD.with_borrow_mut(|heard| heard.push(name));
+        handled
+    });
+}
+
+#[component]
+fn BackWindows() -> impl IntoElement {
+    hear("app", true);
+    view()
+        .child(window().id("main").content(|| {
+            hear("main", false);
+            view()
+        }))
+        .child(window().id("tools").content(|| {
+            hear("tools", false);
+            view()
+        }))
+}
+
+/// A window of the app's own names itself in its back press: the
+/// listeners added in it and the app root's hear it, newest first; one
+/// naming no window (Android's button) reaches all.
+#[test]
+fn back_listeners_hear_the_back_of_their_window() {
+    let mut c = core();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::MacOs,
+        ..Default::default()
+    });
+    c.mount_root(&Root::of::<BackWindows>());
+    let mut windows = Vec::new();
+    for _ in 0..3 {
+        let Some(batch) = c.commit() else { continue };
+        for item in &batch.items {
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+                && let DesktopCommand::OpenWindow(open) = &**command
+            {
+                windows.push((open.options.id.clone(), *id));
+            }
+        }
+    }
+    let window = |name: &str| {
+        let node = windows
+            .iter()
+            .find(|(id, _)| id == name)
+            .map(|&(_, node)| node)
+            .unwrap();
+        EventPayload::Value(crate::PayloadValue::Number(f64::from(node)))
+    };
+    for (payload, heard) in [
+        (window("tools"), vec!["tools", "app"]),
+        (window("main"), vec!["main", "app"]),
+        (EventPayload::None, vec!["tools", "main", "app"]),
+    ] {
+        HEARD.with_borrow_mut(Vec::clear);
+        assert!(c.component_event(ROOT_ID, EventKind::BackPress, &payload));
+        assert_eq!(HEARD.with_borrow(Clone::clone), heard);
     }
 }

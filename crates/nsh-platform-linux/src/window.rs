@@ -726,7 +726,7 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
     let weak = Rc::downgrade(surface);
     back.connect_pressed(move |gesture, _, _, _| {
         if let Some(surface) = weak.upgrade()
-            && crate::navigation::go_back_in(&surface, id)
+            && crate::navigation::go_back_in(&surface, id, false)
         {
             crate::input::cancel_aux_surface_button(&surface, id, nsh_core::AuxClickButton::Back);
             gesture.set_state(gtk::EventSequenceState::Claimed);
@@ -893,11 +893,17 @@ fn window_key(surface: &Rc<Surface>, id: NodeId, key: gdk::Key, state: gdk::Modi
             | gdk::ModifierType::SHIFT_MASK
             | gdk::ModifierType::SUPER_MASK,
     );
-    let escape = key == gdk::Key::Escape && plain && closes_on_escape(surface, id);
-    if escape {
+    key == gdk::Key::Escape && plain && escape(surface, id)
+}
+
+/// An Escape nothing in window `id` used: with `closeOnEscape` it closes.
+/// Whether it did.
+pub(crate) fn escape(surface: &Surface, id: NodeId) -> bool {
+    let close = closes_on_escape(surface, id);
+    if close {
         policy_close(surface, id, WindowCloseCause::Escape);
     }
-    escape
+    close
 }
 
 /// `win.fullscreen`, which the app's F11 accelerator names
