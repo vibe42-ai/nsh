@@ -60,7 +60,6 @@ use windows::Win32::{
 
 use crate::{
     compose::Composition,
-    input::KeyEvent,
     surface::Surface,
     view::{Hosted, InvalidateTarget, NshView},
 };
@@ -1293,19 +1292,18 @@ fn release_children(surface: &Surface, owner: HWND, report: bool) {
     }
 }
 
-/// Escape in a window with `closeOnEscape` closes it (the keys the app
-/// binds come first). True when it did.
-pub(crate) fn escape(surface: &Surface, event: &KeyEvent) -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
-    let m = event.modifiers;
-    if event.vk != VK_ESCAPE.0 || event.repeat || m.ctrl || m.alt || m.shift || m.meta {
-        return false;
-    }
-    let id = surface.input_root().id();
-    let Some(window) = get(surface, id) else {
-        return false;
-    };
-    if !crate::window::shell(window.hwnd).is_some_and(|s| s.attrs().close_on_escape) {
+/// Whether window `id` of the app's own closes on a back nothing in it
+/// takes (`closeOnEscape`).
+pub(crate) fn closes_on_escape(surface: &Surface, id: NodeId) -> bool {
+    get(surface, id)
+        .is_some_and(|w| crate::window::shell(w.hwnd).is_some_and(|s| s.attrs().close_on_escape))
+}
+
+/// A back (Escape, Alt+Left, the Back key, the mouse's back button) that
+/// nothing in window `id` took (its dialogs, the app's listeners, its
+/// stacks): with `closeOnEscape` it closes. Whether it did.
+pub(crate) fn close_on_back(surface: &Surface, id: NodeId) -> bool {
+    if !closes_on_escape(surface, id) {
         return false;
     }
     closed(surface, id, WindowCloseCause::Escape);
@@ -1597,6 +1595,16 @@ pub(crate) fn enter(surface: &Surface, id: NodeId) -> Option<InputRoot<'_>> {
     let view = get(surface, id)?.view.clone();
     let outer = surface.input_root.replace(Some(view));
     Some(InputRoot { surface, outer })
+}
+
+/// [`enter`] for window `id`, the main one too: the input then goes to
+/// its views wherever it went before. `None` when the window is gone.
+pub(crate) fn enter_any(surface: &Surface, id: NodeId) -> Option<InputRoot<'_>> {
+    if id == ROOT_ID {
+        let outer = surface.input_root.replace(None);
+        return Some(InputRoot { surface, outer });
+    }
+    enter(surface, id)
 }
 
 /// Restores the surface's input root when dropped ([`enter`]).
@@ -3187,7 +3195,7 @@ pub(crate) mod tests {
         // Ctrl+W pressed in the first window.
         {
             let _root = enter(surface, 2).unwrap();
-            let ctrl_w = KeyEvent {
+            let ctrl_w = crate::input::KeyEvent {
                 vk: 0x57,
                 down: true,
                 repeat: false,

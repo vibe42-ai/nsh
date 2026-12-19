@@ -726,7 +726,7 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
     let weak = Rc::downgrade(surface);
     back.connect_pressed(move |gesture, _, _, _| {
         if let Some(surface) = weak.upgrade()
-            && crate::navigation::go_back_in(&surface, id, false)
+            && crate::navigation::go_back_in(&surface, id)
         {
             crate::input::cancel_aux_surface_button(&surface, id, nsh_core::AuxClickButton::Back);
             gesture.set_state(gtk::EventSequenceState::Claimed);
@@ -881,23 +881,14 @@ pub(crate) fn window_closes_on_escape(surface: &Surface, window: &gtk::Window) -
 }
 
 /// A key nothing in window `id` of the app's own used: going back among
-/// its modals and stacks first (Escape, Alt+Left), then `closeOnEscape`.
-/// Whether it was taken.
+/// its modals, the app's listeners and its stacks first (Escape,
+/// Alt+Left), then `closeOnEscape`. Whether it was taken.
 fn window_key(surface: &Rc<Surface>, id: NodeId, key: gdk::Key, state: gdk::ModifierType) -> bool {
-    if crate::navigation::key_pressed_in(surface, id, key, state) {
-        return true;
-    }
-    let plain = !state.intersects(
-        gdk::ModifierType::CONTROL_MASK
-            | gdk::ModifierType::ALT_MASK
-            | gdk::ModifierType::SHIFT_MASK
-            | gdk::ModifierType::SUPER_MASK,
-    );
-    key == gdk::Key::Escape && plain && escape(surface, id)
+    crate::navigation::key_pressed_in(surface, id, key, state)
 }
 
-/// An Escape nothing in window `id` used: with `closeOnEscape` it closes.
-/// Whether it did.
+/// A back (Escape, Alt+Left, the mouse's back button) nothing in window
+/// `id` took: with `closeOnEscape` it closes. Whether it did.
 pub(crate) fn escape(surface: &Surface, id: NodeId) -> bool {
     let close = closes_on_escape(surface, id);
     if close {

@@ -357,3 +357,59 @@ fn back_listeners_hear_the_back_of_their_window() {
         assert_eq!(HEARD.with_borrow(Clone::clone), heard);
     }
 }
+
+#[component]
+fn UnhandledBack() -> impl IntoElement {
+    hear("app", false);
+    view().child(window().id("tools").content(|| {
+        hear("tools", false);
+        view()
+    }))
+}
+
+/// A back press no listener takes goes back natively in the window it
+/// named: `Command::Back` comes on that window's root (on the root for
+/// one naming none), as the platform has no other way to know it.
+#[test]
+fn an_unhandled_back_goes_back_in_the_window_it_named() {
+    let mut c = core();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::MacOs,
+        ..Default::default()
+    });
+    c.mount_root(&Root::of::<UnhandledBack>());
+    let mut tools = None;
+    for _ in 0..3 {
+        let Some(batch) = c.commit() else { continue };
+        for item in &batch.items {
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+                && matches!(**command, DesktopCommand::OpenWindow(_))
+            {
+                tools = Some(*id);
+            }
+        }
+    }
+    let tools = tools.expect("the window opens");
+    let mut backs = |payload: EventPayload| {
+        assert!(c.component_event(ROOT_ID, EventKind::BackPress, &payload));
+        let mut on = Vec::new();
+        while let Some(batch) = c.commit() {
+            for item in &batch.items {
+                if let MountItem::Command {
+                    id,
+                    command: Command::Back,
+                } = item
+                {
+                    on.push(*id);
+                }
+            }
+        }
+        on
+    };
+    let named = EventPayload::Value(crate::PayloadValue::Number(f64::from(tools)));
+    assert_eq!(backs(named), [tools]);
+    assert_eq!(backs(EventPayload::None), [ROOT_ID]);
+}

@@ -1633,40 +1633,60 @@ impl Nav {
     }
 }
 
-/// `Command::Back`: goes back as without the app's listeners, once the
-/// batch being applied is in.
-pub(crate) fn default_back(surface: &Rc<Surface>) {
+/// `Command::Back` on `id` (the root of the window whose back the app's
+/// listeners heard): goes back there as without them, once the batch being
+/// applied is in, with the input in that window; when nothing there does,
+/// a window with `closeOnEscape` closes.
+pub(crate) fn default_back(surface: &Rc<Surface>, id: NodeId) {
     let key = surface.key();
     surface.ui_thread().invoke(move || {
-        if let Some(surface) = Surface::by_key(key)
-            && let Ok(mut nav) = surface.nav.try_borrow_mut()
-        {
-            nav.go_back_to(&surface, false);
+        if let Some(surface) = Surface::by_key(key) {
+            back_in_window(&surface, id);
         }
     });
 }
 
-/// Goes back (the newest modal, the innermost stack or the app's
-/// `onBackPress`): whether something took it.
-pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
-    match surface.nav.try_borrow_mut() {
-        Ok(mut nav) => nav.go_back(surface),
-        Err(_) => false,
+/// [`default_back`] once the batch is in: the input it came with is over,
+/// so the command's window says where.
+fn back_in_window(surface: &Rc<Surface>, id: NodeId) {
+    // A window closed since.
+    let Some(_input) = crate::app_window::enter_any(surface, id) else {
+        return;
+    };
+    let went = match surface.nav.try_borrow_mut() {
+        Ok(mut nav) => nav.go_back_to(surface, false),
+        Err(_) => return,
+    };
+    if !went {
+        crate::app_window::close_on_back(surface, id);
     }
+}
+
+/// Goes back in the window the input is in (the newest modal, the app's
+/// `onBackPress`, the innermost stack, then `closeOnEscape`): whether
+/// something took it.
+pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
+    let went = match surface.nav.try_borrow_mut() {
+        Ok(mut nav) => nav.go_back(surface),
+        Err(_) => return false,
+    };
+    went || crate::app_window::close_on_back(surface, surface.input_root().id())
 }
 
 /// A key nothing in the window used: Escape, Alt+Left and the Browser Back
 /// key go back. Whether it was taken. Escape in a focused text field only
 /// leaves the field (a desktop convention: it never navigates away from
 /// what is being typed) unless the field is in the newest dialog, which
-/// then goes back; Alt+Left and the Back key still go back. A key held
-/// down goes back once.
+/// then goes back, or the window closes on Escape; Alt+Left and the Back
+/// key still go back. A key held down goes back once.
 pub(crate) fn key_pressed(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     if !event.down || event.repeat || !is_back_key(event.vk, event.modifiers) {
         return false;
     }
+    let window = surface.input_root().id();
     if event.vk == VK_ESCAPE
-        && let Some(field) = crate::text_input::focused_in(surface, surface.input_root().id())
+        && !crate::app_window::closes_on_escape(surface, window)
+        && let Some(field) = crate::text_input::focused_in(surface, window)
     {
         // A field in the newest dialog hands its Escape to the dialog, as
         // native dialogs close on the first Escape; the field keeps the
@@ -2223,6 +2243,47 @@ mod tests {
             nav.back_target_in(true, Some(&window)),
             Some(Back::Modal(42))
         );
+    }
+
+    /// `Command::Back` on a window of the app's own (whose back the app's
+    /// listeners left) goes back in that window, not in the main one.
+    #[test]
+    fn command_back_goes_back_in_the_window_it_names() {
+        let app = crate::app::AppView::new(None, Default::default()).unwrap();
+        let surface = app.surface();
+        surface.record_events();
+        let _ = crate::app_window::tests::open_test_window(surface, 7, None);
+        let modal = |id: NodeId, window: NodeId| {
+            let v = NshView::new(id, ViewKind::Modal);
+            v.state_mut().frame = rect(0.0, 0.0, 400.0, 300.0);
+            modal_config(
+                surface,
+                &v,
+                &ModalConfig {
+                    window,
+                    close_on_escape: true,
+                    animation: ModalAnimation::None,
+                    ..Default::default()
+                },
+            );
+            present(surface, &v);
+            v
+        };
+        let _main = modal(31, ROOT_ID);
+        let _in_window = modal(71, 7);
+        let dismissed = || {
+            surface
+                .take_events()
+                .into_iter()
+                .filter(|(_, kind, _)| *kind == EventKind::Dismiss)
+                .map(|(id, _, _)| id)
+                .collect::<Vec<_>>()
+        };
+        let _ = dismissed();
+        back_in_window(surface, 7);
+        assert_eq!(dismissed(), [71], "the window's dialog");
+        back_in_window(surface, ROOT_ID);
+        assert_eq!(dismissed(), [31], "the main window's dialog");
     }
 
     #[test]

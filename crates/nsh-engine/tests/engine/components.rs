@@ -768,6 +768,82 @@ fn js_back_listeners_hear_the_back_of_their_window() {
     }
 }
 
+const WINDOW_BACK_UNHANDLED: &str = r#"import { mount, signal, Text } from "nsh";
+import { Window } from "nsh/desktop";
+import { BackHandler } from "nsh/mobile";
+
+const presses = signal(0);
+
+function Listener() {
+  BackHandler.on("press", () => {
+    presses.update((p) => p + 1);
+    return false;
+  });
+  return <Text>{`presses ${presses()}`}</Text>;
+}
+
+mount(() => (
+  <Window id="tools">
+    <Listener />
+  </Window>
+));
+"#;
+
+/// A back press JS's listeners leave goes back natively in the window it
+/// named: `Command::Back` comes on that window's root, on the root for one
+/// naming none.
+#[test]
+fn js_unhandled_back_goes_back_in_the_window_it_named() {
+    use nsh_core::{PayloadValue, desktop::DesktopCommand};
+
+    let environment = Environment {
+        os: nsh_engine::Os::MacOs,
+        ..Environment::default()
+    };
+    let (engine, rx) = start_in(WINDOW_BACK_UNHANDLED, environment);
+    let mut tools = None;
+    let batches = until(&rx, |batch| {
+        for item in &batch.items {
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+                && matches!(**command, DesktopCommand::OpenWindow(_))
+            {
+                tools = Some(*id);
+            }
+        }
+        shows(batch, "presses 0")
+    });
+    assert!(batches.iter().any(|b| shows(b, "presses 0")));
+    let tools = tools.expect("the window opens");
+    let backs = |batches: &[MountBatch]| {
+        batches
+            .iter()
+            .flat_map(|b| &b.items)
+            .filter_map(|i| match i {
+                MountItem::Command {
+                    id,
+                    command: Command::Back,
+                } => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let control = engine.control();
+    for (payload, on) in [
+        (
+            EventPayload::Value(PayloadValue::Number(f64::from(tools))),
+            tools,
+        ),
+        (EventPayload::None, ROOT_ID),
+    ] {
+        control.dispatch_event(ROOT_ID, EventKind::BackPress, payload);
+        let batches = until(&rx, |b| !backs(std::slice::from_ref(b)).is_empty());
+        assert_eq!(backs(&batches), [on]);
+    }
+}
+
 #[test]
 fn js_back_progress_listeners_follow_the_back_gesture() {
     let (engine, rx) = start(BACK_PROGRESS);

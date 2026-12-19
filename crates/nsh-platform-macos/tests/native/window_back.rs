@@ -2,8 +2,10 @@
 //! listeners (`on_back_press`, TS `BackHandler`) added in it: Escape,
 //! Option+Left and Command+[ go to them when no dialog is open in the
 //! window, and a dialog open there takes Escape first. A listener added in
-//! another window does not hear them; when none takes Escape, a window
-//! with `closeOnEscape` still closes. Read from real AppKit key events.
+//! another window does not hear them; when none takes a back key, it goes
+//! back in the window it was pressed in (`Command::Back` on that window's
+//! root), where a window with `closeOnEscape` closes. Read from real
+//! AppKit key events.
 
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -36,10 +38,13 @@ enum Case {
     /// A listener of another window hears nothing; the window closes on
     /// Escape.
     OtherWindow = 2,
+    /// The window's listener leaves Option+Left: the window, with
+    /// nothing to go back to, closes on it.
+    Leaves = 3,
 }
 
 impl Case {
-    const ALL: [(Self, &'static str); 3] = [
+    const ALL: [(Self, &'static str); 4] = [
         (
             Self::Keys,
             "Escape, Option+Left and Command+[ reach the window's listener",
@@ -48,6 +53,10 @@ impl Case {
         (
             Self::OtherWindow,
             "another window's listener does not hear it",
+        ),
+        (
+            Self::Leaves,
+            "a back key the listener leaves closes the window",
         ),
     ];
 
@@ -70,7 +79,7 @@ const OTHER: &str = "NSH Back other";
 fn listen() {
     on_back_press(|| {
         PRESSES.fetch_add(1, Ordering::SeqCst);
-        true
+        Case::current() != Case::Leaves
     });
 }
 
@@ -109,7 +118,7 @@ fn Opener() -> impl IntoElement {
     let case = Case::current();
     let mut attributes = WindowAttributes::default();
     attributes.activate = Some(false);
-    attributes.close_on_escape = Some(case == Case::OtherWindow);
+    attributes.close_on_escape = Some(matches!(case, Case::OtherWindow | Case::Leaves));
     let mut quiet = WindowAttributes::default();
     quiet.activate = Some(false);
     view()
@@ -249,6 +258,13 @@ pub(super) fn run() {
                     PRESSES.load(Ordering::SeqCst),
                     0,
                     "another window's listener must not hear it"
+                );
+            }
+            Case::Leaves => {
+                send_key(&app, &probe, "\u{f702}", NSEventModifierFlags::Option, 123);
+                until(
+                    "the listener leaves Option+Left and the window closes",
+                    || PRESSES.load(Ordering::SeqCst) == 1 && !probe.isVisible(),
                 );
             }
         }

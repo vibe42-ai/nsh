@@ -396,10 +396,6 @@ pub(crate) struct Nav {
     dark: Option<bool>,
     /// The `transitionShader`s of pages and dialogs.
     shaders: FxHashMap<NodeId, nsh_core::NavShader>,
-    /// The window of the app's own whose back the app's listeners hear now
-    /// (its root, and whether Escape went back): `Command::Back` goes back
-    /// there when none takes it. `None`: the main window.
-    back_window: Option<(NshView, bool)>,
 }
 
 /// Tells the page a [`Motion::Push`] or [`Motion::Pop`] moves that its
@@ -1443,19 +1439,16 @@ impl Nav {
     ///
     /// In the window of `root`: a window of the app's own has its modals
     /// and stacks, and names itself to the app's listeners, which hear it
-    /// when added in it or outside every window. `escape`: Escape went
-    /// back, so a window with `closeOnEscape` closes when nothing in it
-    /// does.
-    fn go_back(&mut self, surface: &Rc<Surface>, root: &NshView, escape: bool) -> bool {
+    /// when added in it or outside every window (`Command::Back` then comes
+    /// on its root).
+    fn go_back(&mut self, surface: &Rc<Surface>, root: &NshView) -> bool {
         if self.newest_in(root).is_none()
             && surface.root.state().events.contains(EventKind::BackPress)
         {
-            let own = *root != surface.root;
-            self.back_window = own.then(|| (root.clone(), escape));
-            let window = if own {
-                EventPayload::Value(PayloadValue::Number(f64::from(root.id())))
-            } else {
+            let window = if *root == surface.root {
                 EventPayload::None
+            } else {
+                EventPayload::Value(PayloadValue::Number(f64::from(root.id())))
             };
             surface.event(ROOT_ID, EventKind::BackPress, window);
             return true;
@@ -1569,43 +1562,43 @@ pub(crate) fn focus_scope(surface: &Surface) -> Retained<NSView> {
     }
 }
 
-/// Goes back (the newest modal, the innermost stack or the app's
-/// `onBackPress`): whether something took it. The mouse's back button
-/// calls it too.
+/// Goes back (the newest modal, the app's `onBackPress`, the innermost
+/// stack, then `closeOnEscape`) in the window the event is in: whether
+/// something took it. The mouse's back button calls it too.
 pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
     let root = crate::input::event_root(surface);
-    go_back_in(surface, &root, false)
+    go_back_in(surface, &root)
 }
 
-fn go_back_in(surface: &Rc<Surface>, root: &NshView, escape: bool) -> bool {
-    match surface.nav.try_borrow_mut() {
-        Ok(mut nav) => crate::surface::quiet(|| nav.go_back(surface, root, escape)),
-        Err(_) => false,
-    }
+/// Goes back in the window of `root`: when nothing in it does and the app
+/// does not listen, a window with `closeOnEscape` closes.
+fn go_back_in(surface: &Rc<Surface>, root: &NshView) -> bool {
+    let went = match surface.nav.try_borrow_mut() {
+        Ok(mut nav) => crate::surface::quiet(|| nav.go_back(surface, root)),
+        Err(_) => return false,
+    };
+    went || crate::window::escape(surface, root)
 }
 
-/// `Command::Back`: goes back as without the app's listeners, once the
-/// batch being applied is in, in the window whose back they heard; when
-/// Escape went back and nothing there did, a window with `closeOnEscape`
+/// `Command::Back` on `id` (the root of the window whose back the app's
+/// listeners heard): goes back there as without them, once the batch being
+/// applied is in; when nothing there does, a window with `closeOnEscape`
 /// closes.
-pub(crate) fn default_back(surface: &Rc<Surface>) {
+pub(crate) fn default_back(surface: &Rc<Surface>, id: NodeId) {
     let key = surface.key();
     dispatch2::DispatchQueue::main().exec_async(move || {
         let Some(surface) = Surface::with_key(key) else {
             return;
         };
-        let unused_escape = match surface.nav.try_borrow_mut() {
-            Ok(mut nav) => {
-                let (root, escape) = nav
-                    .back_window
-                    .take()
-                    .unwrap_or_else(|| (surface.root.clone(), false));
-                let went = crate::surface::quiet(|| nav.default_back(&surface, &root));
-                (escape && !went).then_some(root)
-            }
-            Err(_) => None,
+        // A window closed since.
+        let Some(root) = crate::window::root_view(&surface, id) else {
+            return;
         };
-        if let Some(root) = unused_escape {
+        let went = match surface.nav.try_borrow_mut() {
+            Ok(mut nav) => crate::surface::quiet(|| nav.default_back(&surface, &root)),
+            Err(_) => return,
+        };
+        if !went {
             crate::window::escape(&surface, &root);
         }
     });
@@ -1626,7 +1619,7 @@ fn focused_field(root: &NshView) -> bool {
 /// it, with their inner modals/stacks taking priority over the window.
 pub(crate) fn escape_focused(surface: &Rc<Surface>, root: &NshView) -> bool {
     (focus_in_modal(surface, root) || crate::window::closes_on_escape(surface, root))
-        && (go_back_in(surface, root, true) || crate::window::escape(surface, root))
+        && go_back_in(surface, root)
 }
 
 /// Whether the keyboard focus of `root`'s window is inside the newest modal
@@ -1723,9 +1716,9 @@ pub(crate) fn key_pressed(surface: &Rc<Surface>, event: &NSEvent) -> bool {
         return true;
     }
     // In the window the key is in (the main one, a window of the app's
-    // own): its modals and stacks, then its `closeOnEscape`.
-    (back && go_back_in(surface, &root, escape))
-        || (escape && crate::window::escape(surface, &root))
+    // own): its modals, the app's listeners and its stacks, then its
+    // `closeOnEscape`.
+    back && go_back_in(surface, &root)
 }
 
 /// A screen was pushed (`added`) or popped in `stack`.

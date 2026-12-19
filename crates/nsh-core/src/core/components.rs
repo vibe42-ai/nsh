@@ -9954,8 +9954,9 @@ impl<M: TextEngine> Core<M> {
                 if self.components.js_back {
                     return false;
                 }
+                // The platform goes back in the window the press named.
                 let _ = self.apply_op(Op::Command {
-                    id: crate::ROOT_ID,
+                    id: window,
                     command: Command::Back,
                 });
                 true

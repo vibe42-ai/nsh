@@ -663,8 +663,8 @@ On Android, the back button (or gesture) is handled in this order:
 4. Nothing handled it: the app exits.
 
 The desktops' back keys (Escape, Alt+Left, Cmd+[ on macOS, the mouse's back button) go the same way in the window they
-are pressed in: that window's top dialog, then your back listeners, then its top stack; an Escape nothing took closes
-a window whose `closeOnEscape` is set. A listener added inside a `<Window>` (in Rust, a `window()`'s content) hears
+are pressed in: that window's top dialog, then your back listeners, then its top stack; a back key nothing took closes
+a window whose `closeOnEscape` is set, as it closes a dialog. A listener added inside a `<Window>` (in Rust, a `window()`'s content) hears
 the back keys of that window only; one added outside every window hears every window's.
 
 A listener returns `true` when it handled the press, which keeps the stack from popping. While a listener is registered,

@@ -296,8 +296,9 @@ unsafe extern "C" fn on_back_progress(
 /// The back button: the newest listener first; when none handles it (`true`
 /// handles), the platform goes back as without listeners (a stack pops, or
 /// the app leaves). A window of the app's own names itself (its root node):
-/// its back goes to the listeners added in it and outside every window;
-/// the main window's and Android's, which name none, to all.
+/// its back goes to the listeners added in it and outside every window,
+/// and the platform goes back in it; the main window's and Android's,
+/// which name none, to all.
 unsafe extern "C" fn on_back_press(
     cx: *mut JsContext,
     _this: JsValue,
@@ -349,7 +350,7 @@ unsafe extern "C" fn on_back_press(
     match dom::push_op(
         cx,
         nsh_core::Op::Command {
-            id: 1,
+            id: window.unwrap_or(nsh_core::ROOT_ID),
             command: nsh_core::Command::Back,
         },
     ) {

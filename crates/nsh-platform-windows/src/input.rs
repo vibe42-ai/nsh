@@ -1955,7 +1955,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
         || crate::text_input::key(surface, &event)
         || crate::text::key(surface, &event)
         || crate::selectable_view::key(surface, &event)
-        || crate::app_window::escape(surface, &event)
         || crate::navigation::key_pressed(surface, &event)
         || {
             let (x, y) = last_in(surface, surface.input_root().id()).unwrap_or((-1.0, -1.0));

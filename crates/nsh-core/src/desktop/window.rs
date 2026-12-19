@@ -89,7 +89,7 @@ pub enum WindowCloseCause {
     /// The user closed it ([`CloseReason`]) and `closeOnPress` let it close.
     #[default]
     ClosePress,
-    /// Escape, with `closeOnEscape`.
+    /// Escape or another back key, with `closeOnEscape`.
     Escape,
     /// It lost the focus, with `closeOnBlur`.
     Blur,
@@ -509,7 +509,9 @@ attributes! {
     /// A press of its close button (or the close key) closes it at once;
     /// `false`: the app hears `closePress` and closes it when it decides.
     close_on_press: bool = "closeOnPress", plain;
-    /// Escape closes it.
+    /// Escape closes it, and so do the other back keys (Option/Alt+Left,
+    /// Cmd+[, the mouse's back button), as a dialog's: once nothing in it
+    /// took them (its dialogs, the app's back listeners, its stacks).
     close_on_escape: bool = "closeOnEscape", plain;
     /// Losing the focus closes it.
     close_on_blur: bool = "closeOnBlur", plain;

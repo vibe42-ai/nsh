@@ -2628,8 +2628,8 @@ pub(crate) fn closes_on_escape(surface: &Surface, root: &NshView) -> bool {
     .unwrap_or(false)
 }
 
-/// Escape reached `root`'s window with nothing in it taking it: with
-/// `closeOnEscape` it closes. Whether it did.
+/// A back (Escape, Option+Left, Cmd+[, the mouse's back button) nothing in
+/// `root`'s window took: with `closeOnEscape` it closes. Whether it did.
 pub(crate) fn escape(surface: &Rc<Surface>, root: &NshView) -> bool {
     let id = window_id(surface, root);
     if !with_held(surface, id, |h| h.close_on_escape.get()).unwrap_or(false) {

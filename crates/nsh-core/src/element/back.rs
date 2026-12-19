@@ -13,8 +13,9 @@
 //!
 //! A window of the app's own names itself in the event (its root node, a
 //! number): its back goes to the listeners added in it and to those added
-//! outside every window, as a key binding's scope is; the main window's
-//! and Android's, which name none, go to every listener.
+//! outside every window, as a key binding's scope is, and its
+//! `Command::Back` is sent on its root; the main window's and Android's,
+//! which name none, go to every listener.
 //!
 //! The root's `BackProgress` event comes while the app listens to it, for
 //! gestures that no modal takes: every listener hears every step, the
