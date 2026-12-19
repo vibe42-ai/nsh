@@ -488,6 +488,9 @@ them yet (`compatibility.md`). The frozen RN-shaped modules keep their names. A 
 | `Storage.getAllKeys()` | `Storage.keys()` | Where names come from | `getItem` / `setItem` / `removeItem` / `clear` are the DOM's `Storage`'s |
 | **Styles** | | | |
 | `experimental_backgroundImage` | (dropped) | Where names come from | React Native's name of `backgroundImage` |
+| **Theme tokens and materials** | | | |
+| CSS's `size-adjust` on a CJK `@font-face` beside Tailwind's `--font-sans` | `font-cjk`, `cjk-size-adjust`, `cjk-size-adjust-min` (theme tokens; Rust `FONT_CJK`, `CJK_SIZE_ADJUST`, `CJK_SIZE_ADJUST_MIN`) | Where names come from | 2026-12-19: the font of the Chinese and Japanese characters of text in the system font, `font-sans` or `font-mono`, their size factor and the size below which it stops shrinking them. `font-cjk` is a `font-*` token as Tailwind's `--font-sans` and `--font-mono` are (no class: it applies by script); `size-adjust` is CSS's word for the factor, prefixed with the script it applies to so the three sort together; `-min` as `min-*` bounds are. Not `font-han` (kana and Bopomofo are in it) nor `font-zh` (a language, and Japanese is in it) |
+| AppKit's `NSVisualEffectView.Material` (`popover`, `sidebar`, `hudWindow`, ...) | `MacOsBackdropMaterial` `"plain"` (`macos={{ backdrop: { material: "plain" } }}`, `Dialog`'s `backdropMacos`) | Where names come from | 2026-12-19: not one of AppKit's materials but NSH's: the view's own `backdropFilter` blur at its radius, untinted, and nothing without a blur. In the materials' list because it takes their place, under the plain English word for a surface with no material of its own |
 
 ## Renames
 

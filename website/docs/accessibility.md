@@ -367,7 +367,7 @@ In Rust, the prelude reports the user's settings and talks to the screen reader:
 |---|---|
 | `screenReaderEnabled()` | Whether a screen reader runs (reactive): VoiceOver, TalkBack, and on Windows one that sets the system's screen reader flag (Narrator, NVDA, JAWS). |
 | `reduceMotion()` | Whether the user asked for less motion (reactive). |
-| `reduceTransparency()` | Whether the user asked for less transparency (reactive): Reduce Transparency on macOS and iOS, transparency effects off on Windows, `prefers-reduced-transparency` on the web. Always `false` on Android, which has no such setting, on Linux and in a terminal. |
+| `reduceTransparency()` | Whether the user asked for less transparency (reactive): Reduce Transparency on macOS and iOS, transparency effects off on Windows, `prefers-reduced-transparency` on the web (Chromium-based browsers only so far; `false` in the others). Always `false` on Android, which has no such setting, on Linux and in a terminal. |
 | `announce(message)` | The screen reader reads `message`. |
 | `setAccessibilityFocus(ref)` | Moves the screen reader's focus to a view. |
 
