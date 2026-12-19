@@ -363,14 +363,14 @@ impl GlassBackdrop {
 }
 
 /// Leaves of a material's layers nothing but the blur of `radius`: the
-/// backdrop layers' Gaussian blur alone, the fill and tints hidden. Where no
-/// backdrop layer has a `gaussianBlur` [`blur_filters`] the backdrop layers
-/// are hidden too, and nothing is drawn.
+/// backdrop layers' Gaussian blur alone, the fill and tints hidden. A
+/// backdrop layer without a `gaussianBlur` [`blur_filters`] keeps is hidden
+/// too: where none has one, nothing is drawn.
 fn strip_material(layer: &CALayer, radius: f32) {
     let mut blurs = Vec::new();
     find_blurs(layer, &mut blurs);
-    let blur = !blurs.is_empty();
     let value = NSNumber::new_f32(radius);
+    let mut shown = Vec::with_capacity(blurs.len());
     for (backdrop, kept) in blurs {
         // SAFETY: `CAFilter`s named `gaussianBlur` ([`blur_filters`]), back on
         // their layer, then their radius by the key path Core Animation
@@ -383,8 +383,9 @@ fn strip_material(layer: &CALayer, radius: f32) {
                 forKeyPath: ns_string!("filters.gaussianBlur.inputRadius")
             ];
         }
+        shown.push(backdrop);
     }
-    hide_material(layer, blur);
+    hide_material(layer, &shown);
 }
 
 /// Whether `layer` is one of Core Animation's backdrop layers.
@@ -438,21 +439,22 @@ fn blur_filters(layer: &CALayer) -> Vec<Retained<AnyObject>> {
     kept
 }
 
-/// Hides the layers under `layer` that draw the material's fill and tints,
-/// every leaf but the backdrop layers, which show when `blur`.
-fn hide_material(layer: &CALayer, blur: bool) {
+/// Hides the layers under `layer` that draw the material's fill and tints:
+/// every leaf and backdrop layer but the backdrop layers in `shown`, left
+/// with their blur alone (those AppKit hid show again).
+fn hide_material(layer: &CALayer, shown: &[Retained<CALayer>]) {
     // SAFETY: reading the sublayers on the main thread.
     let Some(subs) = (unsafe { layer.sublayers() }) else {
         return;
     };
     for sub in subs.iter() {
         if is_backdrop_layer(&sub) {
-            sub.setHidden(!blur);
+            sub.setHidden(!shown.iter().any(|b| std::ptr::eq(&**b, &*sub)));
             continue;
         }
         // SAFETY: as above.
         if unsafe { sub.sublayers() }.is_some_and(|l| l.count() > 0) {
-            hide_material(&sub, blur);
+            hide_material(&sub, shown);
         } else {
             sub.setHidden(true);
         }
