@@ -36,8 +36,9 @@ pub(crate) struct PlatformModules {
     /// `BackHandler.on("press", …)` listeners, in order (id, owned
     /// function, the window it was added in: `None` outside every window).
     back: RefCell<Vec<(u32, JsValue, Option<NodeId>)>>,
-    /// `BackHandler.on("progress", …)` listeners, in order (as `back`).
-    back_progress: RefCell<Vec<(u32, JsValue, Option<NodeId>)>>,
+    /// `BackHandler.on("progress", …)` listeners, in order (id, owned
+    /// function): the back gesture is Android's, no window's.
+    back_progress: RefCell<Vec<(u32, JsValue)>>,
     /// `host.on` listeners, in order (id, event, owned function).
     host_listeners: RefCell<Vec<(u32, String, JsValue)>>,
     next: std::cell::Cell<u32>,
@@ -54,7 +55,8 @@ impl PlatformModules {
             .borrow_mut()
             .drain(..)
             .collect::<Vec<_>>();
-        for (_, f, _) in back.into_iter().chain(progress) {
+        let progress = progress.into_iter().map(|(_, f)| f);
+        for f in back.into_iter().map(|(_, f, _)| f).chain(progress) {
             // SAFETY: owned values; no JS runs from here on.
             unsafe { qjs::JS_FreeValue(raw, f) };
         }
@@ -130,18 +132,6 @@ fn back_handler(cx: *mut JsContext) -> JsValue {
     handler
 }
 
-/// The `BackHandler` events: their listeners and the root's event that
-/// calls them.
-fn back_listeners(
-    m: &PlatformModules,
-    kind: EventKind,
-) -> &RefCell<Vec<(u32, JsValue, Option<NodeId>)>> {
-    match kind {
-        EventKind::BackProgress => &m.back_progress,
-        _ => &m.back,
-    }
-}
-
 /// `BackHandler.on("press" | "progress", f)`: a function that removes the
 /// listener, which goes by itself with the owner it was added under (the
 /// component rendering), or when hot module replacement runs the module
@@ -170,12 +160,20 @@ unsafe extern "C" fn add_back_listener(
     let m = modules(cx);
     let id = m.next.get() + 1;
     m.next.set(id);
-    let window = crate::window::current_node(cx);
     // SAFETY: a dup the listeners own.
-    let first = {
-        let mut back = back_listeners(m, kind).borrow_mut();
-        back.push((id, unsafe { qjs::JS_DupValue(cx, f) }, window));
-        back.len() == 1
+    let f = unsafe { qjs::JS_DupValue(cx, f) };
+    let first = match kind {
+        EventKind::BackProgress => {
+            let mut progress = m.back_progress.borrow_mut();
+            progress.push((id, f));
+            progress.len() == 1
+        }
+        _ => {
+            let window = crate::window::current_node(cx);
+            let mut back = m.back.borrow_mut();
+            back.push((id, f, window));
+            back.len() == 1
+        }
     };
     if first {
         let on = match kind {
@@ -224,10 +222,18 @@ unsafe extern "C" fn remove_back_listener(
     } else {
         EventKind::BackPress
     };
-    let (gone, empty) = {
-        let mut back = back_listeners(modules(cx), kind).borrow_mut();
-        let i = back.iter().position(|(i, _, _)| *i == id as u32);
-        (i.map(|i| back.remove(i).1), back.is_empty())
+    let (id, m) = (id as u32, modules(cx));
+    let (gone, empty) = match kind {
+        EventKind::BackProgress => {
+            let mut progress = m.back_progress.borrow_mut();
+            let i = progress.iter().position(|(i, _)| *i == id);
+            (i.map(|i| progress.remove(i).1), progress.is_empty())
+        }
+        _ => {
+            let mut back = m.back.borrow_mut();
+            let i = back.iter().position(|(i, _, _)| *i == id);
+            (i.map(|i| back.remove(i).1), back.is_empty())
+        }
     };
     if let Some(f) = gone {
         // SAFETY: owned.
@@ -256,7 +262,7 @@ unsafe extern "C" fn on_back_progress(
         .iter()
         .rev()
         // SAFETY: dups for the calls.
-        .map(|&(_, f, _)| unsafe { qjs::JS_DupValue(cx, f) })
+        .map(|&(_, f)| unsafe { qjs::JS_DupValue(cx, f) })
         .collect();
     let mut first = None;
     let mut fatal = false;
