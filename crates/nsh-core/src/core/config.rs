@@ -208,6 +208,7 @@ impl<M: TextEngine> Core<M> {
             ui_scale: 1.0,
             ui_scaled: Default::default(),
             default_font: None,
+            cjk_font: None,
             base_inherited,
             shared_passes: None,
             inheriting: Vec::new(),
@@ -389,6 +390,20 @@ impl<M: TextEngine> Core<M> {
         });
         self.inherit(self.root, self.base_inherited.clone());
         self.ch_changed(self.root);
+        self.relayout_text();
+    }
+
+    /// Sets the tokens' font for Chinese and Japanese characters and the
+    /// `font-mono` it applies to besides the default font: text is laid
+    /// out again.
+    pub(crate) fn set_cjk_font(
+        &mut self,
+        font: Option<(crate::text::CjkFont, Option<crate::style::FontFamily>)>,
+    ) {
+        if font == self.cjk_font {
+            return;
+        }
+        self.cjk_font = font;
         self.relayout_text();
     }
 

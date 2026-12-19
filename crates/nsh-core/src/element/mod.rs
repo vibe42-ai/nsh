@@ -217,7 +217,10 @@ pub use self::{
         Answer, ClipboardImage, ClipboardItem, ClipboardWrite, DialogAnswer, DialogCloser,
         DialogReply, ImageSize, Task,
     },
-    tokens::{FONT_MONO, FONT_SANS, ThemeTokens, Token, TokenSource, Tokens},
+    tokens::{
+        CJK_SIZE_ADJUST, CJK_SIZE_ADJUST_MIN, FONT_CJK, FONT_MONO, FONT_SANS, ThemeTokens, Token,
+        TokenSource, Tokens,
+    },
     value::{
         InContext, JsValue, NodeRef, PropEnum, PropError, SharedString, TsType, TsTypes,
         render_params_of, ts_of,

@@ -3778,6 +3778,76 @@ fn text_takes_the_tokens_sans_font() {
     );
 }
 
+/// The tokens' `font-cjk` and `cjk-size-adjust` set the Chinese and
+/// Japanese characters of text in the default font in runs of their own,
+/// no smaller than `cjk-size-adjust-min` unless already so; Latin text,
+/// Hangul and text in a family of its own keep their font and size.
+#[test]
+fn chinese_and_japanese_text_takes_the_tokens_cjk_font_and_size() {
+    let mut c = core();
+    let raw = |id, text: &str| Op::CreateText {
+        id,
+        text: text.into(),
+    };
+    let insert = |parent, child| Op::Insert {
+        parent,
+        child,
+        before: None,
+    };
+    let span = |id| Op::Create { id, tag: Tag::Text };
+    apply(
+        &mut c,
+        vec![
+            span(2),
+            raw(3, "Ab汉字、かなd 한글"),
+            insert(2, 3),
+            span(4),
+            style_op(4, &[("fontSize", StyleValue::Number(11.0))]),
+            raw(5, "小字"),
+            insert(4, 5),
+            insert(2, 4),
+            span(6),
+            style_op(6, &[("fontFamily", StyleValue::Str("Kai"))]),
+            raw(7, "楷书"),
+            insert(6, 7),
+            insert(2, 6),
+            insert(ROOT_ID, 2),
+        ],
+    );
+    let text = text_item(&c.commit().unwrap()).unwrap();
+    assert_eq!(text.spans.len(), 3, "no theme: no runs of their own");
+    let mut tokens = crate::element::tokens::sample();
+    tokens.set_font(crate::element::FONT_SANS, "Inter");
+    tokens.set_font(crate::element::FONT_CJK, "PingFang SC");
+    tokens.set_number(crate::element::CJK_SIZE_ADJUST, 0.94);
+    tokens.set_number(crate::element::CJK_SIZE_ADJUST_MIN, 11.0);
+    c.set_tokens(tokens);
+    let text = text_item(&c.commit().unwrap()).unwrap();
+    let runs: Vec<_> = text
+        .spans
+        .iter()
+        .map(|s| {
+            let family = s.style.font_family.map(|f| f.name().to_string());
+            (s.start..s.end, family, s.style.font_size.0)
+        })
+        .collect();
+    let (inter, cjk, kai) = (
+        Some("Inter".to_string()),
+        Some("PingFang SC".to_string()),
+        Some("Kai".to_string()),
+    );
+    assert_eq!(
+        runs,
+        [
+            (0..2, inter.clone(), 14.0),
+            (2..7, cjk.clone(), 14.0 * 0.94),
+            (7..11, inter, 14.0),
+            (11..13, cjk, 11.0),
+            (13..15, kai, 14.0),
+        ]
+    );
+}
+
 #[test]
 fn headless_text_frames_respect_inherited_and_updated_line_heights() {
     for nested in [false, true] {

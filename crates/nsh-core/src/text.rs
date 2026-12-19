@@ -18,6 +18,7 @@ use crate::{
     },
 };
 
+pub mod script;
 mod ui_scale;
 pub mod woff;
 pub(crate) use ui_scale::UiScaled;
@@ -363,6 +364,58 @@ fn spans_same_but_colors(a: &[TextSpan], b: &[TextSpan]) -> bool {
                 }
             }
             _ => return false,
+        }
+    }
+}
+
+/// How a theme sets Chinese and Japanese characters apart from the text
+/// around them ([`crate::element::FONT_CJK`],
+/// [`crate::element::CJK_SIZE_ADJUST`] and
+/// [`crate::element::CJK_SIZE_ADJUST_MIN`]): a CJK font often draws its
+/// ideographs larger than the Latin font beside it at the same size, as
+/// CSS's `size-adjust` on a CJK `@font-face` corrects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CjkFont {
+    /// The family (`None`: the run's own).
+    family: Option<FontFamily>,
+    /// The factor of the run's font size (1: none).
+    size_adjust: f32,
+    /// The size the factor takes no font below (a smaller one stays).
+    size_adjust_min: f32,
+}
+
+impl CjkFont {
+    /// What `tokens` give, `None` when they set neither the family nor a
+    /// factor. A factor that is not a positive number, or a minimum that
+    /// is negative, is none.
+    pub(crate) fn from_tokens(tokens: &crate::element::Tokens) -> Option<Self> {
+        let family = tokens
+            .font(crate::element::FONT_CJK)
+            .map(|f| FontFamily::new(f));
+        let size_adjust = tokens
+            .number(crate::element::CJK_SIZE_ADJUST)
+            .filter(|f| f.is_finite() && *f > 0.0);
+        if family.is_none() && size_adjust.is_none() {
+            return None;
+        }
+        Some(Self {
+            family,
+            size_adjust: size_adjust.unwrap_or(1.0),
+            size_adjust_min: tokens
+                .number(crate::element::CJK_SIZE_ADJUST_MIN)
+                .filter(|m| m.is_finite() && *m >= 0.0)
+                .unwrap_or(0.0),
+        })
+    }
+
+    /// `style` for the Chinese and Japanese characters of a run in it:
+    /// `max(size × factor, min(size, minimum))`.
+    fn style(&self, style: ResolvedTextStyle) -> ResolvedTextStyle {
+        let size = style.font_size.0;
+        ResolvedTextStyle {
+            font_family: self.family.or(style.font_family),
+            font_size: Points((size * self.size_adjust).max(size.min(self.size_adjust_min))),
+            ..style
         }
     }
 }
@@ -1306,12 +1359,24 @@ impl AttributedText {
     /// style is identical. Italic text keeps its color emoji upright, in
     /// runs of their own.
     pub fn push(&mut self, s: &str, style: ResolvedTextStyle) {
+        self.push_with_cjk(s, style, None);
+    }
+
+    /// [`push`](Self::push), the clusters of Chinese and Japanese text
+    /// ([`script::is_chinese_or_japanese`]) in runs of their own set as
+    /// `cjk` says.
+    pub(crate) fn push_with_cjk(
+        &mut self,
+        s: &str,
+        style: ResolvedTextStyle,
+        cjk: Option<&CjkFont>,
+    ) {
         if s.is_empty() {
             return;
         }
         let s = &*style.transform.apply(s);
         if !style.italic || s.is_ascii() {
-            self.push_run(s, style);
+            self.push_scripts(s, style, cjk);
             return;
         }
         // Emoji fonts have no italic face: Chrome and Android slant them,
@@ -1324,13 +1389,38 @@ impl AttributedText {
         while at < s.len() {
             let end = crate::text_edit::next_cluster(s, at);
             if is_emoji_presentation(&s[at..end]) {
-                self.push_run(&s[run..at], style);
+                self.push_scripts(&s[run..at], style, cjk);
                 self.push_run(&s[at..end], upright);
                 run = end;
             }
             at = end;
         }
-        self.push_run(&s[run..], style);
+        self.push_scripts(&s[run..], style, cjk);
+    }
+
+    /// Appends `s` with `style`, its clusters of Chinese and Japanese text
+    /// in `cjk`'s font and size: a cluster goes with its first character,
+    /// so marks and variation selectors stay with what they modify.
+    fn push_scripts(&mut self, s: &str, style: ResolvedTextStyle, cjk: Option<&CjkFont>) {
+        let Some(cjk) = cjk.filter(|_| !s.is_ascii()) else {
+            self.push_run(s, style);
+            return;
+        };
+        let set = cjk.style(style);
+        let (mut run, mut at, mut in_cjk) = (0, 0, false);
+        while at < s.len() {
+            let end = crate::text_edit::next_cluster(s, at);
+            let cluster_cjk = s[at..]
+                .chars()
+                .next()
+                .is_some_and(script::is_chinese_or_japanese);
+            if cluster_cjk != in_cjk {
+                self.push_run(&s[run..at], if in_cjk { set } else { style });
+                (run, in_cjk) = (at, cluster_cjk);
+            }
+            at = end;
+        }
+        self.push_run(&s[run..], if in_cjk { set } else { style });
     }
 
     fn push_run(&mut self, s: &str, style: ResolvedTextStyle) {
@@ -3269,6 +3359,40 @@ mod tests {
         t.push("b", italic);
         assert_eq!(t.spans.len(), 2);
         assert_eq!((t.spans[0].end, t.spans[1].start), (5, 5));
+    }
+
+    /// Chinese and Japanese clusters take the CJK font's size by their first
+    /// character: a variation selector stays with its ideograph, a mark with
+    /// its letter; italic emoji are still upright runs.
+    #[test]
+    fn chinese_and_japanese_clusters_take_the_cjk_size() {
+        let cjk = CjkFont {
+            family: None,
+            size_adjust: 0.5,
+            size_adjust_min: 0.0,
+        };
+        let style = ResolvedTextStyle {
+            italic: true,
+            ..Default::default()
+        };
+        let mut t = AttributedText::default();
+        t.push_with_cjk("e\u{301}葛\u{E0100}😀「x」", style, Some(&cjk));
+        let runs: Vec<_> = t
+            .spans
+            .iter()
+            .map(|s| (s.start..s.end, s.style.font_size.0, s.style.italic))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (0..2, 14.0, true),
+                (2..5, 7.0, true),
+                (5..7, 14.0, false),
+                (7..8, 7.0, true),
+                (8..9, 14.0, true),
+                (9..10, 7.0, true),
+            ]
+        );
     }
 
     #[test]

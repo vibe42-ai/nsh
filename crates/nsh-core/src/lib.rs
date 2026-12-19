@@ -176,6 +176,7 @@ pub use ops::{Template, TemplateProp};
 /// The values registered native components take and emit (props, events,
 /// command arguments): JSON.
 pub use serde_json::Value as JsonValue;
+pub use text::script;
 /// The WOFF and WOFF2 decoder's slot, which a web runtime fills from a gate
 /// of its own.
 #[doc(hidden)]

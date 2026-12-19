@@ -129,7 +129,9 @@
   (`bg-(--primary)`, `rounded-(--radius)`, `text-(length:--x)`, `font-(family-name:--font-mono)`); the fonts
   `font-sans` / `font-mono`, when the theme sets them, are what the `font-sans` / `font-mono` utilities set
   (`ClassTokens::replaces`), and `font-sans` is the default font of every text (Tailwind's `--font-sans`, a page's
-  preflight). The numbers `radius-<step>` and `text-<step>` are the values of the steps of the same names of the
+  preflight). `font-cjk`, `cjk-size-adjust` and `cjk-size-adjust-min` give the Chinese and Japanese clusters of text in
+  the system font, `font-sans` or `font-mono` runs of their own as the core builds the text (`CjkFont`,
+  `AttributedText::push_with_cjk`), so every engine draws them alike. The numbers `radius-<step>` and `text-<step>` are the values of the steps of the same names of the
   Tailwind theme's `radius` and `text` scales (`ClassTokens::step`, read by `utilities.rs` `radius` / `text`), as
   Tailwind 4's `--radius-*` and `--text-*`: a token wins over `nsh.json` `"tailwind"`'s step, which wins over
   Tailwind's; `rounded` and the bare sides read `radius-sm`; a `text-<step>` token sets the font size and
