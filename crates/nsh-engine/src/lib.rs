@@ -2644,6 +2644,8 @@ pub struct Engine {
     image_cache: Option<nsh_core::image::DiskCache>,
     /// [`Engine::media_files`].
     media_files: Arc<nsh_core::access::MediaFiles>,
+    /// [`Engine::vm`].
+    vm: nsh_core::host_scheme::VmId,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2675,6 +2677,7 @@ impl Engine {
         let resources = LaunchResources::open(&config);
         let image_cache = resources.image_cache.clone();
         let media_files = resources.media_files.clone();
+        let vm = resources.vm;
         let (tx, rx) = crossbeam_channel::unbounded();
         let modality = Arc::default();
         let downloads = nsh_core::webview::downloads::DownloadCleanup::new();
@@ -2717,6 +2720,7 @@ impl Engine {
             quit_listeners,
             image_cache,
             media_files,
+            vm,
         })
     }
 
@@ -2726,6 +2730,13 @@ impl Engine {
     /// link swapped in after the check is not followed out of them.
     pub fn media_files(&self) -> Arc<nsh_core::access::MediaFiles> {
         self.media_files.clone()
+    }
+
+    /// The VM the app runs in, unlike any other app run's in the process:
+    /// what the platform's loads name as their requester to the embedding
+    /// app's schemes ([`nsh_core::host_scheme`]).
+    pub fn vm(&self) -> nsh_core::host_scheme::VmId {
+        self.vm
     }
 
     /// The disk cache of the images the app downloads
@@ -3236,6 +3247,7 @@ struct Driver<M: TextEngine + 'static> {
 struct LaunchResources {
     access: Arc<Access>,
     media_files: Arc<nsh_core::access::MediaFiles>,
+    vm: nsh_core::host_scheme::VmId,
     #[cfg(not(target_arch = "wasm32"))]
     image_cache: Option<nsh_core::image::DiskCache>,
     #[cfg(any(feature = "js-core", all(feature = "browser", target_arch = "wasm32")))]
@@ -3255,6 +3267,7 @@ impl LaunchResources {
         Self {
             access,
             media_files,
+            vm: nsh_core::host_scheme::VmId::next(),
             #[cfg(not(target_arch = "wasm32"))]
             image_cache,
             #[cfg(any(feature = "js-core", all(feature = "browser", target_arch = "wasm32")))]
@@ -3336,6 +3349,7 @@ impl<M: TextEngine + 'static> Driver<M> {
             // Only JS is limited (Rust code is as trusted as the platform).
             core.set_max_nodes(config.limits.max_nodes);
         }
+        core.set_vm(resources.vm);
         core.set_access(access.clone());
         if let App::Js(bundle) = &config.app {
             // What `//` media sources resolve against, as `fetch`'s URLs do.
@@ -3614,6 +3628,7 @@ impl<M: TextEngine + 'static> Driver<M> {
                         extensions,
                         app_url: app_url.clone(),
                         media_session: media_session.clone(),
+                        vm: resources.vm,
                         data_dir: data_dir(&config),
                         // Nowhere on the web, where no file runs.
                         #[cfg(not(target_arch = "wasm32"))]

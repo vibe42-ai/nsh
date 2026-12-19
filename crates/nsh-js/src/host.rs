@@ -69,6 +69,8 @@ pub(crate) struct Shared {
     pub(crate) system_app_url: RefCell<nsh_core::url_scheme::AppUrlCell>,
     /// The core's media session snapshot (`MediaSession`).
     pub(crate) system_media_session: RefCell<nsh_core::media_session::MediaSessionCell>,
+    /// The VM's id ([`Host::set_vm`]).
+    pub(crate) system_vm: std::cell::Cell<nsh_core::host_scheme::VmId>,
     pub(crate) system_data_dir: RefCell<Option<std::path::PathBuf>>,
     /// Where the app's bundled (`asset:/…`) files are on disk: a packaged
     /// desktop app's own. `process.run` of an `asset:/…` program resolves
@@ -899,6 +901,12 @@ impl Host {
     /// (`MediaSession`).
     pub fn set_media_session(&self, media_session: nsh_core::media_session::MediaSessionCell) {
         *self.shared.system_media_session.borrow_mut() = media_session;
+    }
+
+    /// Names this VM to the modules (`System::vm`): what they name as the
+    /// requester of the embedding app's schemes ([`nsh_core::host_scheme`]).
+    pub fn set_vm(&self, vm: nsh_core::host_scheme::VmId) {
+        self.shared.system_vm.set(vm);
     }
 
     /// Installs the host WebSocket transport.

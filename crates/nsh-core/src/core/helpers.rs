@@ -26,6 +26,54 @@ pub(super) fn not_granted(what: &str, uri: &str, capability: &str) -> String {
     format!("{what} {uri} is not granted: {advice}")
 }
 
+/// What source `prop` of a view of `kind` sets, and the URL it names: those
+/// that may name a URL of the embedding app's schemes.
+pub(super) fn host_source(kind: Kind, prop: &Prop) -> Option<(&'static str, &str)> {
+    use crate::WebSource;
+    let web = kind == Kind::WebView;
+    let video = kind == Kind::Video;
+    match prop {
+        Prop::Source(Some(source)) => Some(("the image", &source.uri)),
+        Prop::Image(ImageProp::Placeholder(Some(source))) => Some(("the placeholder", &source.uri)),
+        Prop::Native(NativeProp::Src(Some(url))) if video => Some(("the video", url)),
+        Prop::Native(NativeProp::Poster(Some(url))) if video => Some(("the poster", url)),
+        Prop::Native(NativeProp::Source(WebSource::Uri(url))) if video => Some(("the video", url)),
+        Prop::Native(NativeProp::Src(Some(url)) | NativeProp::Source(WebSource::Uri(url)))
+            if web =>
+        {
+            Some(("the web page", url))
+        }
+        Prop::Native(
+            NativeProp::BaseUrl(Some(url))
+            | NativeProp::Source(WebSource::Html {
+                base_url: Some(url),
+                ..
+            }),
+        ) if web => Some(("the base URL", url)),
+        _ => None,
+    }
+}
+
+/// `prop` without the source [`host_source`] found in it.
+pub(super) fn without_source(prop: Prop) -> Prop {
+    use crate::WebSource;
+    match prop {
+        Prop::Source(_) => Prop::Source(None),
+        Prop::Image(ImageProp::Placeholder(_)) => Prop::Image(ImageProp::Placeholder(None)),
+        Prop::Native(NativeProp::Src(_)) => Prop::Native(NativeProp::Src(None)),
+        Prop::Native(NativeProp::Poster(_)) => Prop::Native(NativeProp::Poster(None)),
+        Prop::Native(NativeProp::BaseUrl(_)) => Prop::Native(NativeProp::BaseUrl(None)),
+        Prop::Native(NativeProp::Source(WebSource::Html { html, .. })) => {
+            Prop::Native(NativeProp::Source(WebSource::Html {
+                html,
+                base_url: None,
+            }))
+        }
+        Prop::Native(NativeProp::Source(_)) => Prop::Native(NativeProp::Source(WebSource::None)),
+        prop => prop,
+    }
+}
+
 /// The message for a refused media source, read against `base` as
 /// `Access::media_url` reads it.
 pub(super) fn media_not_granted(what: &str, uri: &str, base: Option<&str>) -> String {

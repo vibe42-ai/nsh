@@ -115,6 +115,9 @@ pub struct System {
     /// What `//` media sources resolve against, the page's URL on the web
     /// ([`Access::media_url`]); `None`: such a source names no URL.
     pub base_url: Option<Arc<str>>,
+    /// The VM the call comes from: what a module names as the requester of
+    /// the embedding app's schemes ([`crate::host_scheme`]).
+    pub vm: crate::host_scheme::VmId,
 }
 
 /// What a host refuses the app's connections with
@@ -148,6 +151,7 @@ impl System {
             app_url: Default::default(),
             media_session: Default::default(),
             base_url: None,
+            vm: Default::default(),
         }
     }
 
@@ -230,6 +234,12 @@ impl System {
     /// What `//` media sources resolve against ([`System::base_url`]).
     pub fn with_base_url(mut self, base_url: Option<Arc<str>>) -> Self {
         self.base_url = base_url;
+        self
+    }
+
+    /// The VM the call comes from ([`System::vm`]).
+    pub fn with_vm(mut self, vm: crate::host_scheme::VmId) -> Self {
+        self.vm = vm;
         self
     }
 
@@ -459,6 +469,7 @@ impl fmt::Debug for System {
         f.debug_struct("System")
             .field("data_dir", &self.data_dir)
             .field("os", &self.os)
+            .field("vm", &self.vm)
             .field("clipboard_images", &self.clipboard_images)
             .finish_non_exhaustive()
     }

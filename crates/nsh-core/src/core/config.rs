@@ -44,6 +44,7 @@ impl<M: TextEngine> Core<M> {
             access: Arc::default(),
             base_url: None,
             media_files: Arc::default(),
+            vm: Default::default(),
             canvas_images: Default::default(),
             denied: Default::default(),
             windows: Default::default(),
@@ -476,6 +477,17 @@ impl<M: TextEngine> Core<M> {
         self.components.runtime.set_access(access.clone());
         self.access = access;
         self.canvas_images.clear();
+    }
+
+    /// Sets the VM the app runs in: what its web views name as the
+    /// requester of the embedding app's schemes ([`crate::host_scheme`]).
+    pub fn set_vm(&mut self, vm: crate::host_scheme::VmId) {
+        self.vm = vm;
+    }
+
+    /// The VM the app runs in ([`Self::set_vm`]).
+    pub fn vm(&self) -> crate::host_scheme::VmId {
+        self.vm
     }
 
     /// Sets the URL media sources starting with `//` resolve against, whose

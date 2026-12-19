@@ -36,6 +36,7 @@ pub mod geometry;
 pub mod gpu;
 mod grid;
 pub mod host_channel;
+pub mod host_scheme;
 pub mod i18n;
 pub mod id_table;
 pub mod image;

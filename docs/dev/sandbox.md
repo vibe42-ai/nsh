@@ -81,7 +81,8 @@ trusted: every limit and check is enforced in Rust, never in JS.
   the call of any other name before it reads the grants, since hosts may put names in paths or URLs;
   never granted without it, also in apps without a declaration (`Capabilities::all` leaves it empty), and the bundler
   warns of an app importing `host` from `nsh` without it (`bundle.rs` `ungranted_host`); the host's events need none, the
-  host sends them), `openUrl`
+  host sends them), `hostSchemes` (the embedding app's URL schemes the app's images, `fetch` and web views may load,
+  never granted without it, as `host`; see the end of this page), `openUrl`
   (`openUrl` of `nsh`: `true`, or `{ "schemes": [...] }` for the schemes listed), `application` (what acts on the application as a whole:
   the application menu, the tray, global shortcuts, quitting, restarting and launching at login,
   `nsh/desktop`'s, and the app's page in the system's settings, `nsh/mobile`'s `AppSettings` (the embedding app's page
@@ -233,3 +234,14 @@ posts before invoking embedding code, using the same name rules and grants as th
 data as `protocol::to_json` bounds it (64 levels, 2^20 entries), 1024 calls waiting for answers per VM (one more
 rejects with `ERR_NSH_QUOTA_EXCEEDED`) and 256 events kept for listeners not there yet (the oldest dropped), in the VM and in the channel while no
 app runs.
+
+The embedding app's URL schemes (`nsh_core::host_scheme`) are a process-wide registry its Rust code fills before any
+UI starts (`register`, `url_scheme::check_scheme` names, once each). `capabilities.hostSchemes` grants a scheme,
+never by default (`Access::allows_host_scheme`), and every check reads it before an unrestricted app's shortcut
+(`Access::media_url`, `Access::allows_webview`, the core's prop check). A registered scheme the app does not declare
+is refused as any source (`ERR_ACCESS_DENIED`); an unregistered one reads as before. Each request carries the VM
+that made it (`VmId`: one per run, from `LaunchResources`; `Engine::vm`, `Core::set_vm`, `System::vm`) and its URL
+as written, so the embedder decides what each VM may read and NSH resolves nothing itself. A source no consumer
+loads here (a video; an image of the iOS or Android views; a web view on Android or the web runtime) fails in the
+core with `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`. A consumer asks `host_scheme::handler(url)` with the VM it serves
+and answers its own requests from the reply's events, behind the same grant.

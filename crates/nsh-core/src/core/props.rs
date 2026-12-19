@@ -240,6 +240,10 @@ impl<M: TextEngine> Core<M> {
             }
             prop => prop,
         };
+        let prop = match self.check_host_source(key, prop) {
+            Ok(checked) => return checked,
+            Err(prop) => prop,
+        };
         if self.access.is_unrestricted() {
             return prop;
         }
@@ -465,18 +469,63 @@ impl<M: TextEngine> Core<M> {
     /// A refused source of node `id`: its `onError` (`ERR_ACCESS_DENIED`)
     /// and the app's console.
     pub(super) fn report_access_denied(&mut self, id: NodeId, message: String) {
+        self.report_refused(id, message, crate::element::codes::ACCESS_DENIED);
+    }
+
+    /// A source of node `id` that loads nothing: its `onError` with `code`
+    /// and the app's console.
+    fn report_refused(&mut self, id: NodeId, message: String, code: &'static str) {
         self.events.push(crate::element::JsEvent::Event(
             id,
             EventKind::Error,
             EventPayload::Map(vec![
                 ("message", PayloadValue::Str(message.clone())),
-                (
-                    "code",
-                    PayloadValue::Str(crate::element::codes::ACCESS_DENIED.into()),
-                ),
+                ("code", PayloadValue::Str(code.into())),
             ]),
         ));
         self.deny(message);
+    }
+
+    /// Checks `prop` of node `key` when it is a source of one of the
+    /// embedding app's schemes ([`crate::host_scheme`]), for every app: as
+    /// set when `hostSchemes` grants it and the view loads it here, else
+    /// without it, with an `onError`. `Err`: no such source.
+    fn check_host_source(&mut self, key: Key, prop: Prop) -> Result<Prop, Prop> {
+        let node = &self.nodes[key as usize];
+        let (id, kind) = (node.id, node.kind);
+        let Some((what, uri)) = host_source(kind, &prop) else {
+            return Err(prop);
+        };
+        let Some(scheme) = crate::host_scheme::registered_scheme(uri) else {
+            return Err(prop);
+        };
+        // Images load through the shared loader, web views serve schemes,
+        // where the platform does.
+        let os = self.components.environment.os;
+        let web = cfg!(target_arch = "wasm32") || os == crate::platform::Os::Web;
+        let loads = match kind {
+            Kind::Video => false,
+            Kind::WebView => !web && os != crate::platform::Os::Android,
+            _ => !web && !matches!(os, crate::platform::Os::Ios | crate::platform::Os::Android),
+        };
+        let denied = crate::element::codes::ACCESS_DENIED;
+        let refusal = if !self.access.allows_host_scheme(&scheme) {
+            let advice = crate::access::host_scheme_advice(&scheme);
+            Some((format!("{what} {uri} is not granted: {advice}"), denied))
+        } else if kind == Kind::WebView && !self.access.allows_webviews() {
+            let advice = "add `webview` to capabilities in nsh.json";
+            Some((format!("web views are not granted: {advice}"), denied))
+        } else if !loads {
+            let message = format!("{what} {uri}: `{scheme}:` URLs do not load here");
+            Some((message, crate::element::codes::UNAVAILABLE))
+        } else {
+            None
+        };
+        let Some((message, code)) = refusal else {
+            return Ok(prop);
+        };
+        self.report_refused(id, message, code);
+        Ok(without_source(prop))
     }
 
     /// `source` compiled, once per source while the cache keeps it (its

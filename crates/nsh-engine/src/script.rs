@@ -21,6 +21,10 @@ pub(crate) struct SystemConfig {
     pub(crate) app_url: nsh_core::url_scheme::AppUrlCell,
     /// The core's media session snapshot (`MediaSession`).
     pub(crate) media_session: nsh_core::media_session::MediaSessionCell,
+    /// The VM's id ([`nsh_core::host_scheme::VmId`]). Read by QuickJS's
+    /// host only: the web runtime serves no embedding app's schemes.
+    #[cfg_attr(not(feature = "js-core"), allow(dead_code))]
+    pub(crate) vm: nsh_core::host_scheme::VmId,
     pub(crate) data_dir: Option<std::path::PathBuf>,
     /// Where the app's bundled (`asset:/…`) files are on disk: a packaged
     /// desktop app's own, beside the running runner. Read by QuickJS's
@@ -218,6 +222,7 @@ mod imp {
             host.set_updater(system.updater);
             host.set_app_url(system.app_url);
             host.set_media_session(system.media_session);
+            host.set_vm(system.vm);
             host.set_system_wake(system.wake);
             host.set_host_bridge(system.host);
             host.set_lazy_rows(system.lazy_rows);

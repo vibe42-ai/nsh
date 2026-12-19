@@ -23,6 +23,9 @@
 //! }
 //! ```
 //!
+//! `hostSchemes` lists the schemes the embedding app serves
+//! ([`crate::host_scheme`]) that the app's images, `fetch` and web views
+//! may load: never granted without a declaration, as `host`.
 //! `mediaLibrary` lets image, video and sound sources name Android
 //! MediaStore items (`content://media/…`), which the system grants by the
 //! app's own media permission (`READ_MEDIA_*`) item by item; other
@@ -769,6 +772,10 @@ pub struct Capabilities {
     /// The URLs the app may open outside it (`openUrl` of `nsh/device`);
     /// `None`: none.
     pub open_url: Option<OpenUrlGrant>,
+    /// The schemes of the embedding app ([`crate::host_scheme`]) its
+    /// images, `fetch` and web views may load, in lower case; empty: none,
+    /// also for apps without a declaration ([`Capabilities::all`]).
+    pub host_schemes: Vec<String>,
     /// The windows the app may open and what they may do (`nsh/desktop`'s
     /// `Window`); `None`: no window of the app's own. The first window needs
     /// the grant too: no window is privileged.
@@ -877,6 +884,9 @@ pub(crate) fn media_grant_advice(uri: &str, base: Option<&str>) -> String {
     if is_media_store(uri) {
         return MEDIA_STORE_ADVICE.to_owned();
     }
+    if let Some(scheme) = crate::host_scheme::registered_scheme(uri) {
+        return host_scheme_advice(&scheme);
+    }
     if let Some(scheme) = scheme_of(uri)
         && !["http", "https", "ws", "wss"]
             .iter()
@@ -895,6 +905,12 @@ pub(crate) fn media_grant_advice(uri: &str, base: Option<&str>) -> String {
         };
     }
     grant_advice(uri, "network")
+}
+
+/// The advice for a URL of the embedding app's scheme `scheme`.
+#[doc(hidden)]
+pub fn host_scheme_advice(scheme: &str) -> String {
+    format!("add `{scheme}` to capabilities.hostSchemes in nsh.json")
 }
 
 /// The capability that grants media source `uri` against `base`, as
@@ -1444,6 +1460,7 @@ impl Capabilities {
             host,
             open_url,
             windows,
+            host_schemes,
         } = self;
         each("process.execute", &process.execute, &outer.process.execute)?;
         flag("process.exit", process.exit, outer.process.exit)?;
@@ -1489,6 +1506,7 @@ impl Capabilities {
         if !outer.host.iter().any(|h| h == "*") {
             each("host", host, &outer.host)?;
         }
+        each("hostSchemes", host_schemes, &outer.host_schemes)?;
         if let Some(open_url) = open_url {
             let theirs = outer.open_url.as_ref().ok_or("openUrl")?;
             all_when_empty("openUrl", &open_url.schemes, &theirs.schemes)?;
@@ -1554,7 +1572,7 @@ impl Capabilities {
     /// `dropped`: lenient, recording what unknown keys dropped; `None`:
     /// strict.
     fn parse(value: &Value, mut dropped: Option<&mut Vec<String>>) -> Result<Self, String> {
-        const KNOWN: [&str; 18] = [
+        const KNOWN: [&str; 19] = [
             "windows",
             "network",
             "webview",
@@ -1573,6 +1591,7 @@ impl Capabilities {
             "process",
             "fs",
             "host",
+            "hostSchemes",
         ];
         let obj = object(value, "capabilities")?;
         for key in obj.keys().filter(|k| !KNOWN.contains(&k.as_str())) {
@@ -1883,6 +1902,16 @@ impl Capabilities {
                 }
             };
         }
+        if let Some(schemes) = obj.get("hostSchemes") {
+            for scheme in strings(schemes, "capabilities.hostSchemes")? {
+                crate::url_scheme::check_scheme(&scheme)
+                    .map_err(|e| format!("capabilities.hostSchemes: {e}"))?;
+                let scheme = scheme.to_ascii_lowercase();
+                if !caps.host_schemes.contains(&scheme) {
+                    caps.host_schemes.push(scheme);
+                }
+            }
+        }
         if let Some(dropped) = dropped {
             dropped.append(&mut http_dropped);
         }
@@ -2022,6 +2051,9 @@ impl Capabilities {
         }
         if !self.host.is_empty() {
             obj.insert("host".into(), self.host.clone().into());
+        }
+        if !self.host_schemes.is_empty() {
+            obj.insert("hostSchemes".into(), self.host_schemes.clone().into());
         }
         obj.insert(
             "openUrl".into(),
@@ -2675,13 +2707,20 @@ impl Access {
     /// was granted. A backslash before the query or a control character is
     /// read differently by other parsers (Foundation's `NSURL`): only a
     /// grant of every host covers such a source, as written. An app without
-    /// capabilities loads what it writes, unchecked.
+    /// capabilities loads what it writes, unchecked, but for a URL of the
+    /// embedding app's schemes ([`crate::host_scheme`]): `hostSchemes`
+    /// grants those, as written, to any app.
     pub fn media_url<'a>(
         &self,
         uri: &'a str,
         base: Option<&str>,
         files: Option<&MediaFiles>,
     ) -> Option<Cow<'a, str>> {
+        if let Some(scheme) = crate::host_scheme::registered_scheme(uri) {
+            return self
+                .allows_host_scheme(&scheme)
+                .then_some(Cow::Borrowed(uri));
+        }
         if is_own_media(uri) {
             // A bundled file's path stays in the app's files, as `fetch`
             // reads one; an app without capabilities reads what it names.
@@ -2779,10 +2818,14 @@ impl Access {
     /// creator's: it is granted when the origin it embeds is, so a page may
     /// show and download its own blobs, and a blob of a host it may not
     /// show is not granted. An opaque blob (`blob:null/…`) names no origin
-    /// and is not granted.
+    /// and is not granted. A URL of the embedding app's scheme is granted
+    /// by `hostSchemes`.
     pub fn allows_webview(&self, url: &str) -> bool {
         if url == "about:blank" {
             return self.allows_webviews();
+        }
+        if let Some(scheme) = crate::host_scheme::registered_scheme(url) {
+            return self.allows_webviews() && self.allows_host_scheme(&scheme);
         }
         let url = blob_origin(url).unwrap_or(url);
         match read_url(url) {
@@ -2975,6 +3018,17 @@ impl Access {
     /// Whether `nsh/host` may call the embedding app's function `name`.
     pub fn allows_host(&self, name: &str) -> bool {
         self.each(|c| c.allows_host(name))
+    }
+
+    /// Whether the app may load the URLs of `scheme`, one of the embedding
+    /// app's ([`crate::host_scheme`]): declared and granted, never by
+    /// default.
+    pub fn allows_host_scheme(&self, scheme: &str) -> bool {
+        self.each(|c| {
+            c.host_schemes
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(scheme))
+        })
     }
 
     /// Whether the app may open `url` outside it (`openUrl` of
