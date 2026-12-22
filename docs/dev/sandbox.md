@@ -107,6 +107,8 @@ trusted: every limit and check is enforced in Rust, never in JS.
   the app's own windows' commands), sounds and players (`AudioAction::Open`) and host calls in the core (`Core::check_prop`, the commit's commands and actions;
   each refusal is logged once, target `js`, saying which key to add); top-level web view navigations on the platforms
   (`WKNavigationDelegate decidePolicyForNavigationAction` / `WebViewClient.shouldOverrideUrlLoading` → `Native.allowsWebview`).
+  A web view's `allowCertificateErrors` is no grant: it names `https` origins of the loopback interface only, whose
+  certificate need not verify, and a page there still needs `webview.hosts` or `allowOrigin` (`elements.md`).
   A web view download takes the grant a page at its URL would: the core checks the offer's URL, the response's after
   the platform followed its redirects (`Core::download_event`; Windows' offer URL is not checked to be that, see
   `elements.md`), and a refused download is never staged or offered; its transfer is cancelled and an `onDownload`

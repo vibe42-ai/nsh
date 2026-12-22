@@ -8009,6 +8009,66 @@ fn a_web_view_where_the_platform_shows_none_fails_at_once() {
     assert_eq!(unavailable_web_with(true), ["waiting"]);
 }
 
+/// A web view that says what it hears about its page's certificate.
+#[component]
+fn UnverifiedWeb() -> impl IntoElement {
+    let heard = signal(String::from("waiting"));
+    view().child(text(move || heard.get())).child(
+        web_view("https://localhost:8443/")
+            .allow_certificate_errors(["https://localhost:8443"])
+            .on_certificate_exception(move |page: &crate::element::WebNavigation| {
+                heard.set(format!("shown: {}", page.url))
+            })
+            .on_certificate_error(move |message: &str| heard.set(format!("refused: {message}"))),
+    )
+}
+
+#[test]
+fn a_web_view_hears_about_its_pages_certificate() {
+    let mut c = core();
+    c.mount_root(&crate::element::Root::new::<UnverifiedWeb>(|| ()));
+    let batch = c.commit().unwrap();
+    let web = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Create { id, kind, .. } if *kind == ViewKind::WebView => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let mut after = |kind, payload: EventPayload| {
+        c.component_event(web, kind, &payload);
+        c.commit().and_then(|batch| texts(&batch).last().cloned())
+    };
+    let page = |exception| {
+        crate::webview::with_certificate_error(
+            EventPayload::Map(vec![
+                ("url", PayloadValue::Str("https://localhost:8443/".into())),
+                ("title", PayloadValue::Str(String::new())),
+                ("loading", PayloadValue::Bool(false)),
+                ("canGoBack", PayloadValue::Bool(false)),
+                ("canGoForward", PayloadValue::Bool(false)),
+            ]),
+            exception,
+        )
+    };
+    assert_eq!(after(EventKind::NavigationStateChange, page(false)), None);
+    assert_eq!(
+        after(EventKind::NavigationStateChange, page(true)).as_deref(),
+        Some("shown: https://localhost:8443/")
+    );
+    let failed = EventPayload::Map(vec![("message", PayloadValue::Str("offline".into()))]);
+    assert_eq!(after(EventKind::Error, failed), None);
+    assert_eq!(
+        after(
+            EventKind::Error,
+            crate::webview::certificate_refused("self-signed".into())
+        )
+        .as_deref(),
+        Some("refused: self-signed")
+    );
+}
+
 /// A web view that says when its page's process ended.
 #[component]
 fn TerminatedWeb() -> impl IntoElement {

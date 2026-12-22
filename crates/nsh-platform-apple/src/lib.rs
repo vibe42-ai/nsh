@@ -82,6 +82,11 @@ pub mod text_access;
 // hidden from the docs, so it stays out of what NSH keeps compatible.
 #[doc(hidden)]
 pub mod unified_log;
+// Which server certificates a `WKWebView` accepts although they do not
+// verify, for the macOS and iOS web views, no API of apps': hidden from the
+// docs, so it stays out of what NSH keeps compatible.
+#[doc(hidden)]
+pub mod web_certificate;
 // The `WKDownload` transport iOS and macOS share, no API of apps': hidden
 // from the docs, so it stays out of what NSH keeps compatible.
 #[doc(hidden)]

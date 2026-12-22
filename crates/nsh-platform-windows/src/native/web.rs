@@ -60,6 +60,12 @@
 //!   `Sec-CH-Prefers-Color-Scheme`, scrollbars and menus) via
 //!   `ICoreWebView2Profile::SetPreferredColorScheme` (`ICoreWebView2_13`; older
 //!   runtimes keep following the system).
+//! - `allowCertificateErrors`: `ServerCertificateErrorDetected`
+//!   (`ICoreWebView2_14`; older runtimes load no such page) accepts a
+//!   certificate that does not verify for a listed origin only. WebView2
+//!   remembers that for the session by host and certificate, and asks no more
+//!   about it, so it is told to forget before each page at a listed origin
+//!   ([`WebItem::forget_certificates`]).
 //!
 //! # Downloads
 //!
@@ -99,7 +105,7 @@ use std::{
 use nsh_core::{
     Color, Command, EventKind, EventPayload, JsonValue, NodeId, PayloadValue, ROOT_ID, WebProps,
     WebSource,
-    access::WebMedia,
+    access::{WebMedia, WebOrigin},
     webview::{
         self, DownloadEnd, DownloadOffer, DownloadOutcome, WebDownloadSource, WebViewOperation,
         WebViewRequest,
@@ -107,8 +113,8 @@ use nsh_core::{
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CallDevToolsProtocolMethodCompletedHandler,
-    CreateCoreWebView2CompositionControllerCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ClearServerCertificateErrorActionsCompletedHandler,
+    ContentLoadingEventHandler, CreateCoreWebView2CompositionControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
     DownloadStartingEventHandler, FocusChangedEventHandler,
     Microsoft::Web::WebView2::Win32::{
@@ -136,9 +142,10 @@ use webview2_com::{
         COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
         COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_POINTER_EVENT_KIND,
         COREWEBVIEW2_PREFERRED_COLOR_SCHEME, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
-        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, COREWEBVIEW2_WEB_ERROR_STATUS,
+        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW, COREWEBVIEW2_WEB_ERROR_STATUS,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, ICoreWebView2, ICoreWebView2_2,
-        ICoreWebView2_4, ICoreWebView2_13, ICoreWebView2CompositionController,
+        ICoreWebView2_4, ICoreWebView2_13, ICoreWebView2_14, ICoreWebView2CompositionController,
         ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Controller3,
         ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
         ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
@@ -147,7 +154,8 @@ use webview2_com::{
     },
     MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ServerCertificateErrorDetectedEventHandler, StateChangedEventHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::{
@@ -574,6 +582,13 @@ pub(crate) struct WebItem {
     default_agent: RefCell<Option<String>>,
     /// The HTML served at its base URL (`baseUrl`).
     html: RefCell<Option<(String, Arc<str>)>>,
+    /// The URL of the navigation under way, else of the page it shows.
+    page: RefCell<String>,
+    /// WebView2's id of the latest navigation.
+    navigation: Cell<u64>,
+    /// A certificate was just accepted for the page on its way, which may
+    /// start over: the session must still know it then.
+    accepting: Cell<bool>,
     /// The document requests are watched (for `html`).
     serving: Cell<bool>,
     /// Serves the URL schemes of its first props (`url_scheme`).
@@ -634,6 +649,9 @@ impl WebItem {
             scroll_script: Rc::default(),
             default_agent: RefCell::new(None),
             html: RefCell::new(None),
+            page: RefCell::default(),
+            navigation: Cell::new(0),
+            accepting: Cell::new(false),
             serving: Cell::new(false),
             schemes: RefCell::new(None),
             at: Cell::new(None),
@@ -1189,6 +1207,12 @@ impl WebItem {
                 return Ok(());
             }
             item.evaluations.navigated();
+            item.forget_certificates(&sender, &url);
+            let mut id = 0u64;
+            // SAFETY: a WebView2 call on the live event.
+            let _ = unsafe { args.NavigationId(&mut id) };
+            item.navigation.set(id);
+            item.page.replace(url.clone());
             let mut state = navigation(&sender, true);
             state.url = url;
             item.emitter.emit(EventKind::LoadStart, || state.payload());
@@ -1203,22 +1227,88 @@ impl WebItem {
             };
             let mut success = BOOL(0);
             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+            let mut id = 0u64;
             // SAFETY: WebView2 calls on the event's live objects.
             unsafe {
                 let _ = args.IsSuccess(&mut success);
                 let _ = args.WebErrorStatus(&mut status);
+                let _ = args.NavigationId(&mut id);
+            }
+            // WebView2 reports a certificate that does not verify as a failed
+            // navigation, then asks about it: one that is about to be
+            // accepted is not an error, and its page is still on its way.
+            if !success.as_bool()
+                && id == item.navigation.get()
+                && is_certificate_error(status.0)
+                && sender.cast::<ICoreWebView2_14>().is_ok()
+                && item.certificate_exception(&item.page.borrow()).is_some()
+            {
+                return Ok(());
+            }
+            item.accepting.set(false);
+            let state = navigation(&sender, false);
+            // One that a newer navigation replaced ends after that began.
+            if id == item.navigation.get() {
+                item.page.replace(state.url.clone());
             }
             if success.as_bool() {
-                let state = navigation(&sender, false);
-                item.emitter.emit(EventKind::Load, || state.payload());
-                item.emitter
-                    .emit(EventKind::NavigationStateChange, || state.payload());
+                let exception = certificate_accepted(&state.url);
+                let payload = || webview::with_certificate_error(state.payload(), exception);
+                item.emitter.emit(EventKind::Load, payload);
+                item.emitter.emit(EventKind::NavigationStateChange, payload);
             } else if let Some(message) = web_error(status.0) {
-                item.emitter
-                    .emit(EventKind::Error, || error(message.to_owned()));
+                item.emitter.emit(EventKind::Error, || {
+                    if is_certificate_error(status.0) {
+                        webview::certificate_refused(message.to_owned())
+                    } else {
+                        error(message.to_owned())
+                    }
+                });
             }
             Ok(())
         }));
+        let weak = Rc::downgrade(self);
+        let arrived = ContentLoadingEventHandler::create(Box::new(move |sender, _| {
+            let (Some(item), Some(sender)) = (weak.upgrade(), sender) else {
+                return Ok(());
+            };
+            // The page is on screen from here, before it finished loading.
+            let state = navigation(&sender, true);
+            if certificate_accepted(&state.url) {
+                item.emitter.emit(EventKind::NavigationStateChange, || {
+                    webview::with_certificate_error(state.payload(), true)
+                });
+            }
+            Ok(())
+        }));
+        let weak = Rc::downgrade(self);
+        let certificate =
+            ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+                let (Some(item), Some(args)) = (weak.upgrade(), args) else {
+                    return Ok(());
+                };
+                let mut uri = PWSTR::null();
+                // SAFETY: a WebView2 call on the live event; the string is
+                // taken over.
+                let url = unsafe { args.RequestUri(&mut uri).map(|()| take_pwstr(uri)) }?;
+                // Any other request keeps WebView2's own handling: it fails.
+                let Some(origin) = item.certificate_exception(&url) else {
+                    return Ok(());
+                };
+                // SAFETY: as above.
+                unsafe {
+                    args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW)?;
+                }
+                // Of the page itself, not of something it loads.
+                item.accepting
+                    .set(without_fragment(&url) == without_fragment(&item.page.borrow()));
+                ACCEPTED.with_borrow_mut(|accepted| {
+                    if !accepted.contains(&origin) {
+                        accepted.push(origin);
+                    }
+                });
+                Ok(())
+            }));
         let weak = Rc::downgrade(self);
         let message = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
             let (Some(item), Some(args)) = (weak.upgrade(), args) else {
@@ -1309,9 +1399,49 @@ impl WebItem {
             let _ = webview.add_NewWindowRequested(&popup, &mut token);
             let _ = webview.add_NavigationStarting(&starting, &mut token);
             let _ = webview.add_NavigationCompleted(&completed, &mut token);
+            let _ = webview.add_ContentLoading(&arrived, &mut token);
+            if let Ok(webview) = webview.cast::<ICoreWebView2_14>() {
+                let _ = webview.add_ServerCertificateErrorDetected(&certificate, &mut token);
+            }
             let _ = webview.add_WebMessageReceived(&message, &mut token);
             let _ = webview.add_ProcessFailed(&failed, &mut token);
         }
+    }
+
+    /// The origin of `allowCertificateErrors` that lets a request of `url`
+    /// past its certificate error, for the page shown or on its way.
+    fn certificate_exception(&self, url: &str) -> Option<WebOrigin> {
+        if self.closed.get() || self.closing.get() || self.retired.get() {
+            return None;
+        }
+        let props = self.props.borrow();
+        let origins = &props.as_ref()?.allow_certificate_errors;
+        origins.covering(url, &self.page.borrow()).cloned()
+    }
+
+    /// Forgets the certificates the session accepted before a page at an
+    /// origin of `allowCertificateErrors` loads. WebView2 keeps them by host,
+    /// whatever the port, and reports no error for one it keeps: the page
+    /// would show without a word that its certificate does not verify. A page
+    /// still open is asked about again, and answered for its own web view.
+    fn forget_certificates(&self, webview: &ICoreWebView2, url: &str) {
+        if self.accepting.take() {
+            return;
+        }
+        let listed = self
+            .props
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.allow_certificate_errors.covering(url, url).is_some());
+        if !listed {
+            return;
+        }
+        let Ok(webview) = webview.cast::<ICoreWebView2_14>() else {
+            return;
+        };
+        let done = ClearServerCertificateErrorActionsCompletedHandler::create(Box::new(|_| Ok(())));
+        // SAFETY: a WebView2 call on the live web view.
+        let _ = unsafe { webview.ClearServerCertificateErrorActions(&done) };
     }
 
     /// A navigation to `url`, which the app's `webview` capability does not
@@ -3055,6 +3185,30 @@ fn navigation(webview: &ICoreWebView2, loading: bool) -> Navigation {
             can_go_forward: forward.as_bool(),
         }
     }
+}
+
+thread_local! {
+    /// The origins one of the app's web views accepted a certificate of that
+    /// does not verify. A connection kept open since then serves later pages
+    /// without another question, so an origin stays here.
+    static ACCEPTED: RefCell<Vec<WebOrigin>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether the page at `url` arrived although its certificate does not
+/// verify.
+fn certificate_accepted(url: &str) -> bool {
+    ACCEPTED.with_borrow(|accepted| accepted.iter().any(|origin| origin.contains(url)))
+}
+
+/// `url` up to its `#`: what a request asks the server for.
+fn without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+/// Whether a failed navigation's `status` says that the server's certificate
+/// does not verify (its name, its dates, revoked, or not trusted).
+fn is_certificate_error(status: i32) -> bool {
+    matches!(status, 1 | 2 | 4 | 5)
 }
 
 /// What a failed navigation reports, `None` for one that was replaced or

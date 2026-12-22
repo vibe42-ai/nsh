@@ -76,6 +76,12 @@ pub struct WebProps {
     /// (`allowNavigation`; none: not narrowed). Checked with
     /// [`Access::allows_webview_in`](crate::access::Access::allows_webview_in).
     pub allow_navigation: Option<crate::access::WebHosts>,
+    /// The origins on this device whose certificate errors this web view
+    /// loads past (`allowCertificateErrors`; empty: every certificate must
+    /// verify). A backend asks
+    /// [`LoopbackOrigins::covering`](crate::access::LoopbackOrigins::covering)
+    /// for each certificate that does not verify.
+    pub allow_certificate_errors: crate::access::LoopbackOrigins,
     /// Script run after each page loads.
     pub injected_js: Option<Arc<str>>,
     /// Script run before each page's own scripts.
@@ -115,6 +121,7 @@ impl Default for WebProps {
             base_url: None,
             allow_origin: None,
             allow_navigation: None,
+            allow_certificate_errors: crate::access::LoopbackOrigins::default(),
             injected_js: None,
             injected_js_before: None,
             user_agent: None,

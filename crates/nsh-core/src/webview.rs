@@ -37,7 +37,7 @@
 
 use std::path::PathBuf;
 
-use crate::{EventPayload, JsonValue};
+use crate::{EventPayload, JsonValue, PayloadValue};
 
 pub mod downloads;
 
@@ -97,6 +97,34 @@ impl Default for WebViewRequest {
             operation: WebViewOperation::CancelDownload { id: String::new() },
         }
     }
+}
+
+/// The field of a web view's navigation events that is true for a page
+/// shown although its certificate does not verify (absent otherwise).
+#[doc(hidden)]
+pub const CERTIFICATE_ERROR: &str = "certificateError";
+
+/// `navigation`, a navigation event's payload, saying that its page is shown
+/// although its certificate does not verify when `exception` is true.
+#[doc(hidden)]
+pub fn with_certificate_error(mut navigation: EventPayload, exception: bool) -> EventPayload {
+    if exception && let EventPayload::Map(fields) = &mut navigation {
+        fields.push((CERTIFICATE_ERROR, PayloadValue::Bool(true)));
+    }
+    navigation
+}
+
+/// The payload of the `onError` of a page that did not load because its
+/// certificate does not verify.
+#[doc(hidden)]
+pub fn certificate_refused(message: String) -> EventPayload {
+    EventPayload::Map(vec![
+        ("message", PayloadValue::Str(message)),
+        (
+            "code",
+            PayloadValue::Str(crate::element::codes::WEBVIEW_CERTIFICATE.into()),
+        ),
+    ])
 }
 
 /// The event payload answering [`WebViewRequest`] `id` with `result`

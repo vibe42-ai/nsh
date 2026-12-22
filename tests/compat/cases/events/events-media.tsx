@@ -3,8 +3,9 @@
 // progressing, loading with its size and ending, another failing; a video
 // loading with its duration and size, playing, buffering, ending and
 // failing; a web page starting, loading, navigating, posting a message and
-// failing. The platform raises them; each handler shows what it gets as
-// text. Its
+// failing; one on this device shown although its certificate does not
+// verify, and refused for it. The platform raises them; each handler shows
+// what it gets as text. Its
 // script checks each.
 import { Text, View, signal } from "nsh";
 import { Image } from "nsh";
@@ -22,6 +23,7 @@ function App() {
   const broken = signal<string[]>([]);
   const video = signal<string[]>([]);
   const web = signal<string[]>([]);
+  const local = signal<string[]>([]);
   const add = (log: typeof image, line: string) => log.update((l) => [...l, line]);
   return (
     <View style={{ flex: 1, paddingTop: 64 }}>
@@ -67,6 +69,15 @@ function App() {
         onDownload={(e) => add(web, `download ${e.state} ${e.filename} ${e.bytes ?? "-"} ${e.message ?? "-"} source=${e.source ?? "transfer"} reason=${e.reason ?? "-"} code=${e.code ?? "-"}`)}
       />
       <Text>Web: {web().join(" | ")}</Text>
+      <WebView
+        testID="local"
+        src="https://localhost:8443/"
+        allowCertificateErrors={["https://localhost:8443"]}
+        style={{ width: 180, height: 60 }}
+        onNavigationStateChange={(e) => add(local, `certificate error ${e.certificateError ?? false}`)}
+        onError={(e) => add(local, `error ${e.code}`)}
+      />
+      <Text>Local: {local().join(" | ")}</Text>
     </View>
   );
 }

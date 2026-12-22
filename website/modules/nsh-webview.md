@@ -62,6 +62,7 @@ mount(() => (
 | `html` | `string` | | Inline HTML, shown instead of `src`. |
 | `baseUrl` | `string` | | What `html`'s relative links resolve against. It needs the same grant as a page there (`webview.hosts`); without it the HTML loads with no base URL and `onError` reports `ERR_ACCESS_DENIED`. |
 | `allowOrigin` | `string` | | One more origin this web view may show and navigate to besides `webview.hosts`, for an origin known only while the app runs (a server the user named): `scheme://host[:port]`, `http` or `https`, matched exactly (same scheme, host and port; never a subdomain). Needs `"runtimeOrigin": true` in [`capabilities.webview`](../docs/sandbox-and-capabilities.md#webview); another value is refused with a message. Set in the same render as `src`, it applies to it; changed later, from the next navigation. Other web views and the windows a page opens do not have it. |
+| `allowCertificateErrors` | `string[]` | | Origins on this device whose pages load although their certificate does not verify (self-signed, expired, for another name): `https://localhost[:port]`, `https://[::1][:port]` or `https://127.x.x.x[:port]`, matched exactly. A list with any other origin is refused with a message. Nothing is excepted by default, and it grants no page by itself; [the guide](../docs/web-view-and-video.md#certificates-that-do-not-verify) says what it covers and what to tell the person. |
 | `injectedJavaScript` | `string` | | Runs after each page loads. |
 | `injectedJavaScriptBeforeContentLoaded` | `string` | | Runs before each page's own scripts. |
 | `userAgent` | `string` | platform's | The user agent string. |
@@ -79,7 +80,7 @@ mount(() => (
 |---|---|---|
 | `onLoadStart` | `WebViewNavigation` | A page starts loading. |
 | `onLoad` | `WebViewNavigation` | A page finished loading. |
-| `onError` | `{ message: string }` | A page failed to load. |
+| `onError` | `{ message: string; code?: string }` | A page failed to load; `code` is `"ERR_NSH_WEBVIEW_CERTIFICATE"` when the server's certificate does not verify. See [events](../elements/web-view.md#events) for the other codes. |
 | `onNavigationStateChange` | `WebViewNavigation` | The URL, title, loading state or history changed. |
 | `onMessage` | `{ data: string }` | The page called `window.nsh.postMessage(data)`. |
 | `onDownload` | `WebViewDownload` | Download lifecycle: started, finished, failed, or cancelled. See [downloads](../elements/web-view.md#events) for sources, destination rules and diagnostics. |
@@ -91,6 +92,8 @@ interface WebViewNavigation {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** True for a page shown although its certificate does not verify (`allowCertificateErrors`). */
+  certificateError?: boolean;
 }
 ```
 

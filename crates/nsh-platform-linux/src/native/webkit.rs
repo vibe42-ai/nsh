@@ -253,6 +253,37 @@ fn loaded() -> &'static Api {
     api().expect("WebKitGTK is loaded before any of its objects exists")
 }
 
+/// WebKitGTK's certificate functions. They are looked up apart from
+/// [`Api`]: a library without them still shows pages, only none whose
+/// certificate does not verify.
+struct TlsApi {
+    allow: unsafe extern "C" fn(Ptr, *mut gio::ffi::GTlsCertificate, *const c_char),
+    info: unsafe extern "C" fn(
+        Ptr,
+        *mut *mut gio::ffi::GTlsCertificate,
+        *mut gio::ffi::GTlsCertificateFlags,
+    ) -> c_int,
+}
+
+/// [`TlsApi`], looked up once.
+fn tls() -> Option<&'static TlsApi> {
+    static TLS: OnceLock<Option<TlsApi>> = OnceLock::new();
+    TLS.get_or_init(|| {
+        let library = &loaded()._library;
+        // SAFETY: the signatures are the C declarations'; the library stays
+        // loaded for the process.
+        unsafe {
+            Some(TlsApi {
+                allow: *library
+                    .get(b"webkit_network_session_allow_tls_certificate_for_host\0")
+                    .ok()?,
+                info: *library.get(b"webkit_web_view_get_tls_info\0").ok()?,
+            })
+        }
+    })
+    .as_ref()
+}
+
 glib::wrapper! {
     /// `WebKitWebView`.
     pub(crate) struct WebView(Object<gtk::ffi::GtkWidget>)
@@ -318,6 +349,19 @@ impl NetworkSession {
         let api = api()?;
         // SAFETY: returns a new full reference.
         Ok(unsafe { from_glib_full((api.webkit_network_session_new_ephemeral)() as *mut _) })
+    }
+
+    /// Accepts `certificate` from `host` (an IPv6 address in brackets) for
+    /// as long as the session lives, whatever its errors and the port.
+    /// `false` where WebKitGTK cannot.
+    pub(crate) fn allow_certificate(&self, certificate: &gio::TlsCertificate, host: &str) -> bool {
+        let Some(tls) = tls() else { return false };
+        let host = c(host);
+        // SAFETY: a live session and certificate, and a C string.
+        unsafe {
+            (tls.allow)(self.raw(), certificate.to_glib_none().0, host.as_ptr());
+        }
+        true
     }
 }
 
@@ -395,6 +439,16 @@ impl WebView {
     pub(crate) fn title(&self) -> Option<String> {
         // SAFETY: a live view; the string is the view's.
         unsafe { string((loaded().webkit_web_view_get_title)(self.raw())) }
+    }
+
+    /// Whether the page it shows arrived although its certificate does not
+    /// verify (known once the page is committed).
+    pub(crate) fn has_certificate_errors(&self) -> bool {
+        let Some(tls) = tls() else { return false };
+        let mut certificate = ptr::null_mut();
+        let mut errors = 0;
+        // SAFETY: a live view and two outputs; the certificate is the view's.
+        unsafe { (tls.info)(self.raw(), &mut certificate, &mut errors) != 0 && errors != 0 }
     }
 
     /// The view's settings (owned by the view).
@@ -896,6 +950,27 @@ impl WebView {
         self.connect_local("load-failed", false, move |values| {
             let err = values[3].get::<glib::Error>().expect("load-failed's error");
             boolean(f(&err))
+        })
+    }
+
+    /// `load-failed-with-tls-errors`, with the page's URL and the server's
+    /// certificate: `f` returns whether it handled the error. WebKit sends
+    /// it for the main frame only.
+    pub(crate) fn connect_load_failed_with_tls_errors(
+        &self,
+        f: impl Fn(&WebView, &str, Option<&gio::TlsCertificate>) -> bool + 'static,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("load-failed-with-tls-errors", false, move |values| {
+            let url = values[1].get::<Option<String>>().ok().flatten();
+            let certificate = values[2]
+                .get::<Option<gio::TlsCertificate>>()
+                .ok()
+                .flatten();
+            boolean(f(
+                &arg(values, 0),
+                url.as_deref().unwrap_or_default(),
+                certificate.as_ref(),
+            ))
         })
     }
 

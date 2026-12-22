@@ -11,10 +11,10 @@ use std::{
 
 use nsh_core::{
     EventKind, EventMask, EventPayload, JsonValue, NodeId, PayloadValue, WebProps, WebSource,
-    webview::{WebViewOperation, WebViewRequest},
+    webview::{WebViewOperation, WebViewRequest, with_certificate_error},
 };
 use nsh_engine::EngineControl;
-use nsh_platform_apple::web_download;
+use nsh_platform_apple::{web_certificate, web_download};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Allocated, Retained},
@@ -63,6 +63,10 @@ pub(crate) struct WebIvars {
     allow_origin: RefCell<Option<nsh_core::access::WebOrigin>>,
     /// The web view's `allowNavigation`, from its latest props.
     allow_navigation: RefCell<Option<nsh_core::access::WebHosts>>,
+    /// The web view's `allowCertificateErrors`, from its latest props.
+    allow_certificate_errors: RefCell<nsh_core::access::LoopbackOrigins>,
+    /// The page shown arrived although its certificate does not verify.
+    certificate_error: Cell<bool>,
     navigation: Cell<Option<usize>>,
     /// Only these navigations may report an expected policy interruption.
     downloading: RefCell<FxHashSet<usize>>,
@@ -193,6 +197,24 @@ define_class!(
             decide.call((if granted { 1 } else { 2 },));
         }
 
+        /// The certificate of a server the page connects to: one that does
+        /// not verify is accepted only for the web view's
+        /// `allowCertificateErrors`.
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn did_receive_challenge(
+            &self,
+            web: &AnyObject,
+            challenge: &AnyObject,
+            complete: &block2::Block<dyn Fn(isize, *mut AnyObject)>,
+        ) {
+            web_certificate::answer(
+                web,
+                &self.ivars().allow_certificate_errors.borrow(),
+                challenge,
+                complete,
+            );
+        }
+
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start(&self, web: &AnyObject, navigation: Option<&AnyObject>) {
             self.ivars().evaluations.navigated();
@@ -221,12 +243,31 @@ define_class!(
             );
         }
 
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, web: &AnyObject, _navigation: Option<&AnyObject>) {
+            let exception = web_certificate::is_exception(
+                web,
+                &self.ivars().allow_certificate_errors.borrow(),
+            );
+            self.ivars().certificate_error.set(exception);
+            // The page is on screen from here, before it finished loading.
+            if exception {
+                self.send(
+                    EventKind::NavigationStateChange,
+                    with_certificate_error(navigation_state(web, true), true),
+                );
+            }
+        }
+
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web: &AnyObject, navigation: Option<&AnyObject>) {
             if let Some(navigation) = navigation {
                 self.ivars().downloading.borrow_mut().remove(&navigation_key(navigation));
             }
-            let state = navigation_state(web, false);
+            let state = with_certificate_error(
+                navigation_state(web, false),
+                self.ivars().certificate_error.get(),
+            );
             self.send(EventKind::Load, state.clone());
             self.send(EventKind::NavigationStateChange, state);
         }
@@ -261,6 +302,8 @@ impl WebHandler {
             defer_downloads: Cell::new(false),
             allow_origin: RefCell::default(),
             allow_navigation: RefCell::default(),
+            allow_certificate_errors: RefCell::default(),
+            certificate_error: Cell::default(),
             navigation: Cell::default(),
             downloading: RefCell::default(),
             evaluations,
@@ -304,6 +347,12 @@ impl WebHandler {
     /// with it.
     pub(crate) fn set_allow_navigation(&self, hosts: Option<nsh_core::access::WebHosts>) {
         *self.ivars().allow_navigation.borrow_mut() = hosts;
+    }
+
+    /// The web view's `allowCertificateErrors`: its next connections are
+    /// checked with it.
+    pub(crate) fn set_allow_certificate_errors(&self, origins: nsh_core::access::LoopbackOrigins) {
+        *self.ivars().allow_certificate_errors.borrow_mut() = origins;
     }
 
     /// The host is going: WebKit stops writing its transfers.
@@ -373,9 +422,14 @@ impl WebHandler {
         }
         // SAFETY: `localizedDescription` of an NSError.
         let message: Retained<NSString> = unsafe { msg_send![error, localizedDescription] };
+        let message = message.to_string();
         self.send(
             EventKind::Error,
-            EventPayload::Map(vec![("message", PayloadValue::Str(message.to_string()))]),
+            if web_certificate::is_certificate_error(&domain.to_string(), code) {
+                nsh_core::webview::certificate_refused(message)
+            } else {
+                EventPayload::Map(vec![("message", PayloadValue::Str(message))])
+            },
         );
     }
 }
@@ -584,6 +638,8 @@ impl WebHost {
         self.handler.set_allow_origin(p.allow_origin.clone());
         self.handler
             .set_allow_navigation(p.allow_navigation.clone());
+        self.handler
+            .set_allow_certificate_errors(p.allow_certificate_errors.clone());
         if !self.made {
             // The core keeps `incognito` and the URL schemes from changing
             // once it is made.

@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.MotionEvent;
@@ -18,6 +19,7 @@ import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -28,6 +30,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Objects;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -53,6 +56,12 @@ import org.json.JSONTokener;
  * the web view is in, with the system bars hidden. Back leaves it before
  * anything else in the app ({@link Mounter#handleBack}), as the page's own
  * exit does.
+ *
+ * <p>{@code allowCertificateErrors}: a certificate that does not verify is
+ * accepted for a listed origin only ({@code onReceivedSslError}). WebView
+ * remembers that for the whole process, by host and certificate, and asks no
+ * more about it, so it is told to forget before each page at a listed origin
+ * and when the web view goes.
  */
 @SuppressLint({"ViewConstructor", "SetJavaScriptEnabled"})
 final class WebBox extends WidgetBox {
@@ -66,6 +75,19 @@ final class WebBox extends WidgetBox {
     private String allowOrigin;
     /** {@code allowNavigation}: the hosts this view may show, one per line (null: not narrowed). */
     private String allowNavigation;
+    /** {@code allowCertificateErrors}: origins on this device, one per line (null: none). */
+    private String certificateOrigins;
+    /**
+     * The origins one of the app's web views accepted a certificate of that does not verify. A connection kept open
+     * since then serves later pages without another question, so an origin stays here.
+     */
+    private static final HashSet<String> ACCEPTED = new HashSet<>();
+    /** This web view accepted one. */
+    private boolean acceptedCertificate;
+    /** The URL of the page on its way; null once it finished. */
+    private String navigating;
+    /** The page on its way was refused for its certificate: it finishes too, reported as an error already. */
+    private boolean certificateRefused;
     private boolean scrollable = true;
     // The last props, to set up a WebView made after a renderer ended.
     private boolean javaScriptEnabled, incognito, zoomable;
@@ -206,7 +228,10 @@ final class WebBox extends WidgetBox {
             if (disposed || processGone) return true;
             if (!request.isForMainFrame()) return false;
             String url = request.getUrl().toString();
-            if (mounter.allowsWebview(url, allowOrigin, allowNavigation)) return false;
+            if (mounter.allowsWebview(url, allowOrigin, allowNavigation)) {
+                navigates(url);
+                return false;
+            }
             android.util.Log.w("nsh", "web view navigation to " + url + " is not granted");
             mounter.eventMap(id, Native.ERROR, new String[] {"message", "code", "url"},
                     new Object[] {"navigation to " + url + " is not granted", "ERR_ACCESS_DENIED", url});
@@ -232,8 +257,41 @@ final class WebBox extends WidgetBox {
         @Override
         public void onPageFinished(WebView view, String url) {
             if (disposed || processGone) return;
+            // One that a newer navigation replaced finishes after that began.
+            if (sameDocument(url, navigating)) navigating = null;
+            if (certificateRefused) {
+                certificateRefused = false;
+                return;
+            }
             if (injected != null) view.evaluateJavascript(injected, null);
             state(Native.LOAD, url, false);
+        }
+
+        /**
+         * A server's certificate does not verify: accepted for an origin of {@code allowCertificateErrors} the page
+         * is at too, else the request fails, and the app hears it when it is the page's own.
+         */
+        @Override
+        @SuppressLint("WebViewClientOnReceivedSslError") // Only origins on this device that the app lists.
+        public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+            if (disposed || processGone) {
+                handler.cancel();
+                return;
+            }
+            String url = error.getUrl(), page = navigating != null ? navigating : view.getUrl();
+            String origin = Native.certificateException(url, page, certificateOrigins);
+            if (origin != null) {
+                ACCEPTED.add(origin);
+                acceptedCertificate = true;
+                handler.proceed();
+                return;
+            }
+            handler.cancel();
+            if (!sameDocument(url, page)) return;
+            certificateRefused = true;
+            mounter.eventMap(id, Native.ERROR, new String[] {"message", "code", "url"},
+                    new Object[] {"the server's certificate for " + url + " does not verify",
+                            "ERR_NSH_WEBVIEW_CERTIFICATE", url});
         }
 
         @Override
@@ -392,9 +450,45 @@ final class WebBox extends WidgetBox {
         return uris.isEmpty() ? null : uris.toArray(new Uri[0]);
     }
 
+    /**
+     * A navigation to {@code url} (null: unknown) begins. At a listed origin, WebView forgets the certificates it
+     * accepted: it would show the page without telling that its certificate does not verify.
+     */
+    private void navigates(String url) {
+        navigating = url;
+        certificateRefused = false;
+        if (Native.certificateException(url, url, certificateOrigins) != null) web.clearSslPreferences();
+    }
+
+    /** The URL {@code step} entries from the page in its history; null when there is none. */
+    private String historyUrl(int step) {
+        android.webkit.WebBackForwardList history = web.copyBackForwardList();
+        int index = history.getCurrentIndex() + step;
+        return index >= 0 && index < history.getSize() ? history.getItemAtIndex(index).getUrl() : null;
+    }
+
+    /** Whether two URLs name the same document: without their fragments, an empty path as {@code /}. */
+    private static boolean sameDocument(String a, String b) {
+        return a != null && b != null && document(a).equals(document(b));
+    }
+
+    private static Uri document(String url) {
+        Uri uri = Uri.parse(url);
+        Uri.Builder document = uri.buildUpon().fragment(null);
+        String path = uri.getPath();
+        return path == null || path.isEmpty() ? document.path("/").build() : document.build();
+    }
+
     private void state(int kind, String url, boolean loading) {
         String[] keys = {"url", "title", "loading", "canGoBack", "canGoForward"};
         Object[] values = {url, Objects.toString(web.getTitle(), ""), loading, web.canGoBack(), web.canGoForward()};
+        if (!ACCEPTED.isEmpty()
+                && Native.certificateException(url, url, android.text.TextUtils.join("\n", ACCEPTED)) != null) {
+            keys = java.util.Arrays.copyOf(keys, keys.length + 1);
+            values = java.util.Arrays.copyOf(values, values.length + 1);
+            keys[keys.length - 1] = "certificateError";
+            values[values.length - 1] = true;
+        }
         if (mounter.wants(id, kind)) mounter.eventMap(id, kind, keys, values);
         if (mounter.wants(id, Native.NAVIGATION_STATE_CHANGE)) {
             mounter.eventMap(id, Native.NAVIGATION_STATE_CHANGE, keys, values);
@@ -455,7 +549,7 @@ final class WebBox extends WidgetBox {
     @SuppressWarnings("deprecation") // setSaveFormData: still honored before Android 8.
     void configure(Object[] source, String injected, String injectedBefore, String userAgent,
             boolean scrollable, boolean javaScriptEnabled, boolean incognito, boolean zoomable,
-            String allowOrigin, String allowNavigation) {
+            String allowOrigin, String allowNavigation, String certificateOrigins) {
         if (disposed) return;
         boolean revived = processGone;
         if (processGone && !revive()) return;
@@ -470,6 +564,7 @@ final class WebBox extends WidgetBox {
         // Before the source loads: a new origin applies to the next navigation.
         this.allowOrigin = allowOrigin;
         this.allowNavigation = allowNavigation;
+        this.certificateOrigins = certificateOrigins;
         boolean scriptsChanged = !Objects.equals(injected, this.injected)
                 || !Objects.equals(injectedBefore, this.injectedBefore);
         this.injected = injected;
@@ -511,8 +606,14 @@ final class WebBox extends WidgetBox {
 
     private void loadSource() {
         switch ((int) source[0]) {
-            case 1: web.loadUrl((String) source[1]); break;
-            case 2: web.loadDataWithBaseURL((String) source[2], (String) source[1], "text/html", "UTF-8", null); break;
+            case 1:
+                navigates((String) source[1]);
+                web.loadUrl((String) source[1]);
+                break;
+            case 2:
+                navigates((String) source[2]);
+                web.loadDataWithBaseURL((String) source[2], (String) source[1], "text/html", "UTF-8", null);
+                break;
             default: break;
         }
     }
@@ -562,10 +663,22 @@ final class WebBox extends WidgetBox {
             cancelEvaluations("ERR_NSH_WEBVIEW_ABORTED", "The document navigated");
         }
         switch (kind) {
-            case 4: web.reload(); break;
-            case 5: web.goBack(); break;
-            case 6: web.goForward(); break;
-            case 7: web.stopLoading(); break;
+            case 4:
+                navigates(web.getUrl());
+                web.reload();
+                break;
+            case 5:
+                navigates(historyUrl(-1));
+                web.goBack();
+                break;
+            case 6:
+                navigates(historyUrl(1));
+                web.goForward();
+                break;
+            case 7:
+                navigating = null;
+                web.stopLoading();
+                break;
             case 8: web.evaluateJavascript(text, null); break;
             case 9:
                 web.evaluateJavascript("window.dispatchEvent(new MessageEvent('message', { data: "
@@ -583,6 +696,7 @@ final class WebBox extends WidgetBox {
         if (disposed) return;
         if (processGone && !revive()) return;
         cancelEvaluations("ERR_NSH_WEBVIEW_ABORTED", "The document navigated");
+        navigates(url);
         web.loadUrl(url, headers);
     }
 
@@ -701,6 +815,7 @@ final class WebBox extends WidgetBox {
         evaluationHandler.removeCallbacksAndMessages(null);
         if (!processGone) {
             web.stopLoading();
+            if (acceptedCertificate) web.clearSslPreferences();
             removeView(web);
             web.destroy();
         }

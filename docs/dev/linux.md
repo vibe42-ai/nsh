@@ -398,7 +398,10 @@ memory (~28 MB for the Rust app) at a much higher CPU cost for animated content.
   `iframe` of a host that is not granted stays empty), as WebKitGTK's `decide-policy` does not say which frame a
   navigation is for; iOS and macOS only check the main frame's. A new window (`target="_blank"`, `window.open`) opens
   nothing, as on iOS. Script dialogs (`alert`, `confirm`) are WebKitGTK's own, drawn inside the page (iOS and macOS show
-  none). The test agent's presses focus a page but do not click into it (GTK never sees them). Without the
+  none). The test agent's presses focus a page but do not click into it (GTK never sees them).
+  `allowCertificateErrors` needs `webkit_network_session_allow_tls_certificate_for_host`, looked up apart from the
+  functions every page needs: a WebKitGTK without it refuses such a page. A page it lets through loads twice, so
+  `onLoadStart` comes twice (a form's `POST` comes back as a `GET`). Without the
   feature a `WebView` shows a neutral placeholder and ignores its commands.
 - **Video**: GTK streams have no playback rate, so `rate` is ignored (warned once); a looping video never ends, so
   `onEnd` only comes for videos that do not loop. Which formats play depends on the installed GStreamer plugins.

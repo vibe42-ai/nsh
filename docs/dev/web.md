@@ -1327,7 +1327,8 @@ scroll events postpone it, and the browser's `scrollend` cancels it.
   its origin unless it is the player's own (which must not reach it either); the browser hides what such a page
   does, so it only gets `postMessage` (`window.onmessage`) and load events with the URL it was given. `reload` loads
   the frame again. Navigations inside a frame are not checked against the `webview` capability (the core checks the
-  source it is given).
+  source it is given). The browser alone decides on certificates: `allowCertificateErrors` does nothing, and a frame
+  whose certificate it refuses tells the player nothing.
 - **Videos** are `<video>`s: `onLoadStart`, `onLoad` (`loadedmetadata`), `onProgress` on a timer at
   `progressUpdateInterval` while playing, `onBuffer` (`waiting` / `playing` / `canplay`), `onEnd`, `onError`; a
   deleted video is stopped (a detached media element plays on). `paused` is acted on when it changes or a new source

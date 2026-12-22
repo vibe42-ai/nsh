@@ -749,6 +749,55 @@ fn web_evaluation_requires_a_capable_host_even_with_a_mobile_environment() {
     drop(future);
 }
 
+/// `allowCertificateErrors` reaches the web view's backend as origins of
+/// this device; a list naming any other origin is refused whole with a
+/// message, so every certificate must verify.
+#[test]
+fn allow_certificate_errors_reaches_the_web_view() {
+    let excepted = |origins: &[&str]| {
+        let mut c = core();
+        let prop = Prop::Native(NativeProp::AllowCertificateErrors(Some(
+            origins.iter().map(|o| Arc::<str>::from(*o)).collect(),
+        )));
+        apply(
+            &mut c,
+            vec![
+                Op::Create {
+                    id: 2,
+                    tag: Tag::WebView,
+                },
+                Op::SetProp { id: 2, prop },
+                Op::Insert {
+                    parent: ROOT_ID,
+                    child: 2,
+                    before: None,
+                },
+            ],
+        );
+        let batch = c.commit().unwrap();
+        let origins = batch.items.iter().rev().find_map(|i| match i {
+            MountItem::NativeProps {
+                id: 2,
+                props: crate::NativeProps::WebView(p),
+            } => Some(p.allow_certificate_errors.clone()),
+            _ => None,
+        });
+        (origins.unwrap_or_default(), c.denied.clone())
+    };
+    let page = "https://localhost:8443/";
+    let (origins, denied) = excepted(&["https://localhost:8443"]);
+    assert!(origins.covering(page, page).is_some());
+    assert!(denied.is_empty(), "{denied:?}");
+    let (origins, denied) = excepted(&["https://localhost:8443", "https://example.com"]);
+    assert!(origins.is_empty());
+    assert!(
+        denied
+            .iter()
+            .any(|m| m.starts_with("`allowCertificateErrors`")),
+        "{denied:?}"
+    );
+}
+
 /// `allowNavigation` reaches the web view's backend as host patterns, and
 /// a list with a pattern that does not read is refused with a message and
 /// leaves the web view not narrowed.

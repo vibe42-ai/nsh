@@ -699,6 +699,11 @@ pub mod codes {
     /// reclaimed its memory): the web view shows no page until the app
     /// reloads it or gives it a page (a web view's `onError`).
     pub const WEBVIEW_TERMINATED: &str = "ERR_NSH_WEBVIEW_TERMINATED";
+    /// A web view's page did not load because the server's certificate does
+    /// not verify: it is self-signed, expired, revoked or for another name
+    /// (a web view's `onError`). The server was reached, unlike with a
+    /// failure that has no code.
+    pub const WEBVIEW_CERTIFICATE: &str = "ERR_NSH_WEBVIEW_CERTIFICATE";
     /// A download could not be owned: its response is gone and the
     /// platform cannot reproduce it (`WebDownloadSource::None`), so
     /// neither the app nor the platform can write it.

@@ -978,6 +978,29 @@ next `reload()`, `load()` or new source shows a page again. Android's `WebBox` h
 `onRenderProcessGone` and makes a new WebView for it; the WebKit backends reload the
 same web view.
 
+A page whose certificate does not verify sends `onError` with
+`ERR_NSH_WEBVIEW_CERTIFICATE` (Rust `on_certificate_error`), unless the web view's
+`allowCertificateErrors` names its origin. The prop is read by
+`nsh_core::access::LoopbackOrigins`: exact `https` origins of `localhost`,
+`127.0.0.0/8` or `[::1]`, a list with any other refused whole (`Core::check_prop`), so no
+value accepts every certificate and none reaches past the device. It takes no capability:
+the loopback interface answers `http` with no certificate at all. Backends ask
+`LoopbackOrigins::covering(url, page)` for each certificate error, which wants the request
+and the page at the same listed origin, never compare hosts themselves, and leave every
+other error to the engine. A page shown that way has `certificateError: true` in its
+navigation events (an `onNavigationStateChange` as it commits, then `onLoad`'s and its own;
+Rust `on_certificate_exception`): never a new field of the Rust `WebNavigation`, which apps
+may build. What each engine keeps:
+
+| Platform | Question | Kept by the engine | How a page is known to be an exception |
+|---|---|---|---|
+| iOS, macOS | `didReceiveAuthenticationChallenge` (`nsh-platform-apple`'s `web_certificate.rs`) | the open connection | `WKWebView.serverTrust` evaluated at commit, or the origin accepted before |
+| Linux | `load-failed-with-tls-errors`, then the page loads again | the certificate for the host, for the session (`allow_tls_certificate_for_host`) | `webkit_web_view_get_tls_info` |
+| Windows | `ServerCertificateErrorDetected` (`ICoreWebView2_14`) | the certificate for the host, for the session; cleared before each page at a listed origin | the origin accepted before |
+| Android | `onReceivedSslError` | the certificate for the host, for the process; cleared before each page at a listed origin and as the web view goes | the origin accepted before |
+
+The web backend (an `iframe`) and GPUI (wry) have no such question and ignore the prop.
+
 `scrollable={false}` stops only the user scrolling the page's viewport: the page still
 gets every touch (its own drag handlers, sliders and sortable lists work) and its scripts
 still scroll it, as a `UIScrollView` with `scrollEnabled` off on iOS. Android and Windows

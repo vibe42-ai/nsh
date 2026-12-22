@@ -80,6 +80,7 @@ pub fn App() -> impl IntoElement {
 | `baseUrl` | `string` | | `html` 中相对 URL 的解析基准。它需要与该地址的页面相同的授权（`webview.hosts`）；未授权时 HTML 不带基准 URL 加载，`onError` 报告 `ERR_ACCESS_DENIED`。 |
 | `allowOrigin` | `string` | | 除 `webview.hosts` 之外，这个网页视图还可以显示和导航到的一个源，用于应用运行时才知道的源（例如用户填写的服务器）：`scheme://host[:port]`，`http` 或 `https`，精确匹配（相同的 scheme、主机和端口，不包括子域名）。需要在 [`capabilities.webview`](../docs/sandbox-and-capabilities.md#webview) 中声明 `"runtimeOrigin": true`；其他值会被拒绝并给出提示。与 `src` 在同一次渲染中设置时，对这个 `src` 生效；之后再改，从下一次导航开始生效。其他网页视图和页面打开的窗口都没有它。 |
 | `allowNavigation` | `string[]` | | 收窄这个网页视图可以显示和导航到的主机，写法与 `webview.hosts` 相同（`*`、`*.example.com` 或主机名）。不在其中的页面在发出请求前就被拒绝，并通过 `onError` 报告，`code` 为 `ERR_ACCESS_DENIED`，带上 `url`。它不会放宽应用的授权；空列表拒绝所有网页；无法解析的模式会被拒绝并给出提示。其他 scheme（`about:blank`、应用自己的文件和 URL scheme）仍按应用自己的规则。 |
+| `allowCertificateErrors` | `string[]` | | 本机上证书未通过验证（自签名、已过期或名称不符）仍可加载页面的源：`https://localhost[:port]`、`https://[::1][:port]` 或 `https://127.x.x.x[:port]`，精确匹配。列表中有任何其他源时整个列表被拒绝并给出提示。默认不放行任何源，它本身也不授予任何页面；覆盖范围和应当告知用户的内容见[指南](#证书未通过验证时)。 |
 | `injectedJavaScript` | `string` | | 每个页面加载完成后运行。 |
 | `injectedJavaScriptBeforeContentLoaded` | `string` | | 在每个页面自己的脚本之前运行。 |
 | `javaScriptEnabled` | `boolean` | `true` | 页面可以运行脚本。 |
@@ -96,11 +97,11 @@ pub fn App() -> impl IntoElement {
 |---|---|---|
 | `onLoadStart` | `WebViewNavigation` | 页面开始加载。 |
 | `onLoad` | `WebViewNavigation` | 页面加载完成。 |
-| `onError` | `{ message, code? }` | 加载失败、平台无法显示网页视图（`code` 为 `"ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"`），或页面的进程结束（`code` 为 `"ERR_NSH_WEBVIEW_TERMINATED"`）；均见下文。 |
+| `onError` | `{ message, code? }` | 加载失败、平台无法显示网页视图（`code` 为 `"ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"`）、页面的进程结束（`code` 为 `"ERR_NSH_WEBVIEW_TERMINATED"`），或服务器的证书未通过验证（`code` 为 `"ERR_NSH_WEBVIEW_CERTIFICATE"`）；均见下文。 |
 | `onNavigationStateChange` | `WebViewNavigation` | URL、标题、加载状态或历史改变。 |
 | `onMessage` | `{ data: string }` | 页面发来消息（见下文）。 |
 
-`WebViewNavigation` 为 `{ url, title, loading, canGoBack, canGoForward }`。
+`WebViewNavigation` 为 `{ url, title, loading, canGoBack, canGoForward, certificateError? }`；证书未通过验证但仍被显示的页面，`certificateError` 为 true（[见下文](#证书未通过验证时)）。
 
 ### 带前进后退的浏览器
 
@@ -464,6 +465,59 @@ web_view("https://example.com/preview").incognito(true).flex_1()
 ```
 
 检查覆盖网页视图的 `src` 以及页面发起的每一次顶层导航（链接、重定向、修改 `location`）；它在平台询问能否继续导航时由原生决定。页面自己的子资源（脚本、图片、iframe）属于网页内容自身的事情，不做检查。`*.example.com` 只匹配子域名；要包括裸域名，还需列出 `example.com`。没有 `"capabilities"` 键的应用可以显示任何页面。见[沙箱与能力声明](./sandbox-and-capabilities.md)。
+
+### 证书未通过验证时
+
+服务器证书未通过验证（自签名、已过期、已吊销或名称不符）的页面不会加载：`onError` 带有 `code` `"ERR_NSH_WEBVIEW_CERTIFICATE"`（Rust 中为 `.on_certificate_error`），以此与连不上服务器区分，后者的错误没有 `code`。
+
+用户自己设备上的服务器常用这样的证书，例如开发服务器，或应用从另一台电脑转发过来的端口。`allowCertificateErrors` 列出仍要加载页面的源：
+
+```tsx tabs
+import { signal, Text, View, WebView } from "nsh";
+
+function Preview(props: { port: number }) {
+  const unverified = signal(false);
+  const origin = () => `https://localhost:${props.port}`;
+  return (
+    <View style={{ flex: 1 }}>
+      {unverified() && <Text>不安全：此页面的证书未通过验证。</Text>}
+      <WebView
+        src={origin()}
+        allowCertificateErrors={[origin()]}
+        onNavigationStateChange={(page) => {
+          if (page.certificateError) unverified.set(true);
+          else if (!page.loading) unverified.set(false);
+        }}
+        style={{ flex: 1 }}
+      />
+    </View>
+  );
+}
+```
+
+```rust tabs
+use nsh_core::prelude::*;
+
+pub fn preview(port: u16) -> impl IntoElement {
+    let unverified = signal(false);
+    let origin = format!("https://localhost:{port}");
+    view()
+        .flex_1()
+        .child(when(unverified, || text("不安全：此页面的证书未通过验证。")))
+        .child(
+            web_view(origin.clone())
+                .flex_1()
+                .allow_certificate_errors([origin])
+                .on_certificate_exception(move |_page: &WebNavigation| unverified.set(true)),
+        )
+}
+```
+
+- 只能列出本机回环接口上的 `https` 源：`https://localhost[:port]`、`https://[::1][:port]` 和 `https://127.x.x.x[:port]`，连同端口精确匹配。出现任何其他源（网络上的主机、`*`、`localhost` 的子域名）时整个列表被拒绝并给出提示，也没有接受所有证书的办法。回环接口上的服务与同一页面走 `http` 时同样可信，因此不需要声明能力；页面本身仍需要 `webview.hosts` 或 `allowOrigin` 授权。
+- 它覆盖页面本身，以及页面从自己的源加载的内容。来自其他源的 iframe、图片或脚本仍由系统检查，即使那个源也在列表中。
+- 这个页面未经验证，请在它旁边说明：从它显示在屏幕上起，它的导航事件就带有 `certificateError: true`。
+- iOS、macOS、Linux、Windows（WebView2 Runtime 102 及以上）和 Android 支持它。浏览器自己决定证书是否可信，GPUI 后端会忽略它：在这两处页面不会加载。在 iOS 和 macOS 上，App Transport Security 有最终决定权：应用的 `Info.plist` 需要 `NSAllowsLocalNetworking`。
+- Linux、Windows 和 Android 在应用的网页视图共用会话期间按主机而不是端口记住已接受的证书：应用的其他网页视图在同一回环主机上遇到*同一张*证书时，也可能显示其页面。iOS 和 macOS 上，到同一个源的连接仍然打开时也可能如此。引擎能够告知时，这样的页面的导航事件带有 `certificateError`。
 
 ### 没有网页引擎时
 

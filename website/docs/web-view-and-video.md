@@ -85,6 +85,7 @@ In Rust each prop is a builder method in snake case (`injected_java_script`, `ja
 | `baseUrl` | `string` | | What `html`'s relative URLs resolve against. It needs the same grant as a page there (`webview.hosts`); without it the HTML loads with no base URL and `onError` reports `ERR_ACCESS_DENIED`. |
 | `allowOrigin` | `string` | | One more origin this web view may show and navigate to besides `webview.hosts`, for an origin known only while the app runs (a server the user named): `scheme://host[:port]`, `http` or `https`, matched exactly (same scheme, host and port; never a subdomain). Needs `"runtimeOrigin": true` in [`capabilities.webview`](../docs/sandbox-and-capabilities.md#webview); another value is refused with a message. Set in the same render as `src`, it applies to it; changed later, from the next navigation. Other web views and the windows a page opens do not have it. |
 | `allowNavigation` | `string[]` | | Narrows the hosts this web view may show and navigate to, with the same host patterns as `webview.hosts` (`*`, `*.example.com`, a host name). A page outside them is refused before its request is made and reported to `onError` with `code` `ERR_ACCESS_DENIED` and its `url`. It never widens the app's grant, an empty list refuses every web page, and a pattern that does not read is refused with a message. Other schemes (`about:blank`, the app's files and URL schemes) keep the app's own rules. |
+| `allowCertificateErrors` | `string[]` | | Origins on this device whose pages load although their certificate does not verify (self-signed, expired, for another name): `https://localhost[:port]`, `https://[::1][:port]` or `https://127.x.x.x[:port]`, matched exactly. A list with any other origin is refused with a message. Nothing is excepted by default, and it grants no page by itself; [the guide](#certificates-that-do-not-verify) says what it covers and what to tell the person. |
 | `injectedJavaScript` | `string` | | Runs after each page loads. |
 | `injectedJavaScriptBeforeContentLoaded` | `string` | | Runs before each page's own scripts. |
 | `javaScriptEnabled` | `boolean` | `true` | Pages run scripts. |
@@ -101,11 +102,12 @@ Events:
 |---|---|---|
 | `onLoadStart` | `WebViewNavigation` | A page started loading. |
 | `onLoad` | `WebViewNavigation` | A page finished loading. |
-| `onError` | `{ message, code? }` | Loading failed, the platform shows no web view (`code` `"ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"`), or the page's process ended (`code` `"ERR_NSH_WEBVIEW_TERMINATED"`); both below. |
+| `onError` | `{ message, code? }` | Loading failed, the platform shows no web view (`code` `"ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"`), the page's process ended (`code` `"ERR_NSH_WEBVIEW_TERMINATED"`), or the server's certificate does not verify (`code` `"ERR_NSH_WEBVIEW_CERTIFICATE"`); all below. |
 | `onNavigationStateChange` | `WebViewNavigation` | The URL, title, loading state or history changed. |
 | `onMessage` | `{ data: string }` | The page posted a message (below). |
 
-`WebViewNavigation` is `{ url, title, loading, canGoBack, canGoForward }`.
+`WebViewNavigation` is `{ url, title, loading, canGoBack, canGoForward, certificateError? }`; `certificateError` is
+true for a page shown although its certificate does not verify ([below](#certificates-that-do-not-verify)).
 
 ### A browser with back and forward
 
@@ -474,6 +476,75 @@ If your `nsh.json` declares `"capabilities"`, a web view may only show and navig
 ```
 
 The check covers the web view's `src` and every top-level navigation the page makes (links, redirects, `location` changes); it is decided natively when the platform asks whether a navigation may proceed. A page's own subresources (scripts, images, frames) are the web content's business and are not checked. `*.example.com` matches subdomains only; list `example.com` as well for the bare domain. An app without a `"capabilities"` key may show any page. See [Sandbox and capabilities](./sandbox-and-capabilities.md).
+
+### Certificates that do not verify
+
+A page whose server certificate does not verify (self-signed, expired, revoked or for another name) does not load:
+`onError` comes with `code` `"ERR_NSH_WEBVIEW_CERTIFICATE"` (Rust: `.on_certificate_error`), which tells it from a
+server that cannot be reached, whose error has no `code`.
+
+A server on the person's own device often has such a certificate: a development server, or a port the app forwards from
+another computer. `allowCertificateErrors` names the origins whose pages load anyway:
+
+```tsx tabs
+import { signal, Text, View, WebView } from "nsh";
+
+function Preview(props: { port: number }) {
+  const unverified = signal(false);
+  const origin = () => `https://localhost:${props.port}`;
+  return (
+    <View style={{ flex: 1 }}>
+      {unverified() && <Text>Not secure: the certificate of this page could not be verified.</Text>}
+      <WebView
+        src={origin()}
+        allowCertificateErrors={[origin()]}
+        onNavigationStateChange={(page) => {
+          if (page.certificateError) unverified.set(true);
+          else if (!page.loading) unverified.set(false);
+        }}
+        style={{ flex: 1 }}
+      />
+    </View>
+  );
+}
+```
+
+```rust tabs
+use nsh_core::prelude::*;
+
+pub fn preview(port: u16) -> impl IntoElement {
+    let unverified = signal(false);
+    let origin = format!("https://localhost:{port}");
+    view()
+        .flex_1()
+        .child(when(unverified, || {
+            text("Not secure: the certificate of this page could not be verified.")
+        }))
+        .child(
+            web_view(origin.clone())
+                .flex_1()
+                .allow_certificate_errors([origin])
+                .on_certificate_exception(move |_page: &WebNavigation| unverified.set(true)),
+        )
+}
+```
+
+- Only `https` origins on this device's loopback interface can be listed: `https://localhost[:port]`,
+  `https://[::1][:port]` and `https://127.x.x.x[:port]`, each matched exactly, port included. Any other origin (a host on
+  the network, `*`, a subdomain of `localhost`) refuses the whole list with a message, and there is no way to accept
+  every certificate. What answers on the loopback interface is as trusted as the same page over `http` would be, so no
+  capability is needed; the page itself still needs `webview.hosts` or `allowOrigin`.
+- It covers the page and what the page loads from its own origin. A frame, image or script of another origin keeps the
+  system's check, also when that origin is listed.
+- The page is not verified, so say so next to it: its navigation events have `certificateError: true` from the moment it
+  is on screen.
+- iOS, macOS, Linux, Windows (WebView2 Runtime 102 or later) and Android have it. Browsers decide on certificates
+  themselves, and the GPUI backend ignores it: there the page does not load. On iOS and macOS App Transport Security
+  has the last word: the app's `Info.plist` needs `NSAllowsLocalNetworking`.
+- Linux, Windows and Android remember an accepted certificate by host, not by port, while the app's web views share a
+  session: another web view of the app that meets the *same* certificate on the same loopback host can show its page
+  too. On iOS and macOS one can over a connection to the same origin that is still open. Such a page's navigation events
+  have `certificateError` where the engine tells.
 
 ### When there is no web engine
 
