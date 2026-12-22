@@ -98,6 +98,8 @@ export function configureAPIs(nsh, modules, dom, active, env, page = {}) {
 
   const mobile = modules.exports.get("nsh/mobile") ?? {};
   mobile.InputAccessoryView = () => null; // Off-iOS behavior, in the app realm.
+  // The description of a `TabBar` tab's icon, read from the props once, as the native runtimes give it.
+  mobile.Icon = props => Object.fromEntries(["svg", "symbol"].map(key => [key, props?.[key]]).filter(([, value]) => typeof value === "string"));
   modules.exports.set("nsh/mobile", mobile);
   const base = modules.exports.get("nsh/base");
   if (base) base.Input = props => { const node = dom.rt.element("input"); dom.rt.spread(node, props); return node; };

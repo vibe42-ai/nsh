@@ -63,3 +63,12 @@ test("a GPU view is a gpuview with its renderer's name, props and events, and it
     ["insert", "gpuview", "Pulses: 0"],
   ]);
 });
+
+test("a tab's icon is described off the phones too", () => {
+  const modules = { exports: new Map([["nsh/mobile", {}]]) };
+  configureAPIs({}, modules, {}, () => true, { titleBar: () => ({ height: 0 }) });
+  const { Icon, InputAccessoryView } = modules.exports.get("nsh/mobile");
+  assert.deepEqual(Icon({ get svg() { return "<svg/>"; }, symbol: "house" }), { svg: "<svg/>", symbol: "house" });
+  assert.deepEqual(Icon({ symbol: "house", size: 3 }), { symbol: "house" });
+  assert.equal(InputAccessoryView({}), null);
+});

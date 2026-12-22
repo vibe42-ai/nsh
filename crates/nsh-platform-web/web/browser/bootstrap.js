@@ -7136,6 +7136,7 @@
 		};
 		const mobile = modules.exports.get("nsh/mobile") ?? {};
 		mobile.InputAccessoryView = () => null;
+		mobile.Icon = (props) => Object.fromEntries(["svg", "symbol"].map((key) => [key, props?.[key]]).filter(([, value]) => typeof value === "string"));
 		modules.exports.set("nsh/mobile", mobile);
 		const base = modules.exports.get("nsh/base");
 		if (base) base.Input = (props) => {
