@@ -387,7 +387,8 @@ second while mapped; disabling the monitor removes the panel and timer as well a
 GSK's Vulkan renderer (GTK's default since 4.16) costs the main thread several times what its GL renderer does under
 NVIDIA's driver (gallery Animations, 1896×1030 at 120 Hz: ~9.5 ms of `paint` per frame and 73% CPU at 75 fps, against
 ~1 ms and 14% at 120 fps): `run_app` sets `GSK_RENDERER=ngl` there (`/proc/driver/nvidia/version` exists) unless the
-environment chooses one. Memory, release, at rest after 3 s: a GTK 4 window of one label takes ~130–160 MB resident
+environment chooses one. WebKit's web processes stay off the GPU under that driver (`keep_webkit_off_nvidia`): one that
+ends with its web view crashed while the driver was being torn down. Memory, release, at rest after 3 s: a GTK 4 window of one label takes ~130–160 MB resident
 on this desktop (GTK, Mesa / NVIDIA libraries shared with other processes), ~60 MB of it private under Vulkan or GL;
 NSH's Rust template app is ~49 MB private (USS), the TSX counter ~79 MB. `GSK_RENDERER=cairo` halves the private
 memory (~28 MB for the Rust app) at a much higher CPU cost for animated content.
