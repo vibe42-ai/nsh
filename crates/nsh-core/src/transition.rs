@@ -13,7 +13,9 @@
 //! with the view's frame and style, which it writes the in-between values
 //! into: everything that draws reads the current value without knowing
 //! about transitions, and a change that arrives mid-animation starts from
-//! where the view is, as UIKit's `beginFromCurrentState`.
+//! where the view is, as UIKit's `beginFromCurrentState`. A frame that
+//! changes again onto a spring of its own physics (`LayoutCurve::Spring`)
+//! also goes on as fast as it was moving ([`Live::move_frame`]).
 //!
 //! A text's color is not in its style but in its typeset runs, which a
 //! new color replaces (laid out again, not measured again): while its
@@ -41,8 +43,9 @@ use crate::{
     AttributedText, Bounds, BoxShadow, Color, Corners, Edges, Effects, Filter, Gradient,
     KeyframeAnimation, Keyframes, LayoutCurve, LayoutProperty, LayoutTransition, Points,
     SharedResize, Transform, TransformKind, Transition, TransitionProps, ViewStyle,
-    animation::first_frame_stall,
-    geometry::{Percentage, Point, Radians, Size, deg},
+    animation::{self, first_frame_stall},
+    element::Spring,
+    geometry::{Percentage, Point, Radians, Size, deg, point, size},
 };
 
 /// What animates on one view, and the values drawing reads.
@@ -158,7 +161,7 @@ impl Live {
             return None;
         }
         if let Some(ft) = &self.frame
-            && ft.from.size != ft.to.size
+            && (ft.from.size != ft.to.size || ft.momentum.as_ref().is_some_and(Momentum::resizes))
         {
             return None;
         }
@@ -275,12 +278,31 @@ impl Live {
     }
 
     /// The frame moves from `from` to `to` as `t` describes (the view shows
-    /// `from` until the first step).
+    /// `from` until the first step). On a spring of its own physics
+    /// ([`LayoutCurve::Spring`]) without a delay, a frame already on its way
+    /// goes on from its last step as fast as each of its edges moved, as an
+    /// animated value's spring does; other curves have a set time, and start
+    /// at rest.
     pub fn move_frame(&mut self, from: Bounds<Points>, to: Bounds<Points>, t: LayoutTransition) {
+        let mut timing = Timing::layout(&t);
+        let momentum = match (t.curve, &self.frame) {
+            (LayoutCurve::Spring(spring), Some(track)) if t.delay_ms <= 0.0 => {
+                track.momentum(spring)
+            }
+            _ => None,
+        };
+        if let Some((momentum, last)) = &momentum {
+            timing.duration = momentum.settle_ms(from, to);
+            timing.start = Some(*last);
+            // A display frame that comes late counts as the next one.
+            timing.first_frame = true;
+        }
         self.frame = Some(FrameTrack {
             from,
             to,
-            timing: Timing::layout(&t),
+            timing,
+            momentum: momentum.map(|(momentum, _)| momentum),
+            moved: None,
             content: None,
         });
     }
@@ -403,11 +425,7 @@ impl Live {
         if let Some(track) = &mut self.frame
             && let Some((p, done)) = track.timing.at(now)
         {
-            let next = if done {
-                track.to
-            } else {
-                lerp_rect(track.from, track.to, p)
-            };
+            let next = if done { track.to } else { track.at(now, p) };
             step.resized = next.size.width.0 != frame.size.width.0
                 || next.size.height.0 != frame.size.height.0;
             *frame = next;
@@ -739,7 +757,7 @@ enum Curve {
     /// A spring with this damping ratio that settles within the duration.
     Spring(f32),
     /// A spring's physics, over the time it settles in.
-    Physical(crate::element::Spring),
+    Physical(Spring),
 }
 
 impl Curve {
@@ -905,6 +923,23 @@ impl Timing {
         self.first_frame = start == now;
         progress(self.curve, self.delay, self.duration, (now - start) as f32)
     }
+
+    /// How much progress it makes per second at `now` (ms).
+    fn speed(&self, now: f64) -> f32 {
+        /// Half the time (ms) its progress is measured over.
+        const AROUND: f32 = 0.5;
+        let Some(start) = self.start else {
+            return 0.0;
+        };
+        let t = (now - start) as f32 - self.delay;
+        let (from, to) = (t.max(0.0) - AROUND, t.max(0.0) + AROUND);
+        let (from, to) = (from.max(0.0), to.min(self.duration));
+        if to <= from {
+            return 0.0;
+        }
+        let at = |t: f32| self.curve.at(t / self.duration);
+        (at(to) - at(from)) / (to - from) * 1000.0
+    }
 }
 
 /// Eased progress `elapsed` ms after a change began.
@@ -923,9 +958,133 @@ struct FrameTrack {
     from: Bounds<Points>,
     to: Bounds<Points>,
     timing: Timing,
+    /// The motion it took over from another move, which its spring goes on
+    /// with; without one the timing's curve moves it from rest.
+    momentum: Option<Momentum>,
+    /// The time (ms) of its last step on the way, and how fast each of
+    /// [`rect_values`] moved there (points per second).
+    moved: Option<(f64, [f32; 4])>,
     /// A shared element's move: how its content follows the frame, and
     /// the size it is laid out at ([`Live::follow_content`]).
     content: Option<(SharedResize, Size<Points>)>,
+}
+
+impl FrameTrack {
+    /// Where the frame is at `now` (ms), `progress` of the way along the
+    /// timing's curve.
+    fn at(&mut self, now: f64, progress: f32) -> Bounds<Points> {
+        if let (Some(momentum), Some(start)) = (&self.momentum, self.timing.start) {
+            let (frame, velocity) = momentum.at(self.from, self.to, (now - start) as f32);
+            self.moved = Some((now, velocity));
+            return frame;
+        }
+        let speed = self.timing.speed(now);
+        let (from, to) = (rect_values(self.from), rect_values(self.to));
+        let velocity = std::array::from_fn(|i| (to[i] - from[i]) * speed);
+        self.moved = Some((now, velocity));
+        lerp_rect(self.from, self.to, progress)
+    }
+
+    /// What `spring` goes on with when it takes the frame over, and since
+    /// when (ms): `None` while the frame has not moved yet.
+    fn momentum(&self, spring: Spring) -> Option<(Momentum, f64)> {
+        let (last, velocity) = self.moved?;
+        let momentum = Momentum { spring, velocity };
+        // A spring that never settles is where it goes at once.
+        (spring.settle_ms() > 0.0).then_some((momentum, last))
+    }
+}
+
+/// A frame on a spring that is already moving when it starts.
+struct Momentum {
+    spring: Spring,
+    /// How fast each of [`rect_values`] moves at its start (points per
+    /// second).
+    velocity: [f32; 4],
+}
+
+impl Momentum {
+    /// Whether the frame changes size on the way between equal sizes.
+    fn resizes(&self) -> bool {
+        let [_, _, width, height] = self.velocity;
+        width != 0.0 || height != 0.0
+    }
+
+    /// Where the frame is `ms` after the start, from `from` to `to`, and how
+    /// fast each of its [`rect_values`] moves.
+    fn at(&self, from: Bounds<Points>, to: Bounds<Points>, ms: f32) -> (Bounds<Points>, [f32; 4]) {
+        let (from, to) = (rect_values(from), rect_values(to));
+        let mut values = to;
+        let mut velocity = [0.0; 4];
+        let start = from.iter().zip(&to).zip(&self.velocity);
+        for ((value, speed), ((from, to), started)) in
+            values.iter_mut().zip(&mut velocity).zip(start)
+        {
+            let (displacement, moving) = self.edge(from - to, *started, ms);
+            *value += displacement;
+            *speed = moving;
+        }
+        (rect_of(values), velocity)
+    }
+
+    /// How far an edge is from where it goes, and how fast it moves, `ms`
+    /// after it was `displacement` away moving at `velocity`.
+    fn edge(&self, displacement: f32, velocity: f32, ms: f32) -> (f32, f32) {
+        let Spring {
+            stiffness,
+            damping,
+            mass,
+            ..
+        } = self.spring;
+        animation::spring(
+            displacement,
+            velocity,
+            stiffness,
+            damping,
+            mass,
+            ms.max(0.0) / 1000.0,
+        )
+    }
+
+    /// How long until no edge is, or gets, further from where it goes than a
+    /// thousandth of the motion it starts with.
+    fn settle_ms(&self, from: Bounds<Points>, to: Bounds<Points>) -> f32 {
+        let omega = (self.spring.stiffness / self.spring.mass).sqrt();
+        let (from, to) = (rect_values(from), rect_values(to));
+        // An oscillator's energy only falls: this is the furthest it can
+        // still get.
+        let reach = |ms: f32| {
+            let edges = from.iter().zip(&to).zip(&self.velocity);
+            edges.fold(0.0f32, |reach, ((from, to), velocity)| {
+                let (x, v) = self.edge(from - to, *velocity, ms);
+                reach.max(x.hypot(v / omega))
+            })
+        };
+        let (rest, settle) = (reach(0.0) / 1000.0, self.spring.settle_ms());
+        let steps = (16..64).map(|step| step as f32 / 16.0 * settle);
+        steps
+            .take_while(|ms| reach(*ms) > rest)
+            .last()
+            .map_or(settle, |ms| ms + settle / 16.0)
+    }
+}
+
+/// A frame's left, top, width and height.
+fn rect_values(rect: Bounds<Points>) -> [f32; 4] {
+    [
+        rect.origin.x.0,
+        rect.origin.y.0,
+        rect.size.width.0,
+        rect.size.height.0,
+    ]
+}
+
+/// The frame of these [`rect_values`], no smaller than nothing.
+fn rect_of([x, y, width, height]: [f32; 4]) -> Bounds<Points> {
+    Bounds {
+        origin: point(Points(x), Points(y)),
+        size: size(Points(width.max(0.0)), Points(height.max(0.0))),
+    }
 }
 
 struct StyleTrack {
@@ -1409,6 +1568,77 @@ mod tests {
         assert_eq!(frame, to);
         assert!(!live.clips_content(), "the content shows as its style says");
         assert_eq!(live.content_scale(frame.size), None);
+    }
+
+    /// A frame sent elsewhere while it moves goes on from where it is: onto
+    /// a spring of its own physics as fast as it moved, onto any other curve
+    /// from rest.
+    #[test]
+    fn a_frame_on_a_spring_goes_on_with_its_velocity() {
+        let spring = LayoutTransition::new(LayoutCurve::Spring(FAST_SPATIAL), 0.0);
+        let at = |x: f32| {
+            Bounds::new(
+                point(Points(x), Points(0.0)),
+                size(Points(100.0), Points(50.0)),
+            )
+        };
+        // 100 pt to the right, and what it does after 64 ms of it.
+        let interrupted = |then: Option<(Bounds<Points>, LayoutTransition)>| {
+            let mut style = Box::default();
+            let (mut live, mut frame) = (Live::default(), at(0.0));
+            live.move_frame(frame, at(100.0), spring);
+            for ms in [0.0, 16.0, 32.0, 48.0, 64.0] {
+                live.step_frame(ms, &mut frame, &mut style);
+            }
+            if let Some((to, transition)) = then {
+                live.move_frame(frame, to, transition);
+            }
+            (live, frame)
+        };
+        let step = |live: &mut Live, frame: &mut Bounds<Points>, ms: f64| {
+            live.step_frame(ms, frame, &mut Box::default())
+        };
+        // Sent where it was going already, it moves as if nothing happened.
+        let (mut plain, mut undisturbed) = interrupted(None);
+        let (mut again, mut frame) = interrupted(Some((at(100.0), spring)));
+        for ms in [80.0, 130.0, 200.0, 300.0] {
+            step(&mut plain, &mut undisturbed, ms);
+            step(&mut again, &mut frame, ms);
+            let (a, b) = (undisturbed.origin.x.0, frame.origin.x.0);
+            assert!((a - b).abs() < 0.05, "{a} {b} at {ms} ms");
+        }
+        // Sent back, it still goes on for a moment, then settles there.
+        let (mut back, mut frame) = interrupted(Some((at(0.0), spring)));
+        let start = frame.origin.x.0;
+        let speed = (FAST_SPATIAL.progress(64.5) - FAST_SPATIAL.progress(63.5)) * 100.0;
+        step(&mut back, &mut frame, 65.0);
+        assert!((frame.origin.x.0 - start - speed).abs() < 0.1);
+        assert_eq!(
+            back.pure_translation(&ViewStyle::default()),
+            Some((Points(0.0), Points(0.0)))
+        );
+        let end = back.deadline(65.0).unwrap();
+        assert_eq!(step(&mut back, &mut frame, end - 5.0), Step::default());
+        assert!((frame.origin.x.0).abs() < 0.5, "{frame:?}");
+        assert!(step(&mut back, &mut frame, end).finished);
+        assert_eq!(frame, at(0.0));
+        // A curve of a set time starts with the next frame, at rest.
+        let linear = LayoutTransition::new(LayoutCurve::Linear, 100.0);
+        let (mut eased, mut frame) = interrupted(Some((at(0.0), linear)));
+        step(&mut eased, &mut frame, 80.0);
+        assert_eq!(frame.origin.x.0, start);
+        // So does a spring that waits first.
+        let delayed = LayoutTransition {
+            delay_ms: 50.0,
+            ..spring
+        };
+        let (mut waiting, mut frame) = interrupted(Some((at(0.0), delayed)));
+        step(&mut waiting, &mut frame, 80.0);
+        assert_eq!(frame.origin.x.0, start);
+        // A frame held up right after it was sent back is the next one.
+        let (mut held, mut frame) = interrupted(Some((at(0.0), spring)));
+        step(&mut held, &mut frame, 264.0);
+        assert!(frame.origin.x.0 > start, "{frame:?}");
     }
 
     #[test]
