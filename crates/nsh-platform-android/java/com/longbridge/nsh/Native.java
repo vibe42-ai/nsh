@@ -290,6 +290,15 @@ final class Native {
     static native void packageFree(long pkg);
 
     /**
+     * Runs the app {@link NshView#replaceApp} was asked for in place of the running one, taking {@code replacement}.
+     * UI thread.
+     */
+    static native void replaceNow(long handle, long replacement);
+
+    /** Gives up a replacement of {@link NshView#replaceApp} whose view is gone. */
+    static native void replaceDrop(long replacement);
+
+    /**
      * The images picked for pick {@code id} (none: cancelled), prepared as the pick asked ({@code maxDimension} 0:
      * any; {@code quality} negative: none; {@code current}: their own format) before they go to the engine.
      */

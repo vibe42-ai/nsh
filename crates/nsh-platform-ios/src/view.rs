@@ -84,6 +84,14 @@ impl AppView {
         &self.inner.container
     }
 
+    /// Stops the running app; the next one loads on a surface of its own.
+    pub(crate) fn stop(&self) {
+        let old = self.inner.state.borrow_mut().surface.take();
+        if let Some(old) = old {
+            old.view().removeFromSuperview();
+        }
+    }
+
     /// Runs `bundle`, replacing the running app (its state is reset).
     pub fn load(&self, bundle: Bundle) {
         Inner::load(&self.inner, App::Js(bundle));

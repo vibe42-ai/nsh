@@ -81,6 +81,9 @@ use crate::{
 /// How long a new window waits for its first frame before it shows
 /// anyway.
 const FIRST_FRAME_MS: u64 = 250;
+/// The same for a window that shows a picture of the app it replaced
+/// ([`crate::replace`]) meanwhile, which is better than an empty one.
+const ADOPTED_FRAME_MS: u64 = 2_000;
 /// How long the main window's close press waits for the app's turn when
 /// it closes the window.
 const CLOSE_GRACE_MS: u64 = 250;
@@ -343,6 +346,12 @@ pub(crate) fn new_window(
     Retained::into_super(window)
 }
 
+/// Gives `window` the style `mask`, in full screen if it is: AppKit alone
+/// changes that bit, and raises when another does.
+fn set_style(window: &NSWindow, mask: NSWindowStyleMask) {
+    window.setStyleMask(mask | (window.styleMask() & NSWindowStyleMask::FullScreen));
+}
+
 /// Sets whether `window` may become key, when it is one of NSH's.
 fn set_focusable(window: &NSWindow, focusable: bool) {
     if let Some(w) = window.downcast_ref::<NshWindow>() {
@@ -469,6 +478,8 @@ enum Showing {
 
 /// A window of the app's own.
 pub(crate) struct AppWindow {
+    /// The app's id for it ([`nsh_core::desktop::WindowOptions::id`]).
+    name: String,
     window: Retained<NSWindow>,
     /// The window's delegate (AppKit holds it weakly).
     _delegate: Retained<WindowDelegate>,
@@ -501,6 +512,60 @@ pub(crate) struct AppWindow {
     /// When it opened (a count): the oldest normal window still open is
     /// the app's primary one ([`primary`]).
     opened: u64,
+    /// The native window was the replaced app's ([`crate::replace`]):
+    /// whether it showed.
+    adopted: Cell<Option<bool>>,
+    /// The picture of that app over the root, until the first frame.
+    cover: RefCell<Option<Retained<crate::replace::Cover>>>,
+}
+
+/// A window taken from the surface with its app ([`take_normal`]).
+pub(crate) struct Taken {
+    pub(crate) name: String,
+    pub(crate) window: Retained<NSWindow>,
+    pub(crate) view: NshView,
+    pub(crate) container: Retained<NSView>,
+    pub(crate) delegate: Retained<NSObject>,
+    pub(crate) cover: Option<Retained<crate::replace::Cover>>,
+    pub(crate) windowed: Option<NSRect>,
+    pub(crate) shown: bool,
+}
+
+/// Takes the normal windows the app has open out of the surface, their
+/// native windows left as they are.
+pub(crate) fn take_normal(surface: &Surface) -> Vec<Taken> {
+    let mut windows = surface.windows.borrow_mut();
+    let ids: Vec<NodeId> = windows
+        .iter()
+        .filter(|(_, w)| w.kind == WindowKind::Normal && !w.closed.get())
+        .map(|(id, _)| *id)
+        .collect();
+    ids.into_iter()
+        .filter_map(|id| windows.remove(&id))
+        .map(|w| {
+            crate::box_none::forget(&w.window);
+            let windowed = w.watch.windowed();
+            w.watch.stop();
+            w.view.set_window_of(std::rc::Weak::new());
+            w.view.ns().unregisterDraggedTypes();
+            // A window still waiting for its first frame shows with it,
+            // or stays as it was adopted.
+            let shown = match (w.showing.get(), w.adopted.get()) {
+                (Showing::Waiting(_), adopted) => adopted.unwrap_or(true),
+                (Showing::Done, _) => w.window.isVisible() || w.window.isMiniaturized(),
+            };
+            Taken {
+                name: w.name,
+                window: w.window,
+                view: w.view,
+                container: w.container,
+                delegate: Retained::into_super(w._delegate),
+                cover: w.cover.into_inner(),
+                windowed,
+                shown,
+            }
+        })
+        .collect()
 }
 
 thread_local! {
@@ -1033,15 +1098,18 @@ fn apply(
         let content_size =
             was_deferred.then(|| window.contentRectForFrameRect(window.frame()).size);
         let hidden = held.title_bar.style.get() == TitleBarStyle::Hidden;
-        window.setStyleMask(style_mask(&StyleInputs {
-            kind,
-            frame: held.frame.get(),
-            title_bar_hidden: hidden,
-            resizable: held.resizable.get(),
-            minimizable: held.minimizable.get(),
-            closable: held.closable.get(),
-            activate: held.activate.get(),
-        }));
+        set_style(
+            window,
+            style_mask(&StyleInputs {
+                kind,
+                frame: held.frame.get(),
+                title_bar_hidden: hidden,
+                resizable: held.resizable.get(),
+                minimizable: held.minimizable.get(),
+                closable: held.closable.get(),
+                activate: held.activate.get(),
+            }),
+        );
         if let Some(size) = content_size {
             window.setContentSize(size);
         }
@@ -1504,6 +1572,7 @@ pub(crate) fn hide(surface: &Surface, id: NodeId, window: &NSWindow) {
     if let Some(w) = surface.windows.borrow().get(&id) {
         w.showing.set(Showing::Done);
     }
+    uncover(surface, id);
     let now = if id == ROOT_ID {
         crate::window_state::hide(&surface.window, window)
     } else {
@@ -1765,8 +1834,21 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         closable: held.closable.get(),
         activate: held.activate.get(),
     });
-    let content = options.default_size.map_or(DEFAULT_SIZE, ns_size);
-    let window = make_window(mtm, kind, style, content, a.focusable.unwrap_or(true));
+    // The replaced app's window with this id, else a new one.
+    let adopted = crate::replace::adopt(surface, &options.id, kind);
+    let (window, content) = match &adopted {
+        Some(kept) => {
+            let window = kept.window.clone();
+            set_style(&window, style);
+            let content = window.contentRectForFrameRect(window.frame()).size;
+            (window, content)
+        }
+        None => {
+            let content = options.default_size.map_or(DEFAULT_SIZE, ns_size);
+            let window = make_window(mtm, kind, style, content, a.focusable.unwrap_or(true));
+            (window, content)
+        }
+    };
     if let Some(panel) = window.downcast_ref::<NSPanel>() {
         // A panel stays when the app is not in front: a test's app never
         // is, and an inspector next to another app's window is common.
@@ -1809,6 +1891,14 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
     container.addSubview(view.ns());
+    let (cover, windowed, shown) = match adopted {
+        Some(kept) => (kept.cover, kept.windowed, Some(kept.shown)),
+        None => (None, None, None),
+    };
+    if let Some(cover) = &cover {
+        cover.setFrame(container.bounds());
+        container.addSubview(cover);
+    }
     window.setContentView(Some(&container));
     // Nothing is focused until the user or the app focuses it: the root
     // holds the keyboard, so becoming key (a press, `focus()`) never lets
@@ -1819,6 +1909,8 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
     let parent_window = parent.and_then(|p| window_of(surface, p));
     // Where it opens.
     match &open.placement {
+        // Where the user has it.
+        _ if shown.is_some() => {}
         Some(placement) => {
             let primary = crate::window_state::primary_height(mtm);
             window.setFrame_display(
@@ -1838,6 +1930,7 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
     surface.windows.borrow_mut().insert(
         id,
         AppWindow {
+            name: options.id.clone(),
             window: window.clone(),
             _delegate: delegate,
             view: view.clone(),
@@ -1857,6 +1950,8 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
                 n.set(n.get() + 1);
                 n.get()
             }),
+            adopted: Cell::new(shown),
+            cover: RefCell::new(cover),
         },
     );
     {
@@ -1866,9 +1961,12 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         // It takes the app's appearance, as the main window's root does.
         window.setAppearance(surface.root.ns().appearance().as_deref());
         crate::window_state::observe(surface, Target::Own(id), &w.watch, Some(&window));
+        w.watch.take_over(windowed, shown == Some(true));
     }
     // The mode it opens in: zoomed now, in full screen once it shows.
-    if let Some(mode) = open.placement.map(|p| p.mode).or(options.default_mode) {
+    if shown.is_none()
+        && let Some(mode) = open.placement.map(|p| p.mode).or(options.default_mode)
+    {
         with_watch(surface, id, |watch| {
             crate::window_state::set_mode(watch, &window, mode)
         });
@@ -1913,7 +2011,11 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
     crate::fps::attach_for_surface(surface);
     // Shown with its first frame, or late.
     let key = surface.key();
-    crate::surface::after(FIRST_FRAME_MS, move || {
+    let late = match shown {
+        Some(_) => ADOPTED_FRAME_MS,
+        None => FIRST_FRAME_MS,
+    };
+    crate::surface::after(late, move || {
         if let Some(surface) = Surface::with_key(key) {
             first_frame(&surface, id);
         }
@@ -2036,20 +2138,38 @@ pub(crate) fn laid_out(surface: &Surface, id: NodeId, size: Size<Points>) {
 /// Window `id` has its first frame (or waited long enough): it shows, in
 /// the mode it opens in.
 fn first_frame(surface: &Surface, id: NodeId) {
-    let Some((window, activate, focus)) = surface.windows.try_borrow().ok().and_then(|windows| {
-        let w = windows.get(&id)?;
-        if w.showing.get() == Showing::Done {
-            return None;
-        }
-        w.showing.set(Showing::Done);
-        Some((
-            w.window.clone(),
-            w.held.activate.get(),
-            w.focus_requested.take(),
-        ))
-    }) else {
+    let Some((window, activate, focus, adopted)) =
+        surface.windows.try_borrow().ok().and_then(|windows| {
+            let w = windows.get(&id)?;
+            if w.showing.get() == Showing::Done {
+                return None;
+            }
+            w.showing.set(Showing::Done);
+            Some((
+                w.window.clone(),
+                w.held.activate.get(),
+                w.focus_requested.take(),
+                w.adopted.get(),
+            ))
+        })
+    else {
         return;
     };
+    if let Some(shown) = adopted {
+        uncover(surface, id);
+        // It is as the user had it: on the screen, where it does not come
+        // front again, or hidden.
+        if !focus {
+            if shown {
+                with_watch(surface, id, |watch| {
+                    crate::window_state::shown(watch, &window)
+                });
+            }
+            crate::replace::first_frame(surface);
+            return report(surface, id);
+        }
+    }
+    crate::replace::first_frame(surface);
     // A window that does not activate (a panel) shows without taking the
     // keyboard, unless the app focused it.
     let key = focus || (window.canBecomeKeyWindow() && activate);
@@ -2060,6 +2180,19 @@ fn first_frame(surface: &Surface, id: NodeId) {
         crate::window_state::shown(watch, &window)
     });
     report(surface, id);
+}
+
+/// Window `id` shows its app's content: the picture of the replaced app
+/// goes ([`crate::replace`]).
+fn uncover(surface: &Surface, id: NodeId) {
+    let cover = surface
+        .windows
+        .try_borrow()
+        .ok()
+        .and_then(|windows| windows.get(&id)?.cover.take());
+    if let Some(cover) = cover {
+        cover.removeFromSuperview();
+    }
 }
 
 /// Whether a window of the app's own is still opening, hidden until its
@@ -2621,6 +2754,7 @@ fn dismiss(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
         }
         w.showing.set(Showing::Done);
     }
+    uncover(surface, id);
     crate::input::window_hidden(surface, id);
     window.orderOut(None);
     lost_key(surface, &window);
@@ -2961,7 +3095,7 @@ define_class!(
                 return Bool::YES;
             };
             if !is_window(&surface, id) {
-                return Bool::YES;
+                return Bool::new(!crate::replace::keeps(&surface, window));
             }
             Bool::new(close_press(&surface, id, window))
         }

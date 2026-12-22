@@ -613,8 +613,13 @@ pub(crate) fn standalone() -> Option<gtk::Application> {
 }
 
 /// The view the standalone app ([`run_app`]) runs in, once it shows.
-pub(crate) fn standalone_view() -> Option<Rc<AppView>> {
+fn standalone_view() -> Option<Rc<AppView>> {
     VIEW.with_borrow(|view| view.upgrade())
+}
+
+/// The surface of the standalone app, once it shows.
+pub(crate) fn standalone_surface() -> Option<Rc<Surface>> {
+    standalone_view().map(|view| view.surface.clone())
 }
 
 /// [`crate::replace_app`], on the main thread, once nothing holds it back.
@@ -628,7 +633,7 @@ pub(crate) fn replace_running(
     };
     view.set_asset_base(asset_base);
     let config = view.prepare(App::Js(bundle));
-    crate::replace::start(view.surface(), config, on_start);
+    crate::replace::start(&view.surface, config, on_start);
 }
 
 /// Quits the standalone app ([`run_app`]), as its `quit` role and Ctrl+Q:

@@ -86,6 +86,7 @@ mod net;
 mod picker;
 mod presenting;
 mod press;
+mod replace;
 mod scroll_edge;
 mod scroll_handoff;
 mod scroll_watch;
@@ -267,6 +268,7 @@ pub use crate::{
     },
     component::{ComponentContext, ComponentFactory, Components, NativeComponent},
     image::AssetBase,
+    replace::replace_app,
     scroll_watch::{ScrollHandle, ScrollWatcher, ScrollWatchers},
     surface::{Surface, SurfaceOptions},
     system::{preferred_status_bar_style, prefers_status_bar_hidden, status_bar_animation},

@@ -182,5 +182,7 @@ packages' are removed at launch). `runningPackage()` is `Bundle::package`. `shel
 
 - iOS and Android only check and report a link (`--link`): stores do not allow replacing the binary, and installing an
   APK needs a permission an SDK must not declare for its hosts. OTA packages of the app's code update there.
-- No in-process reload into a downloaded package: it runs from the next start (`restartToPackage` on the desktop).
+- The updater does not reload into a downloaded package in-process: it runs from the next start (`restartToPackage` on
+  the desktop). A host with an update flow of its own can (`replace_app`,
+  [window model](window-model.md#replacing-the-app)).
 - Downgrades are refused by the version check; a signed manifest of an older version is therefore harmless.

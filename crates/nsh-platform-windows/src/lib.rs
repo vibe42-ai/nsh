@@ -63,6 +63,7 @@ mod presence;
 mod presenting;
 mod quit_request;
 mod render;
+mod replace;
 mod richedit;
 mod scroll;
 mod selectable_view;
@@ -107,5 +108,6 @@ pub use crate::{
         Wheel,
     },
     presenting::{ElementBounds, element_bounds, presenting_window},
+    replace::replace_app,
     text::DWriteTextEngine,
 };

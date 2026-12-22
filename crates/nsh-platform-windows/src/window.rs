@@ -167,7 +167,7 @@ struct WindowData {
     root: Cell<Option<HWND>>,
     /// The dialog root a window of the app's own shows
     /// ([`crate::app_window`]); none for the surface's window.
-    window: Option<NodeId>,
+    window: Cell<Option<NodeId>>,
     /// What the surface's window registered for to follow whether the user
     /// can see it ([`crate::presence`]); none for the app's other windows.
     presence: Cell<Option<crate::presence::Watch>>,
@@ -280,7 +280,7 @@ pub(crate) fn create(
         held_placement: Cell::new(None),
         shell: crate::shell::Shell::new(nsh_core::desktop::WindowKind::Normal),
         root: Cell::new(None),
-        window: None,
+        window: Cell::new(None),
         presence: Cell::new(None),
     });
     let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
@@ -401,7 +401,7 @@ pub(crate) fn create_app_window(
         held_placement: Cell::new(None),
         shell,
         root: Cell::new(None),
-        window: Some(id),
+        window: Cell::new(Some(id)),
         presence: Cell::new(None),
     });
     let title = attributes.title.clone().unwrap_or_default();
@@ -562,7 +562,7 @@ pub(crate) fn report_state(hwnd: HWND) {
     let Some(surface) = data.surface.upgrade() else {
         return;
     };
-    match data.window {
+    match data.window.get() {
         None => crate::window_state::report_main(&surface),
         Some(id) => crate::app_window::state_changed(&surface, id),
     }
@@ -571,7 +571,14 @@ pub(crate) fn report_state(hwnd: HWND) {
 /// The dialog root a window of the app's own shows (`None` for a
 /// surface's window).
 pub(crate) fn app_window_root(hwnd: HWND) -> Option<NodeId> {
-    data(hwnd).and_then(|d| d.window)
+    data(hwnd).and_then(|d| d.window.get())
+}
+
+/// The window of the app's own `hwnd` shows dialog root `id` from now on.
+pub(crate) fn set_app_window_root(hwnd: HWND, id: NodeId) {
+    if let Some(data) = data(hwnd) {
+        data.window.set(Some(id));
+    }
 }
 
 /// The window's frame style bits before it went full screen, for a window
@@ -642,7 +649,7 @@ fn full_screen_changed(hwnd: HWND) {
     let Some(surface) = data.surface.upgrade() else {
         return;
     };
-    match data.window {
+    match data.window.get() {
         // Neither the menu bar nor a hidden title bar's area show in full
         // screen.
         None => {
@@ -1388,7 +1395,7 @@ unsafe extern "system" fn window_proc(
     let surface = data.surface.upgrade();
     // A window of the app's own hides or goes: in a background app the
     // main window gets the keyboard if this one would have had it.
-    if data.window.is_some()
+    if data.window.get().is_some()
         && (msg == WM_DESTROY || (msg == WM_SHOWWINDOW && wparam.0 == 0))
         && let Some(surface) = &surface
     {
@@ -1399,7 +1406,7 @@ unsafe extern "system" fn window_proc(
         // Its new scale and size are taken by now: the popups of its overlays
         // ([`crate::popup`]) are placed at them, in its new display's room.
         if matches!(msg, WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE)
-            && (data.top_level || data.window.is_some())
+            && (data.top_level || data.window.get().is_some())
         {
             crate::popup::window_moved(&surface);
         }
@@ -1551,6 +1558,7 @@ fn handle(
         // the key arm below does.
         let _root = data
             .window
+            .get()
             .and_then(|id| crate::app_window::enter(surface, id));
         let event = key_event(msg, wparam, lparam);
         let sys = event.sys;
@@ -1589,7 +1597,7 @@ fn handle(
     // A window whose overlays may show in popup windows of their own
     // ([`crate::popup`]): they follow it. An embedded surface's window hears
     // its host's root window through `root_proc`.
-    if data.top_level || data.window.is_some() || hwnd == surface.hwnd() {
+    if data.top_level || data.window.get().is_some() || hwnd == surface.hwnd() {
         match msg {
             // The host's root window moved, or a press on its frame.
             WM_NSH_ROOT => crate::popup::window_moved(surface),
@@ -1619,7 +1627,7 @@ fn handle(
             {
                 crate::popup::press_beyond(surface, hwnd)
             }
-            WM_ACTIVATEAPP if wparam.0 == 0 && !data.top_level && data.window.is_none() => {
+            WM_ACTIVATEAPP if wparam.0 == 0 && !data.top_level && data.window.get().is_none() => {
                 crate::popup::press_beyond(surface, hwnd)
             }
             // Its popups are owned by it and go with it.
@@ -1629,21 +1637,21 @@ fn handle(
     }
     // What the app's window API asks of a top-level window: its limits,
     // policies and state.
-    if (data.top_level || data.window.is_some())
+    if (data.top_level || data.window.get().is_some())
         && let Some(result) = window_api(surface, data, hwnd, msg, wparam, lparam)
     {
         return result;
     }
     // A window of the app's own handles its frame itself; its input is
     // the surface's, in its root view.
-    let _root = match data.window {
+    let _root = match data.window.get() {
         Some(id) => match crate::app_window::handle(surface, id, hwnd, msg, wparam, lparam) {
             Some(result) => return result,
             None => crate::app_window::enter(surface, id),
         },
         None => None,
     };
-    let scale = match data.window {
+    let scale = match data.window.get() {
         Some(_) => dpi(hwnd) as f32 / 96.0,
         None => surface.scale(),
     };
@@ -1662,7 +1670,7 @@ fn handle(
     }
     // The session ends (signing out, shutting down, the Restart Manager):
     // the surface's window, or an embedded one's root ([`observe_root`]).
-    if data.window.is_none()
+    if data.window.get().is_none()
         && let Some(result) = crate::session::message(surface, data.top_level, msg, wparam, lparam)
     {
         return Some(LRESULT(result));
@@ -1684,17 +1692,17 @@ fn handle(
             crate::global_shortcut::pressed(hwnd, wparam);
             return Some(LRESULT(0));
         }
-        WM_NCCALCSIZE if data.top_level || data.window.is_some() => {
+        WM_NCCALCSIZE if data.top_level || data.window.get().is_some() => {
             return crate::chrome::nc_calc_size(hwnd, wparam, lparam);
         }
-        WM_NCHITTEST if data.top_level || data.window.is_some() => {
+        WM_NCHITTEST if data.top_level || data.window.get().is_some() => {
             return crate::chrome::nc_hit_test(surface, hwnd, lparam);
         }
         WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP
         | WM_NCLBUTTONDBLCLK | WM_NCRBUTTONDOWN | WM_NCRBUTTONUP | WM_NCRBUTTONDBLCLK => {
             return crate::chrome::nc_mouse(surface, hwnd, msg, wparam, lparam);
         }
-        WM_NCACTIVATE if data.top_level || data.window.is_some() => {
+        WM_NCACTIVATE if data.top_level || data.window.get().is_some() => {
             return crate::chrome::nc_activate(surface, hwnd, wparam, lparam);
         }
         WM_NCPAINT if data.top_level => {
@@ -2013,19 +2021,19 @@ fn handle(
         // sends `PBT_APMRESUMEAUTOMATIC`; one the user woke sends
         // `PBT_APMRESUMESUSPEND` after it too, which is not counted.
         WM_POWERBROADCAST
-            if data.window.is_none() && wparam.0 == PBT_APMRESUMEAUTOMATIC as usize =>
+            if data.window.get().is_none() && wparam.0 == PBT_APMRESUMEAUTOMATIC as usize =>
         {
             crate::system::woke(surface);
         }
         // The display turned off or on (the surface's window registered
         // for it: [`crate::presence`]).
         WM_POWERBROADCAST
-            if data.window.is_none() && wparam.0 == PBT_POWERSETTINGCHANGE as usize =>
+            if data.window.get().is_none() && wparam.0 == PBT_POWERSETTINGCHANGE as usize =>
         {
             crate::presence::power_setting_changed(surface, lparam);
         }
         // The session was locked, unlocked, switched away from or back to.
-        WM_WTSSESSION_CHANGE if data.window.is_none() => {
+        WM_WTSSESSION_CHANGE if data.window.get().is_none() => {
             crate::presence::session_changed(surface, wparam.0 as u32);
         }
         WM_DESTROY => {
@@ -2055,7 +2063,7 @@ fn window_api(
     lparam: LPARAM,
 ) -> Option<Option<LRESULT>> {
     let shell = &data.shell;
-    let main = data.window.is_none();
+    let main = data.window.get().is_none();
     match msg {
         WM_GETMINMAXINFO => {
             // SAFETY: `lparam` is the window's MINMAXINFO.
@@ -2111,7 +2119,7 @@ fn window_api(
                 Some(LRESULT(1))
             });
             if attrs.custom_caption()
-                && let Some(id) = data.window
+                && let Some(id) = data.window.get()
             {
                 crate::app_window::prepare_resize(surface, id, *rect, attrs.frameless());
             }
@@ -2145,7 +2153,7 @@ fn window_api(
         WM_EXITSIZEMOVE => {
             shell.sizing.set(false);
             crate::chrome::hold_ended(hwnd);
-            match data.window {
+            match data.window.get() {
                 Some(id) => crate::app_window::state_changed(surface, id),
                 None => crate::window_state::report_main(surface),
             }
@@ -2156,9 +2164,9 @@ fn window_api(
             if !active {
                 // The press on a drag region it held will see no release.
                 crate::chrome::press_lost(surface, hwnd);
-                crate::input::window_deactivated(surface, data.window.unwrap_or(ROOT_ID));
+                crate::input::window_deactivated(surface, data.window.get().unwrap_or(ROOT_ID));
             }
-            match data.window {
+            match data.window.get() {
                 Some(id) => {
                     crate::app_window::state_changed(surface, id);
                     if !active && shell.attrs().close_on_blur {
@@ -2174,7 +2182,7 @@ fn window_api(
             None
         }
         WM_WINDOWPOSCHANGED => {
-            if let Some(id) = data.window {
+            if let Some(id) = data.window.get() {
                 crate::app_window::state_changed(surface, id);
                 // Shown, hidden, minimized or restored: the app's state
                 // follows its own windows (the host never shows).
@@ -2191,14 +2199,14 @@ fn window_api(
         }
         WM_CLOSE => {
             let reason = shell.take_close_reason();
-            match data.window {
+            match data.window.get() {
                 Some(id) => crate::app_window::close_press(surface, id, reason),
                 None => crate::window_close::close_press(surface, reason),
             }
             Some(Some(LRESULT(0)))
         }
         WM_NSH_CLOSE => {
-            match data.window {
+            match data.window.get() {
                 Some(id) => crate::app_window::closed(
                     surface,
                     id,
@@ -3169,7 +3177,7 @@ impl Drop for Ticker {
 /// surface's own top-level window (`ROOT_ID`); none for an embedded one.
 pub(crate) fn root_id(hwnd: HWND) -> Option<NodeId> {
     let data = data(hwnd)?;
-    data.window.or(data.top_level.then_some(ROOT_ID))
+    data.window.get().or(data.top_level.then_some(ROOT_ID))
 }
 
 /// The surface window `hwnd` (its own or one of the app's own) is of

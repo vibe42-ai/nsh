@@ -519,6 +519,9 @@ pub(crate) struct Surface {
     pub(crate) shortcuts: RefCell<Vec<ShortcutHandler>>,
     /// The app's own windows besides this one (`Window.open`).
     pub(crate) windows: RefCell<Vec<Rc<crate::app_window::AppWindow>>>,
+    /// The windows of the app that was replaced, waiting for the next
+    /// one's ([`crate::replace`]).
+    pub(crate) replacing: crate::replace::Replacing,
     /// The popup windows its windows' anchored overlays show in
     /// ([`crate::popup`]).
     pub(crate) popups: crate::popup::Popups,
@@ -617,6 +620,7 @@ impl Surface {
             resize_late: Cell::new(false),
             shortcuts: RefCell::default(),
             windows: RefCell::default(),
+            replacing: Default::default(),
             popups: Default::default(),
             notification_badge: Cell::new(0),
             icon: RefCell::default(),
@@ -990,12 +994,17 @@ impl Surface {
         }
     }
 
+    /// Whether [`Self::stop`] stops the app at once.
+    pub(crate) fn can_stop(&self) -> bool {
+        self.mounter.try_borrow_mut().is_ok() && self.nav.try_borrow_mut().is_ok()
+    }
+
     /// Stops the app and removes its views. If `mounter` or `nav` is currently
     /// borrowed on this thread (e.g. a synchronous close during `mounter.apply`),
     /// defers teardown to [`Self::ui_thread`] instead of panicking on a double
     /// borrow.
     pub(crate) fn stop(&self) {
-        if self.mounter.try_borrow_mut().is_err() || self.nav.try_borrow_mut().is_err() {
+        if !self.can_stop() {
             if !self.stop_deferred.replace(true) {
                 let key = self.key;
                 self.ui_thread.invoke(move || {
@@ -1034,6 +1043,7 @@ impl Surface {
         self.resize_late.set(false);
         self.frame_clients.borrow_mut().clear();
         crate::app_window::close_all(self);
+        crate::replace::stopped(self);
         self.invalidate();
     }
 

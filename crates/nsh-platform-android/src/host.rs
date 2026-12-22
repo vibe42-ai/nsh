@@ -204,26 +204,9 @@ impl Host {
         Ok(())
     }
 
-    /// Runs `app`, replacing the running app.
-    pub(crate) fn load(self: &Arc<Self>, app: impl Into<App>) {
-        let mut app = app.into();
-        let access = match &mut app {
-            App::Js(bundle) => {
-                if let Some(granted) = self.granted.lock().expect("granted").clone() {
-                    bundle.policy.granted = Some(granted);
-                }
-                bundle.policy.access()
-            }
-            // Native code reaches what the platform allows.
-            App::Rust(_) => Policy::default().access(),
-        };
-        *self.access.lock().expect("access") = Arc::new(access);
-        let viewport = *self.viewport.lock().expect("viewport");
-        if viewport.width <= px(0.0) || viewport.height <= px(0.0) {
-            *self.pending.lock().expect("pending") = Some(app);
-            return;
-        }
-        // Stop the old engine first: its batches must not reach the new app.
+    /// Stops the running app, if any: its batches must not reach the next
+    /// one. The generation of the web views the next app makes.
+    pub(crate) fn stop_app(&self) -> u64 {
         *self.answers.lock().expect("answers") = None;
         let (old, web_generation) = {
             let mut engine = self.engine.lock().expect("engine");
@@ -250,6 +233,29 @@ impl Host {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_app_state();
+        web_generation
+    }
+
+    /// Runs `app`, replacing the running app.
+    pub(crate) fn load(self: &Arc<Self>, app: impl Into<App>) {
+        let mut app = app.into();
+        let access = match &mut app {
+            App::Js(bundle) => {
+                if let Some(granted) = self.granted.lock().expect("granted").clone() {
+                    bundle.policy.granted = Some(granted);
+                }
+                bundle.policy.access()
+            }
+            // Native code reaches what the platform allows.
+            App::Rust(_) => Policy::default().access(),
+        };
+        *self.access.lock().expect("access") = Arc::new(access);
+        let viewport = *self.viewport.lock().expect("viewport");
+        if viewport.width <= px(0.0) || viewport.height <= px(0.0) {
+            *self.pending.lock().expect("pending") = Some(app);
+            return;
+        }
+        let web_generation = self.stop_app();
         let mut cache = self.cache.lock().expect("cache options").clone();
         if cache.location == nsh_engine::CacheLocation::System {
             cache.location = match &self.system_cache_dir {
@@ -624,12 +630,22 @@ struct ViewAssets(Arc<Host>);
 
 impl Assets for ViewAssets {
     fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
-        let bytes: Option<Vec<u8>> = with_env(|env| {
+        self.0
+            .read_asset(uri)
+            .ok_or_else(|| format!("cannot read {uri}"))
+    }
+}
+
+impl Host {
+    /// The bytes of an `asset:/` URI of the app the view runs or is about
+    /// to run (`NshView.readAsset`).
+    pub(crate) fn read_asset(&self, uri: &str) -> Option<Vec<u8>> {
+        with_env(|env| {
             let uri = env.new_string(uri)?;
             // SAFETY: matches the signature checked in `java::init`.
             let array = unsafe {
                 env.call_method_unchecked(
-                    self.0.view.as_obj(),
+                    self.view.as_obj(),
                     java().view_read_asset,
                     ReturnType::Array,
                     &[JValue::Object(&uri).as_jni()],
@@ -640,8 +656,7 @@ impl Assets for ViewAssets {
                 return Ok(None);
             }
             env.convert_byte_array(JByteArray::from(array)).map(Some)
-        });
-        bytes.ok_or_else(|| format!("cannot read {uri}"))
+        })
     }
 }
 
@@ -1486,6 +1501,11 @@ extern "system" fn Java_com_longbridge_nsh_Native_load(
     }
     #[cfg(not(feature = "js"))]
     let _ = updater;
+    if bytecode != 0
+        && let Some(run) = crate::replace::launch(&mut env, host, &bundle)
+    {
+        return host.load(run);
+    }
     host.load(bundle);
 }
 

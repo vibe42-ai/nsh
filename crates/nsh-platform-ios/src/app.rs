@@ -88,7 +88,7 @@ static LAUNCH: Mutex<Option<(AppSource, AppOptions)>> = Mutex::new(None);
 
 /// Main-thread state of the standalone app.
 struct AppState {
-    _window: Retained<UIWindow>,
+    window: Retained<UIWindow>,
     view: AppView,
 }
 
@@ -374,11 +374,30 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
         #[cfg(feature = "dev")]
         AppSource::DevServer(url) => view.connect_dev_server(url),
     }
+    APP.with(|app| *app.borrow_mut() = Some(AppState { window, view }));
+}
+
+/// The standalone app's window.
+pub(crate) fn window() -> Option<Retained<UIWindow>> {
+    APP.with(|app| app.borrow().as_ref().map(|app| app.window.clone()))
+}
+
+/// [`crate::replace_app`], on the main thread, once nothing holds it back.
+pub(crate) fn replace_running(
+    bundle: Bundle,
+    asset_base: Option<AssetBase>,
+    on_start: impl FnOnce(),
+) {
     APP.with(|app| {
-        *app.borrow_mut() = Some(AppState {
-            _window: window,
-            view,
-        })
+        let app = app.borrow();
+        let Some(app) = &*app else {
+            return log::warn!("no standalone app runs: nothing to replace");
+        };
+        crate::replace::cover(&app.window);
+        app.view.stop();
+        app.view.set_asset_base(asset_base);
+        on_start();
+        app.view.load(bundle);
     });
 }
 

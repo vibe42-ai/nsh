@@ -315,6 +315,28 @@ Events:
 - `defaultVisible` is retired: it is ignored with a build warning. The host
   is never visible, and an app that starts without a window opens none.
 
+### Replacing the app
+
+`replace_app` (each platform's `replace.rs`) runs another bundle in the process of a standalone app. It goes through
+the path of a development reload (`AppView::load`: the engine stops, the next one starts on the same surface), and
+adds what a reload does not need:
+
+- **Windows** (macOS, Linux, Windows). Before the engine stops, the normal windows leave the surface's registry
+  (`keep` / `take_normal`). The next app's `OpenWindow` with the same options `id` and kind takes one over (`adopt`)
+  and applies its attributes; the size, place, mode and visibility are the native window's, not the options'. Other
+  kinds close with their engine. The windows left over close 3 s after the first one of the next app shows, or 15 s
+  after it started when it opens none. Between the two apps a close press is ignored: no app would hear it.
+- **The old picture.** macOS and Linux put a bitmap of the content over the new root, iOS and Android over the window or
+  view; Windows keeps the swap chain, which goes on showing its last frame, and paints nothing before the first frame.
+  What is not in the app's own rendering (a web view, a video) may be missing from it.
+- **When.** It waits for an IME composition, a press or a gesture to end, 3 s at most.
+- **`on_start`** runs between the engines, so a host can switch what native modules hold for the app (its channels, the
+  version they report) with no call of the old code after it and none of the new before.
+- **Failure.** The next bundle's `trial` is told; the host calls `replace_app` again. The windows no one took over yet
+  are kept for that app too. The `trial` of an engine that is stopped is told `healthy`, also when it had failed:
+  a host ignores what comes after its verdict. On Windows, where a bundle that does not load at launch ends the app
+  with a message, one on trial has 2 s to be replaced first.
+
 ## Window registry and focus
 
 The registry is the source of truth for:

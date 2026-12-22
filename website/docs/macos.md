@@ -276,6 +276,8 @@ reopening from the Dock shows that same window and engine (a [menu bar app](#men
 shows it from its tray). For an explicit Exit
 or update restart, call `nsh_platform_macos::quit_app()` from any thread. It
 closes the retained window, stops the engine and returns from `run_app`.
+`nsh_platform_macos::replace_app` runs a new version of the app's code
+[in the same windows](./signed-packages.md#replacing-the-app-while-it-runs) instead.
 The app's own code quits the same way with `nsh_core::element::desktop::quit()` (TS: `Application.quit()`), while
 `current_window().close()` (`nsh_core::element::desktop`) follows the chosen window-close policy.
 `nsh_core::element::desktop::restart()` (TS: `Application.restart()`) quits the same way, and once the process has

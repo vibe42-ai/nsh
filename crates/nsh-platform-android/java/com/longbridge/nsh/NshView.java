@@ -107,6 +107,8 @@ public class NshView extends FrameLayout {
 
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        int action = e.getActionMasked();
+        fingersDown = action != android.view.MotionEvent.ACTION_UP && action != android.view.MotionEvent.ACTION_CANCEL;
         android.view.MotionEvent t = mounter.keyboardTap(e);
         boolean tracking = touches.onTouch(t);
         // A tracked finger went down, or one that holds glass: hear the rest
@@ -184,6 +186,15 @@ public class NshView extends FrameLayout {
     private volatile String assetHttp;
     private volatile File assetDir;
     private volatile String assetApk;
+    /** Where the APK's own app keeps its assets ({@link #loadAssetBundle}), once it was loaded. */
+    private volatile String appAssets;
+    /** The picture of the replaced app over the view ({@link #replaceApp}). */
+    private android.graphics.drawable.Drawable cover;
+    /** The replaced app's last batch was applied: the next one is the new app's. */
+    private boolean coverEnds;
+    private int covers;
+    /** A finger is down in the view. */
+    private boolean fingersDown;
     private TextView status;
     private View errorView;
 
@@ -543,6 +554,7 @@ public class NshView extends FrameLayout {
             assetHttp = null;
             assetDir = null;
             assetApk = dir + "/assets/";
+            appAssets = assetApk;
             Native.load(handle, code, true, null, capabilities, app, updater);
             return true;
         } catch (Exception e) {
@@ -581,6 +593,102 @@ public class NshView extends FrameLayout {
         assetHttp = null;
         assetApk = null;
         assetDir = new File(dir);
+    }
+
+    /** Called by {@code Native.replaceNow} before the APK's own app starts again. */
+    void useAppAssets() {
+        assetHttp = null;
+        assetDir = null;
+        assetApk = appAssets;
+    }
+
+    /** How long a composition or a touch of the user's may hold a replacement back. */
+    private static final long SETTLE_MS = 3_000;
+    /** The picture goes this long after an app that shows nothing started. */
+    private static final long ABANDONED_MS = 15_000;
+
+    /**
+     * Called by the native side ({@code replace_app}, any thread): once the user is in the middle of nothing, the
+     * view shows a picture of itself, and the next app runs under it.
+     */
+    void replaceApp(long replacement) {
+        long since = android.os.SystemClock.uptimeMillis();
+        toUi(() -> settle(since, replacement));
+    }
+
+    private void settle(long since, long replacement) {
+        if (handle != 0 && android.os.SystemClock.uptimeMillis() - since < SETTLE_MS && (fingersDown || composes())) {
+            main.postDelayed(() -> settle(since, replacement), 100);
+            return;
+        }
+        picture(() -> {
+            if (handle == 0) {
+                Native.replaceDrop(replacement);
+                return;
+            }
+            Native.replaceNow(handle, replacement);
+            // Nothing ran, so nothing stopped ({@link #appStopped}).
+            toUi(() -> coverEnds = true);
+        });
+    }
+
+    /** Whether an input method composes text in the focused input. */
+    private boolean composes() {
+        View focused = findFocus();
+        if (!(focused instanceof TextView)) return false;
+        CharSequence text = ((TextView) focused).getText();
+        return text instanceof android.text.Spannable
+                && android.view.inputmethod.BaseInputConnection.getComposingSpanStart((android.text.Spannable) text) >= 0;
+    }
+
+    /**
+     * Puts a picture of what the view shows over it, unless one is there (the app under it has shown nothing yet),
+     * then runs {@code then}; without one where the window cannot be copied.
+     */
+    private void picture(Runnable then) {
+        coverEnds = false;
+        Activity activity = SystemUi.activity(getContext());
+        Window window = activity == null ? null : activity.getWindow();
+        if (cover != null || window == null || !isShown() || getWidth() == 0 || getHeight() == 0) {
+            then.run();
+            return;
+        }
+        int[] at = new int[2];
+        getLocationInWindow(at);
+        try {
+            android.graphics.Bitmap picture = android.graphics.Bitmap.createBitmap(
+                    getWidth(), getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+            android.view.PixelCopy.request(
+                    window,
+                    new android.graphics.Rect(at[0], at[1], at[0] + getWidth(), at[1] + getHeight()),
+                    picture,
+                    result -> {
+                        if (result == android.view.PixelCopy.SUCCESS) cover(picture);
+                        then.run();
+                    },
+                    main);
+        } catch (IllegalArgumentException | OutOfMemoryError e) {
+            // The window has no surface now, or there is no room for one.
+            android.util.Log.w("nsh", "no picture of the app that is replaced: " + e);
+            then.run();
+        }
+    }
+
+    private void cover(android.graphics.Bitmap picture) {
+        cover = new android.graphics.drawable.BitmapDrawable(getResources(), picture);
+        cover.setBounds(0, 0, picture.getWidth(), picture.getHeight());
+        getOverlay().add(cover);
+        int serial = ++covers;
+        main.postDelayed(() -> {
+            if (covers == serial) uncover();
+        }, ABANDONED_MS);
+    }
+
+    private void uncover() {
+        coverEnds = false;
+        if (cover == null) return;
+        getOverlay().remove(cover);
+        cover = null;
     }
 
     /**
@@ -884,6 +992,7 @@ public class NshView extends FrameLayout {
             mounter.destroyComponents();
             mounter.cancelAnimations();
             endShaders();
+            coverEnds = true;
         });
     }
 
@@ -1642,7 +1751,9 @@ public class NshView extends FrameLayout {
 
     void submit(byte[] ops, Object[] objects, long seq) {
         toUi(() -> {
-            if (handle != 0) mounter.apply(ops, objects, seq);
+            if (handle == 0) return;
+            mounter.apply(ops, objects, seq);
+            if (coverEnds) uncover();
         });
     }
 

@@ -480,6 +480,12 @@ impl AppView {
 
     /// Runs `app`, replacing what ran.
     pub fn load(&self, app: App) {
+        let config = self.prepare(app);
+        self.surface.start(config);
+    }
+
+    /// The engine's configuration for `app`, which the surface runs next.
+    fn prepare(&self, app: App) -> EngineConfig {
         let access = match &app {
             App::Js(bundle) => bundle.policy.access(),
             // Native code reaches what the platform allows.
@@ -525,7 +531,7 @@ impl AppView {
         self.surface
             .native
             .set_asset_base(options.asset_base.clone());
-        self.surface.start(config);
+        config
     }
 
     /// The login item of the app this view runs: the standalone app's alone
@@ -736,8 +742,31 @@ fn unregistering(mut args: impl Iterator<Item = std::ffi::OsString>) -> bool {
 thread_local! {
     /// The standalone app's UI thread ([`run_app`]): what may restart.
     static STANDALONE: Cell<bool> = const { Cell::new(false) };
+    /// Its view.
+    static VIEW: RefCell<std::rc::Weak<AppView>> = const { RefCell::new(std::rc::Weak::new()) };
     /// The app asked to start again when its run ends.
     static RESTART: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The surface of the standalone app ([`run_app`]), once it is open.
+pub(crate) fn standalone_surface() -> Option<Rc<Surface>> {
+    VIEW.with_borrow(|view| view.upgrade())
+        .map(|view| view.surface.clone())
+}
+
+/// [`crate::replace_app`], on the UI thread, once nothing holds it back.
+pub(crate) fn replace_running(
+    bundle: Bundle,
+    asset_base: Option<AssetBase>,
+    on_start: impl FnOnce(),
+) {
+    let Some(view) = VIEW.with_borrow(|view| view.upgrade()) else {
+        return log::warn!("no standalone app runs: nothing to replace");
+    };
+    view.surface.replacing.set_trial(bundle.trial.is_some());
+    view.set_asset_base(asset_base);
+    let config = view.prepare(App::Js(bundle));
+    crate::replace::start(&view.surface, config, on_start);
 }
 
 /// Marks the standalone app ([`run_app`]) to start again once its run has
@@ -884,6 +913,8 @@ fn run_on_this_thread(source: AppSource, options: AppOptions) -> std::process::E
         }
     };
     view.surface.standalone.set(true);
+    VIEW.set(Rc::downgrade(&view));
+    crate::replace::opened(view.surface.ui_thread());
     {
         let mut env = view.surface.environment.get();
         env.media_session = true;
@@ -898,14 +929,23 @@ fn run_on_this_thread(source: AppSource, options: AppOptions) -> std::process::E
             // with no window (a bundle that calls a runtime it was not
             // built for: an export of `nsh:rt` this runner does not have).
             let title = options.title.clone();
+            view.surface.replacing.set_trial(bundle.trial.is_some());
+            let surface = Rc::downgrade(view.surface());
             view.surface().set_load_failed(Box::new(move |message| {
-                fatal_error(&format!(
+                let text = format!(
                     "{title} could not start.
 
 {message}"
-                ));
-                // SAFETY: a plain call on this, the UI thread.
-                unsafe { PostQuitMessage(1) };
+                );
+                let quit = move || {
+                    fatal_error(&text);
+                    // SAFETY: a plain call on this, the UI thread.
+                    unsafe { PostQuitMessage(1) };
+                };
+                match surface.upgrade() {
+                    Some(surface) => crate::replace::unless_replaced(&surface, quit),
+                    None => quit(),
+                }
             }));
             view.load(App::Js(bundle))
         }

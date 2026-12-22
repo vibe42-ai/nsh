@@ -493,6 +493,12 @@ impl AppView {
 
     /// Runs `app`, replacing what ran.
     pub fn load(&self, app: App) {
+        let config = self.prepare(app);
+        self.surface.start(config);
+    }
+
+    /// The engine's configuration for `app`, which the surface runs next.
+    fn prepare(&self, app: App) -> EngineConfig {
         let options = self.options.borrow();
         let config = EngineConfig {
             app,
@@ -536,7 +542,7 @@ impl AppView {
             .set_asset_base(options.asset_base.clone());
         self.surface.native.set_app(&config.app);
         crate::native::warm_web_later(&self.surface);
-        self.surface.start(config);
+        config
     }
 
     /// Where `asset:/` URIs resolve from now on.
@@ -1195,6 +1201,26 @@ pub fn quit_app() {
             }
         }
     });
+}
+
+/// [`crate::replace_app`], on the main thread, once nothing holds it back.
+pub(crate) fn replace_running(
+    bundle: Bundle,
+    asset_base: Option<AssetBase>,
+    on_start: impl FnOnce(),
+) {
+    let view = RUNNING.with(|running| running.borrow().as_ref().map(|r| r.view.clone()));
+    let Some(view) = view else {
+        return log::warn!("no standalone app runs: nothing to replace");
+    };
+    view.set_asset_base(asset_base);
+    // Not started yet: the bundle starts in its place.
+    if PENDING.with(|p| p.borrow().is_some()) {
+        PENDING.with(|p| *p.borrow_mut() = Some(AppSource::Bundle(bundle)));
+        return on_start();
+    }
+    let config = view.prepare(App::Js(bundle));
+    crate::replace::start(view.surface(), config, on_start);
 }
 
 /// Quits the standalone runner as [`quit_app`] does, and starts the app

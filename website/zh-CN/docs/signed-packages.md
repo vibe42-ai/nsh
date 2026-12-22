@@ -349,6 +349,35 @@ runOnUiThread(() -> nsh.runPackage(pkg));
 
 包声明的[能力](./sandbox-and-capabilities.md)随包一起传递：包只能做它声明的事，并且还要在宿主应用授予的范围之内。
 
+### 在运行中替换应用
+
+以独立方式运行应用的 Rust 宿主（macOS、iOS、Linux 和 Windows 上是 `run_app`，Android 上是 `NshView.loadAssetBundle`）
+可以立即运行一个已验证的包，而不必等到下次启动：
+
+```rust
+use std::sync::Arc;
+use nsh_engine::verify_package;
+use nsh_platform_macos::{AssetBase, host_profile, replace_app};
+
+// Off the main thread: verifies the package and writes its assets under `packages_dir`.
+let package = verify_package(&trust, &bytes, &packages_dir, &host_profile())?;
+let mut bundle = package.bundle;
+bundle.trial = Some(Arc::new(MyTrial)); // told whether it starts and keeps running
+replace_app(bundle, Some(AssetBase::Directory(package.assets)), || {
+    // On the main thread: the old code no longer runs, the new one's has not begun.
+});
+```
+
+- 引擎和它的 JS 运行时会重新开始：应用只放在内存里的状态会丢失，存储里的数据不会。进程本身，以及宿主的原生代码在进程里
+  保留的东西都不受影响。
+- 窗口会保留。新代码打开的窗口如果与某个已打开的窗口 `id` 相同，就会接手那个原生窗口：位置、模式和焦点不变，在新内容的
+  第一帧之前继续显示旧内容。隐藏的窗口保持隐藏。新代码没有再次打开的窗口会关闭，对话框、面板和弹出窗口也会关闭。
+- 如果正在进行文字组字、按压或手势，最多会等三秒。
+- 包运行失败时会通知它的 `trial`；这时用要退回的包再次调用 `replace_app`。
+
+在 Android 上，资源是一个目录（`None` 表示 APK 自带的资源），`loadAssetBundle` 启动时运行什么由
+`nsh_platform_android::set_launch` 决定。
+
 完整 API：[GPUI](./gpui.md#嵌入-gpui-应用)、[嵌入 iOS 应用](./ios.md)、
 [嵌入 Android 应用](./android.md)。
 
