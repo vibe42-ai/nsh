@@ -163,7 +163,7 @@ async function fixture() {
     const wasm = values.bind(raw);
     wasm.nsh_browser_initialize();
     let live = true;
-    const invoke = (op, args) => values.boundary(() => values.with([args], ([id]) => values.result(wasm.nsh_browser_call(op, id))), () => raw.nsh_browser_trace());
+    const invoke = (op, args) => values.boundary(() => values.with([args], ([id]) => values.result(wasm.nsh_browser_call(op, id))), force => raw.nsh_browser_trace(force));
     const api = createReactive(invoke, () => live, values);
     const dom = createDom(invoke, values, api, () => live, () => {});
     const components = createComponents(invoke, values, api, dom);

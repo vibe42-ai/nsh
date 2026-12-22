@@ -42,7 +42,11 @@ so detached trees with callback cycles can be collected. Explicit owner disposal
 The tracing runs off the calls: an outermost entry promotes weakened values back only when some were demoted, and
 the trace and the demotion run once the outermost call returned, at least 100ms apart and twenty times as long
 after a run as it took (`Values.schedule`, `Values.collectDelay`), so a call costs the same however many values the
-app holds and the accounting keeps to about a twentieth of the page's time. A string crosses in one call, encoded
+app holds and the accounting keeps to about a twentieth of the page's time. While calls keep coming the run waits for
+a pause of 100ms, for at most a second, so a screen mounted in batches is traced once. A run whose references are the
+last one's (`nsh_browser_trace` compares Rust's, `Values.recounted` and `Peers` the page's) crosses nothing and only
+makes the values the calls promoted weak again: an app at rest with a timer or an animation costs no full trace. A
+string crosses in one call, encoded
 straight into Rust's buffer; a row of a table crosses in one (`JsHost::primitives` / `primitive_entries`, op 49,
 packed by `values.js` and read by `values.rs` `unpack`), and an object's keys in one (op 48).
 Callbacks escaping a stopped run become inert; pending module and host calls reject on disposal. A Rust class instance

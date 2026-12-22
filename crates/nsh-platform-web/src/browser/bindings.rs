@@ -137,7 +137,7 @@ impl Bindings {
     }
     /// Match the native collector's conservative Trace contract. A Rust
     /// task or another instance retaining this value is an external root.
-    pub(super) fn trace_edges(&self, edges: &mut Vec<(u32, u32, u32, u32)>) {
+    pub(super) fn trace_edges(&self, edges: &mut Vec<super::Edge>) {
         let instances = self.instances.borrow();
         for (id, instance) in instances.iter() {
             if Rc::strong_count(instance) != 1 {

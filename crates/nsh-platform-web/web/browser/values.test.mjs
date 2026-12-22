@@ -155,6 +155,114 @@ test("an accounting waits twenty times as long as the last one took, and at leas
   assert.equal(values.collectDelay(1010), 190);
 });
 
+// A stand-in for `nsh_browser_trace`: reports `edges` when they are not the
+// last ones it was asked about, or when forced.
+function tracer(values, edges) {
+  const seen = { calls: 0, reports: 0 };
+  let last = "";
+  const trace = force => {
+    seen.calls++;
+    const now = JSON.stringify(edges);
+    if (!force && now === last) return 0;
+    last = now;
+    seen.reports++;
+    values.edges.push(...edges);
+    return 1;
+  };
+  return [trace, seen];
+}
+
+test("an accounting reads Rust's references again only once one was gained or lost", () => {
+  const values = new Values();
+  const peer = {}, handler = () => {};
+  values.classPeers.set(7, new WeakRef(peer));
+  const id = values.put(handler);
+  const edges = [[0, 7, 0, id]];
+  const [trace, seen] = tracer(values, edges);
+  values.collect(trace);
+  const slot = values.slot(id), weak = slot.weak;
+  assert.ok(weak && slot.value === undefined);
+  assert.equal(seen.reports, 1);
+
+  // A call into Wasm makes it strong; nothing changed, so it is weak again
+  // through what the last accounting set up.
+  values.boundary(() => assert.equal(slot.value, handler), trace);
+  values.retain(id);
+  values.release(id);
+  values.collect(trace);
+  assert.equal(seen.reports, 1);
+  assert.equal(slot.weak, weak);
+  assert.equal(slot.value, undefined);
+  assert.equal(values.get(id), handler);
+
+  // Numbers and strings are never held weakly, so they ask for nothing.
+  const text = values.put("text");
+  values.collect(trace);
+  assert.equal(seen.reports, 1);
+  values.release(text);
+
+  // A second reference, which no peer accounts for, keeps it strong.
+  values.boundary(() => values.retain(id), trace);
+  values.collect(trace);
+  assert.equal(seen.reports, 2);
+  assert.equal(slot.value, handler);
+  values.release(id);
+  values.collect(trace);
+  assert.equal(slot.value, undefined);
+
+  // Rust moved its reference where no peer owns it: the count is the same.
+  edges.length = 0;
+  values.collect(trace);
+  assert.equal(slot.value, handler);
+  edges.push([0, 7, 0, id]);
+  values.collect(trace);
+  assert.equal(slot.value, undefined);
+
+  // The owner went: the value is no longer held through it.
+  const reports = seen.reports;
+  values.classPeers.delete(7);
+  values.collect(trace);
+  assert.equal(seen.reports, reports + 1);
+  assert.equal(slot.value, handler);
+  values.dispose();
+});
+
+test("an accounting that throws leaves the next one to start over", () => {
+  const values = new Values();
+  const peer = {};
+  values.classPeers.set(7, new WeakRef(peer));
+  const id = values.put({});
+  const [trace, seen] = tracer(values, [[0, 7, 0, id]]);
+  assert.throws(() => values.collect(() => { throw new Error("trap"); }), /trap/);
+  values.collect(trace);
+  values.collect(trace);
+  assert.equal(seen.reports, 1);
+  assert.equal(values.slot(id).value, undefined);
+  values.dispose();
+});
+
+test("an accounting waits for the calls into Wasm to pause, but not for good", async () => {
+  const values = new Values();
+  const pause = ms => new Promise(done => setTimeout(done, ms));
+  let accountings = 0;
+  const trace = () => { accountings++; return 1; };
+  const start = performance.now();
+  while (performance.now() - start < 400) {
+    values.boundary(() => {}, trace);
+    await pause(20);
+  }
+  assert.equal(accountings, 0);
+  await pause(400);
+  assert.equal(accountings, 1);
+  values.lastCollect = 0;
+  while (accountings === 1) {
+    values.boundary(() => {}, trace);
+    await pause(20);
+    assert.ok(performance.now() - start < 10_000);
+  }
+  values.dispose();
+});
+
 test("signed wasm i32 handles and high-bit u32 IDs normalize to unsigned across value ops", () => {
   const memory = new WebAssembly.Memory({ initial: 1 });
   const values = new Values();

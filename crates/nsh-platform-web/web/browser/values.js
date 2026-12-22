@@ -10,6 +10,10 @@ export const EXCEPTION = 0xffffffff;
 // every value Rust holds, so one per call into Wasm made every signal read
 // cost as much as the app is large.
 const COLLECT_MS = 100;
+// While calls into Wasm keep coming, an accounting is put off by another
+// COLLECT_MS, for at most this long: a screen mounted in batches is
+// accounted for once, not once per batch.
+const COLLECT_BUSY_MS = 1000;
 // An accounting is still as long as the app is large; the next waits this
 // many times as long as the last took (and at least COLLECT_MS), so
 // accounting keeps to a twentieth of the page's time however large the app
@@ -27,8 +31,19 @@ const NUMBER_KEY_GENERATIONS = 2 ** 21;
 const { setTimeout: collectLater, clearTimeout: cancelCollect } = globalThis;
 const pageNow = globalThis.performance.now.bind(globalThis.performance);
 
+// The JS objects a reference Rust reports can belong to. One that comes or
+// goes changes what an accounting finds, even when no reference does.
+class Peers extends Map {
+  constructor(changed) { super(); this.changed = changed; }
+  set(id, peer) { this.changed(); return super.set(id, peer); }
+  delete(id) { this.changed(); return super.delete(id); }
+}
+
 export class Values {
   constructor() {
+    // The last accounting no longer holds, whatever the slots and Rust say.
+    this.stale = true;
+    const changed = () => { this.stale = true; };
     this.slots = [undefined, null, false, true].map(value => ({ value, refs: Infinity, generation: 0 }));
     this.freeSlots = [];
     // Slots whose generations were used up, back in `freeSlots` at the next
@@ -37,7 +52,7 @@ export class Values {
     this.closed = false;
     this.error = null;
     this.hasError = false;
-    this.nodes = new Map();
+    this.nodes = new Peers(changed);
     this.nodeIds = new WeakMap();
     this.instances = new WeakMap();
     this.identities = new WeakMap();
@@ -45,15 +60,21 @@ export class Values {
     this.nextIdentity = 1;
     this.wrap = null;
     this.makeFunction = null;
-    this.classPeers = new Map();
-    this.accessors = new Map();
+    this.classPeers = new Peers(changed);
+    this.accessors = new Peers(changed);
     this.signals = new WeakSet();
     this.memos = new WeakSet();
     this.mirrors = new WeakMap();
     this.depth = 0;
-    // Some slot holds its value weakly since the last accounting.
+    // The slots the last accounting made weak, and whether they are now
+    // (`promote` makes them strong until the next one).
+    this.weakSlots = [];
     this.weakened = false;
     this.collectTimer = 0;
+    // A call into Wasm ended since the accounting that is due was last put
+    // off, which was first wanted at `wantedSince`.
+    this.busy = false;
+    this.wantedSince = 0;
     this.lastCollect = 0;
     // How long the last accounting took, in ms.
     this.lastCollectCost = 0;
@@ -113,8 +134,8 @@ export class Values {
   promote() {
     if (!this.weakened) return;
     this.weakened = false;
-    for (const slot of this.slots) {
-      if (slot?.refs > 0 && slot.weak) slot.value = slot.weak.deref();
+    for (const slot of this.weakSlots) {
+      if (slot.refs > 0) slot.value = slot.weak.deref();
     }
   }
   // How long, at `now`, until the next accounting may run.
@@ -123,12 +144,20 @@ export class Values {
   }
   schedule(trace) {
     this.trace ??= trace;
+    this.busy = true;
     if (this.collectTimer) return;
-    const wait = this.collectDelay(pageNow());
+    const now = pageNow();
+    this.wantedSince = now;
+    this.collectAfter(this.collectDelay(now), trace);
+  }
+  collectAfter(wait, trace) {
+    this.busy = false;
     this.collectTimer = collectLater(() => {
       this.collectTimer = 0;
       if (this.closed) return;
-      if (this.depth > 0) return this.schedule(trace);
+      if (this.depth > 0 || (this.busy && pageNow() - this.wantedSince < COLLECT_BUSY_MS)) {
+        return this.collectAfter(COLLECT_MS, trace);
+      }
       this.collect(trace);
     }, wait);
   }
@@ -139,8 +168,25 @@ export class Values {
   accessorKey(owner, generation) {
     return generation < NUMBER_KEY_GENERATIONS ? generation * 0x100000000 + owner : `${owner}:${generation}`;
   }
+  // Whether an object or function has more or fewer references than the last
+  // accounting saw. A slot released since needs none: its value is gone, and
+  // the references that made it weak are missing from Rust's.
+  recounted() {
+    for (let i = 4; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      if (!slot || !slot.refs || slot.refs === slot.counted) continue;
+      const { value } = slot;
+      if ((typeof value === "object" && value !== null) || typeof value === "function") return true;
+    }
+    return false;
+  }
   // Conservative reference accounting: a value only Rust's references from
-  // collectable peers hold is held weakly, through those peers.
+  // collectable peers hold is held weakly, through those peers. Most calls
+  // into Wasm leave every reference where it was, and then the last
+  // accounting still holds: `trace(force)` reports Rust's references only
+  // when they differ from those it last reported, or when forced, and says
+  // whether it did. The values made strong for the call are weak again,
+  // through the same mirrors.
   collect(trace) {
     this.lastCollect = pageNow();
     this.depth++;
@@ -148,7 +194,18 @@ export class Values {
       // Weak values are held through the mirrors this replaces.
       this.promote();
       this.edges = [];
-      trace();
+      const force = this.stale || this.recounted();
+      // Until this accounting is through: one that throws holds for nothing.
+      this.stale = true;
+      if (trace(force) === 0 && !force) {
+        for (const slot of this.weakSlots) {
+          if (slot.refs > 0) slot.value = undefined;
+        }
+        this.weakened = this.weakSlots.length > 0;
+        this.edges = null;
+        this.stale = false;
+        return;
+      }
       const mirrors = new WeakMap(), counts = new Map();
       for (const [kind, owner, generation, id] of this.edges) {
         const peer = (kind === 0 ? this.classPeers.get(owner) : kind === 2 ? this.nodes.get(owner) : this.accessors.get(this.accessorKey(owner, generation)))?.deref();
@@ -162,13 +219,16 @@ export class Values {
         held.push(value);
         counts.set(id, (counts.get(id) ?? 0) + 1);
       }
+      this.weakSlots = [];
       for (let i = 4; i < this.slots.length; i++) {
         const slot = this.slots[i];
         if (!slot || !slot.refs) continue;
+        slot.counted = slot.refs;
         const id = ((slot.generation << INDEX_BITS) | i) >>> 0;
         if (slot.value !== undefined && counts.get(id) === slot.refs) {
           slot.weak = new WeakRef(slot.value);
           slot.value = undefined;
+          this.weakSlots.push(slot);
           this.weakened = true;
         } else if (slot.value !== undefined) {
           // An unreported/shared Rust reference remains a strong root.
@@ -177,6 +237,7 @@ export class Values {
       }
       this.mirrors = mirrors;
       this.edges = null;
+      this.stale = false;
     } finally {
       // No call into Wasm runs now, so no frame holds a released id.
       if (this.resting.length) { this.freeSlots.push(...this.resting); this.resting.length = 0; }
@@ -186,11 +247,11 @@ export class Values {
   }
   reconcile() { if (this.trace && !this.closed) this.schedule(this.trace); }
   bind(wasm) {
-    this.trace = () => wasm.nsh_browser_trace();
+    this.trace = force => wasm.nsh_browser_trace(force);
     this.attachReactive(wasm, this.trace);
     return Object.fromEntries(Object.entries(wasm).map(([name, value]) => [name,
       typeof value === "function" && name !== "nsh_browser_trace"
-        ? (...args) => this.boundary(() => value(...args), () => wasm.nsh_browser_trace()) : value,
+        ? (...args) => this.boundary(() => value(...args), this.trace) : value,
     ]));
   }
   attachReactive(wasm, trace) {
@@ -258,6 +319,7 @@ export class Values {
     cancelCollect(this.collectTimer);
     this.collectTimer = 0;
     this.slots.length = 0;
+    this.weakSlots.length = 0;
     this.freeSlots.length = 0;
     this.resting.length = 0;
     this.nodes.clear();
@@ -479,6 +541,9 @@ export class Values {
             }
           }
           case 47: { const slot = this.slot(a); return Number(!slot.weak || slot.weak.deref() !== undefined); }
+          // Whether a value is one an accounting can hold weakly. Never
+          // throws for one that was collected.
+          case 55: { const { value, weak } = this.slot(a); return Number(!!weak || (typeof value === "object" && value !== null) || typeof value === "function"); }
           case 53: return this.put(JSON.parse(text(b, c)));
           case 54: {
             const v = this.get(a);

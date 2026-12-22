@@ -86,7 +86,7 @@ export function createBrowserHost(player) {
         typeof value === "function" && name !== "nsh_browser_trace"
           ? (...args) => {
             const app = current;
-            return app?.values ? app.values.boundary(() => value(...args), () => wasm.nsh_browser_trace()) : value(...args);
+            return app?.values ? app.values.boundary(() => value(...args), app.values.trace) : value(...args);
           } : value,
       ]));
     },
@@ -249,7 +249,7 @@ export function createBrowserHost(player) {
           createCanvas, createAnimation, createNavigation, createKeymap, createEnvironment, createI18n,
           createHost, createStandard, createResource, createLists, configureAPIs, createHot } = scope;
         values = new Values();
-        values.trace = () => player.wasm.nsh_browser_trace();
+        values.trace = force => player.wasm.nsh_browser_trace(force);
         values.attachReactive(player.wasm, values.trace);
         values.report = report;
         current.values = values;

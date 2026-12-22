@@ -44,6 +44,11 @@ pub(crate) fn apple_keyboard() -> bool {
     APPLE_KEYBOARD.with(std::cell::Cell::get)
 }
 
+/// One reference Rust holds to a browser value: the kind of its owner (0 a
+/// class instance, 1 an accessor, 2 a node), the owner, its generation and
+/// the value's handle.
+type Edge = (u32, u32, u32, u32);
+
 struct Runtime {
     reactive: Rc<reactive::Runtime>,
     modules: modules::Modules,
@@ -57,6 +62,9 @@ struct Runtime {
     timers: timers::Timers,
     fetches: fetch::Fetches,
     listener: RefCell<Option<Value>>,
+    /// The references `nsh_browser_trace` last found, and whether the value
+    /// of each is an object or a function.
+    edges: RefCell<Vec<(Edge, bool)>>,
     registries: RefCell<Vec<nsh_core::element::Registry>>,
     tokens: RefCell<Option<std::sync::Arc<nsh_core::element::Tokens>>>,
     theme: RefCell<Option<nsh_core::element::ThemeTokens>>,
@@ -85,6 +93,7 @@ impl Default for Runtime {
             timers: timers::Timers::default(),
             fetches: fetch::Fetches::default(),
             listener: RefCell::default(),
+            edges: RefCell::default(),
             registries: RefCell::default(),
             tokens: RefCell::default(),
             theme: RefCell::default(),
@@ -540,18 +549,45 @@ pub(crate) extern "C" fn nsh_browser_dispose() {
 
 /// Enumerate references at a quiescent outermost Wasm boundary. Collect
 /// raw handle IDs first; no graph/instance borrow crosses a browser call.
+///
+/// They cross only when they differ from the last ones, or when the page
+/// `force`s it (its side changed); returns whether they did. An app that runs
+/// a timer or repaints leaves them all where they were. Only objects and
+/// functions count: a signal written a number holds another handle each time.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn nsh_browser_trace() {
-    let runtime = REACTIVE.with(|slot| slot.borrow().clone());
-    if let Some(runtime) = runtime {
-        let mut edges = Vec::new();
-        runtime.bindings.trace_edges(&mut edges);
-        runtime.reactive.trace_edges(&mut edges);
-        runtime.dom.trace_edges(&mut edges);
-        for (kind, owner, generation, value) in edges {
+pub(crate) extern "C" fn nsh_browser_trace(force: u32) -> u32 {
+    let Some(runtime) = REACTIVE.with(|slot| slot.borrow().clone()) else {
+        return 0;
+    };
+    let last = runtime.edges.take();
+    let mut found = Vec::with_capacity(last.len());
+    runtime.bindings.trace_edges(&mut found);
+    runtime.reactive.trace_edges(&mut found);
+    runtime.dom.trace_edges(&mut found);
+    // A handle names one value for good, so only one not at its place in the
+    // last trace costs a call.
+    let edges: Vec<(Edge, bool)> = found
+        .into_iter()
+        .enumerate()
+        .map(|(i, edge)| match last.get(i) {
+            Some(&(same, object)) if same == edge => (edge, object),
+            _ => (edge, values::invoke(55, edge.3, 0, 0, 0.0) != 0.0),
+        })
+        .collect();
+    let objects = |edges: &[(Edge, bool)]| {
+        edges
+            .iter()
+            .filter_map(|&(edge, object)| object.then_some(edge))
+            .collect::<Vec<_>>()
+    };
+    let changed = force != 0 || objects(&last) != objects(&edges);
+    if changed {
+        for (kind, owner, generation, value) in objects(&edges) {
             values::invoke(46, kind, owner, generation, value.into());
         }
     }
+    runtime.edges.replace(edges);
+    changed.into()
 }
 
 /// Dispatch one synchronous call with arguments in a borrowed browser

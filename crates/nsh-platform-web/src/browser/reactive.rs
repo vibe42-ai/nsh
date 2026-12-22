@@ -197,7 +197,7 @@ impl Runtime {
     }
     /// Only payloads whose lifetime belongs to a JS handle can be
     /// attributed to that handle. Active scheduler-owned memos stay rooted.
-    pub(super) fn trace_edges(&self, edges: &mut Vec<(u32, u32, u32, u32)>) {
+    pub(super) fn trace_edges(&self, edges: &mut Vec<super::Edge>) {
         let graph = unsafe { self.host().graph() };
         self.handles.borrow_mut().retain(|id, generation| {
             if !graph.live(*id, *generation, u32::MAX) {

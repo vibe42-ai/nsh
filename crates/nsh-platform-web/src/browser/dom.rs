@@ -418,7 +418,7 @@ impl Dom {
             .get(slot)
             .is_some_and(|n| n.parent == Some(parent) && n.next_sibling == before)
     }
-    pub(super) fn trace_edges(&self, edges: &mut Vec<(u32, u32, u32, u32)>) {
+    pub(super) fn trace_edges(&self, edges: &mut Vec<super::Edge>) {
         for (_, node) in self.nodes.borrow().iter() {
             if let (Some(parent), Some(value)) = (node.parent, &node.mounted)
                 && parent != 1

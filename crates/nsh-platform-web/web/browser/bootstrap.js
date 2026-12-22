@@ -2733,12 +2733,31 @@
 	const MAX_GENERATION = 4095;
 	const EXCEPTION = 4294967295;
 	const COLLECT_MS = 100;
+	const COLLECT_BUSY_MS = 1e3;
 	const COLLECT_COST_RATIO = 20;
 	const NUMBER_KEY_GENERATIONS = 2 ** 21;
 	const { setTimeout: collectLater, clearTimeout: cancelCollect } = globalThis;
 	const pageNow = globalThis.performance.now.bind(globalThis.performance);
+	var Peers = class extends Map {
+		constructor(changed) {
+			super();
+			this.changed = changed;
+		}
+		set(id, peer) {
+			this.changed();
+			return super.set(id, peer);
+		}
+		delete(id) {
+			this.changed();
+			return super.delete(id);
+		}
+	};
 	var Values = class {
 		constructor() {
+			this.stale = true;
+			const changed = () => {
+				this.stale = true;
+			};
 			this.slots = [
 				void 0,
 				null,
@@ -2754,7 +2773,7 @@
 			this.closed = false;
 			this.error = null;
 			this.hasError = false;
-			this.nodes = /* @__PURE__ */ new Map();
+			this.nodes = new Peers(changed);
 			this.nodeIds = /* @__PURE__ */ new WeakMap();
 			this.instances = /* @__PURE__ */ new WeakMap();
 			this.identities = /* @__PURE__ */ new WeakMap();
@@ -2762,14 +2781,17 @@
 			this.nextIdentity = 1;
 			this.wrap = null;
 			this.makeFunction = null;
-			this.classPeers = /* @__PURE__ */ new Map();
-			this.accessors = /* @__PURE__ */ new Map();
+			this.classPeers = new Peers(changed);
+			this.accessors = new Peers(changed);
 			this.signals = /* @__PURE__ */ new WeakSet();
 			this.memos = /* @__PURE__ */ new WeakSet();
 			this.mirrors = /* @__PURE__ */ new WeakMap();
 			this.depth = 0;
+			this.weakSlots = [];
 			this.weakened = false;
 			this.collectTimer = 0;
+			this.busy = false;
+			this.wantedSince = 0;
 			this.lastCollect = 0;
 			this.lastCollectCost = 0;
 		}
@@ -2836,24 +2858,39 @@
 		promote() {
 			if (!this.weakened) return;
 			this.weakened = false;
-			for (const slot of this.slots) if (slot?.refs > 0 && slot.weak) slot.value = slot.weak.deref();
+			for (const slot of this.weakSlots) if (slot.refs > 0) slot.value = slot.weak.deref();
 		}
 		collectDelay(now) {
 			return Math.max(0, this.lastCollect + Math.max(COLLECT_MS, COLLECT_COST_RATIO * this.lastCollectCost) - now);
 		}
 		schedule(trace) {
 			this.trace ??= trace;
+			this.busy = true;
 			if (this.collectTimer) return;
-			const wait = this.collectDelay(pageNow());
+			const now = pageNow();
+			this.wantedSince = now;
+			this.collectAfter(this.collectDelay(now), trace);
+		}
+		collectAfter(wait, trace) {
+			this.busy = false;
 			this.collectTimer = collectLater(() => {
 				this.collectTimer = 0;
 				if (this.closed) return;
-				if (this.depth > 0) return this.schedule(trace);
+				if (this.depth > 0 || this.busy && pageNow() - this.wantedSince < COLLECT_BUSY_MS) return this.collectAfter(COLLECT_MS, trace);
 				this.collect(trace);
 			}, wait);
 		}
 		accessorKey(owner, generation) {
 			return generation < NUMBER_KEY_GENERATIONS ? generation * 4294967296 + owner : `${owner}:${generation}`;
+		}
+		recounted() {
+			for (let i = 4; i < this.slots.length; i++) {
+				const slot = this.slots[i];
+				if (!slot || !slot.refs || slot.refs === slot.counted) continue;
+				const { value } = slot;
+				if (typeof value === "object" && value !== null || typeof value === "function") return true;
+			}
+			return false;
 		}
 		collect(trace) {
 			this.lastCollect = pageNow();
@@ -2861,7 +2898,15 @@
 			try {
 				this.promote();
 				this.edges = [];
-				trace();
+				const force = this.stale || this.recounted();
+				this.stale = true;
+				if (trace(force) === 0 && !force) {
+					for (const slot of this.weakSlots) if (slot.refs > 0) slot.value = void 0;
+					this.weakened = this.weakSlots.length > 0;
+					this.edges = null;
+					this.stale = false;
+					return;
+				}
 				const mirrors = /* @__PURE__ */ new WeakMap(), counts = /* @__PURE__ */ new Map();
 				for (const [kind, owner, generation, id] of this.edges) {
 					const peer = (kind === 0 ? this.classPeers.get(owner) : kind === 2 ? this.nodes.get(owner) : this.accessors.get(this.accessorKey(owner, generation)))?.deref();
@@ -2875,18 +2920,22 @@
 					held.push(value);
 					counts.set(id, (counts.get(id) ?? 0) + 1);
 				}
+				this.weakSlots = [];
 				for (let i = 4; i < this.slots.length; i++) {
 					const slot = this.slots[i];
 					if (!slot || !slot.refs) continue;
+					slot.counted = slot.refs;
 					const id = (slot.generation << INDEX_BITS | i) >>> 0;
 					if (slot.value !== void 0 && counts.get(id) === slot.refs) {
 						slot.weak = new WeakRef(slot.value);
 						slot.value = void 0;
+						this.weakSlots.push(slot);
 						this.weakened = true;
 					} else if (slot.value !== void 0) slot.weak = void 0;
 				}
 				this.mirrors = mirrors;
 				this.edges = null;
+				this.stale = false;
 			} finally {
 				if (this.resting.length) {
 					this.freeSlots.push(...this.resting);
@@ -2900,9 +2949,9 @@
 			if (this.trace && !this.closed) this.schedule(this.trace);
 		}
 		bind(wasm) {
-			this.trace = () => wasm.nsh_browser_trace();
+			this.trace = (force) => wasm.nsh_browser_trace(force);
 			this.attachReactive(wasm, this.trace);
-			return Object.fromEntries(Object.entries(wasm).map(([name, value]) => [name, typeof value === "function" && name !== "nsh_browser_trace" ? (...args) => this.boundary(() => value(...args), () => wasm.nsh_browser_trace()) : value]));
+			return Object.fromEntries(Object.entries(wasm).map(([name, value]) => [name, typeof value === "function" && name !== "nsh_browser_trace" ? (...args) => this.boundary(() => value(...args), this.trace) : value]));
 		}
 		attachReactive(wasm, trace) {
 			if (typeof wasm.nsh_browser_read === "function") this.readSignal = (id, gen) => this.boundary(() => this.result(wasm.nsh_browser_read(id, gen)), trace);
@@ -2966,6 +3015,7 @@
 			cancelCollect(this.collectTimer);
 			this.collectTimer = 0;
 			this.slots.length = 0;
+			this.weakSlots.length = 0;
 			this.freeSlots.length = 0;
 			this.resting.length = 0;
 			this.nodes.clear();
@@ -3265,6 +3315,10 @@
 						case 47: {
 							const slot = this.slot(a);
 							return Number(!slot.weak || slot.weak.deref() !== void 0);
+						}
+						case 55: {
+							const { value, weak } = this.slot(a);
+							return Number(!!weak || typeof value === "object" && value !== null || typeof value === "function");
 						}
 						case 53: return this.put(JSON.parse(text(b, c)));
 						case 54: {
