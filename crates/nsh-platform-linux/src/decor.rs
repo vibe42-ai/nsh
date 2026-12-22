@@ -473,6 +473,8 @@ impl ContinuousShadow {
             if resizing {
                 if self.inset {
                     draw_continuous_inset_shadow(snapshot, &self.shape, &self.color, self.params);
+                } else if gsk_doubles_shadow(widget, &self.shape, self.params) {
+                    draw_continuous_outset_shadow(snapshot, &self.shape, &self.color, self.params);
                 } else {
                     let s = &self.shape;
                     let corner = |(h, v): (f32, f32)| graphene::Size::new(h, v);
@@ -553,6 +555,37 @@ fn forget_freed_nodes_textures(renderer: &gsk::Renderer) {
     for _ in 0..2 {
         renderer.render_texture(&empty, None);
     }
+}
+
+/// Whether GSK would draw part of `shape`'s outset shadow twice. GTK's `gl`
+/// renderer (removed in 4.18) puts a shadow together from nine slices of a
+/// small one, a corner's slice the blur wide besides the corner, or twice the
+/// blur where the blur is the larger. On a side shorter than its two slices
+/// they overlap, and a band of the shadow is twice as dark.
+fn gsk_doubles_shadow(
+    widget: &gtk::Widget,
+    shape: &Shape,
+    (_, _, spread, blur): (f32, f32, f32, f32),
+) -> bool {
+    let slice = |r: f32| {
+        let r = if r > 0.0 { (r + spread).max(0.0) } else { 0.0 };
+        r + if blur > r { 2.0 * blur } else { blur }
+    };
+    // Slices are whole device pixels, so a side can miss by one.
+    let overlap =
+        |length: f32, a: f32, b: f32| slice(a) + slice(b) + 1.0 > length + 2.0 * (spread + blur);
+    let [tl, tr, br, bl] = shape.radii;
+    // GSK does not slice the shadow of a box shorter than twice the blur.
+    blur > 0.0
+        && shape.w.min(shape.h) >= 2.0 * blur
+        && (overlap(shape.w, tl.0, tr.0)
+            || overlap(shape.w, bl.0, br.0)
+            || overlap(shape.h, tl.1, bl.1)
+            || overlap(shape.h, tr.1, br.1))
+        && widget
+            .native()
+            .and_then(|n| n.renderer())
+            .is_some_and(|r| r.type_().name() == "GskGLRenderer")
 }
 
 fn continuous_outset_shadow(
@@ -764,8 +797,12 @@ pub(crate) fn draw_background(
         // CSS lists the top layer first.
         for b in e.box_shadows.iter().rev() {
             if !b.inset && b.is_visible() {
-                if let Some(shape) = &shape {
-                    let params = (b.offset_x.0, b.offset_y.0, b.spread.0, b.blur.0.max(0.0));
+                let params = (b.offset_x.0, b.offset_y.0, b.spread.0, b.blur.0.max(0.0));
+                let blurred = shape.or_else(|| {
+                    let shape = Shape::new((0.0, 0.0, w, h), radii, false);
+                    (!soft && gsk_doubles_shadow(widget, &shape, params)).then_some(shape)
+                });
+                if let Some(shape) = &blurred {
                     continuous_outset_shadow(snapshot, shape, &rgba(b.color), params, widget);
                     continue;
                 }
@@ -1539,6 +1576,38 @@ mod tests {
                 node(resized(172.5)).node_type(),
                 gsk::RenderNodeType::TextureNode
             );
+            // The shadow of a low box is one shadow over its whole height, no
+            // band of it drawn twice: beside the box it darkens towards the
+            // middle and lightens again.
+            for (height, radius, blur) in [(63.0, 10.0, 28.0), (30.0, 6.0, 12.0)] {
+                {
+                    let mut state = view.state_mut();
+                    state.frame = crate::gtk_test::frame(0.0, 0.0, 200.0, height);
+                    state.style = Box::default();
+                    state.style.border_radius = Points(radius);
+                    state.style.effects = Some(std::sync::Arc::new(nsh_core::Effects {
+                        box_shadows: vec![nsh_core::BoxShadow {
+                            offset_x: Points(0.0),
+                            offset_y: Points(0.0),
+                            blur: Points(blur),
+                            spread: Points(0.0),
+                            color: RED,
+                            inset: false,
+                        }],
+                        ..nsh_core::Effects::default()
+                    }));
+                }
+                let drawing = gtk::Snapshot::new();
+                draw_background(&drawing, &view.state(), false, view.upcast_ref());
+                let image = pixels(&drawing.to_node().unwrap());
+                let scale = window.scale_factor() as usize;
+                let column = (30 - 3) * scale;
+                let alpha: Vec<u8> = (30 * scale..(30 + height as usize) * scale)
+                    .map(|row| image[(row * 260 * scale + column) * 4 + 3])
+                    .collect();
+                let step = alpha.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap();
+                assert!(step <= 12, "a {height} high box's shadow: {alpha:?}");
+            }
             // An ancestor/widget scale must bypass an otherwise matching
             // image, so zooming does not magnify a low-resolution shadow.
             view.allocate(200, 100, -1, Some(gsk::Transform::new().scale(1.5, 1.5)));
