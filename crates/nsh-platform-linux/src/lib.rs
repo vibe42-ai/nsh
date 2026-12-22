@@ -50,6 +50,7 @@ mod notifications;
 mod popup;
 mod presenting;
 mod quit_request;
+mod replace;
 mod scroll;
 mod selectable_view;
 mod session;
@@ -94,4 +95,5 @@ pub use crate::{
     links::set_exec_args,
     native::{ComponentContext, ComponentFactory, Components, NativeComponent},
     presenting::{native_view, presenting_window},
+    replace::replace_app,
 };

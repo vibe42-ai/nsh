@@ -498,6 +498,7 @@ impl Ctx {
             return;
         };
         input.composed_line(text);
+        COMPOSING.set(!text.is_empty());
         if text.is_empty() {
             self.composition_ended();
             return;
@@ -851,6 +852,13 @@ fn unfocus(widget: &gtk::Widget) {
 thread_local! {
     /// The inputs with edits not reported yet ([`Ctx::changed`]).
     static PENDING: RefCell<Vec<Ctx>> = const { RefCell::new(Vec::new()) };
+    /// An input method composes text in one of the inputs ([`composing`]).
+    static COMPOSING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the user composes text with an input method.
+pub(crate) fn composing() -> bool {
+    COMPOSING.get()
 }
 
 /// Reports the edits not reported yet, before a frame after input paints

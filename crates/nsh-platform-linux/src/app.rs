@@ -379,6 +379,12 @@ impl AppView {
 
     /// Runs `app`, replacing what ran.
     pub fn load(&self, app: App) {
+        let config = self.prepare(app);
+        self.surface.start(config);
+    }
+
+    /// The engine's configuration for `app`, which the surface runs next.
+    fn prepare(&self, app: App) -> EngineConfig {
         let access = match &app {
             App::Js(bundle) => bundle.policy.access(),
             // Native code reaches what the platform allows.
@@ -425,7 +431,7 @@ impl AppView {
         self.surface
             .native
             .set_asset_base(options.asset_base.clone());
-        self.surface.start(config);
+        config
     }
 
     /// The login item of the app this view runs: the standalone app's alone
@@ -585,6 +591,8 @@ thread_local! {
     /// The standalone app's application ([`run_app`]): what [`quit`] ends.
     static STANDALONE: RefCell<Option<glib::WeakRef<gtk::Application>>> =
         const { RefCell::new(None) };
+    /// Its view.
+    static VIEW: RefCell<std::rc::Weak<AppView>> = const { RefCell::new(std::rc::Weak::new()) };
     /// The app asked to start again when its run ends.
     static RESTART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -602,6 +610,25 @@ pub(crate) fn restart() {
 /// The standalone app's application ([`run_app`]), if one runs.
 pub(crate) fn standalone() -> Option<gtk::Application> {
     STANDALONE.with(|s| s.borrow().as_ref().and_then(|app| app.upgrade()))
+}
+
+/// The view the standalone app ([`run_app`]) runs in, once it shows.
+pub(crate) fn standalone_view() -> Option<Rc<AppView>> {
+    VIEW.with_borrow(|view| view.upgrade())
+}
+
+/// [`crate::replace_app`], on the main thread, once nothing holds it back.
+pub(crate) fn replace_running(
+    bundle: Bundle,
+    asset_base: Option<AssetBase>,
+    on_start: impl FnOnce(),
+) {
+    let Some(view) = standalone_view() else {
+        return log::warn!("no standalone app runs: nothing to replace");
+    };
+    view.set_asset_base(asset_base);
+    let config = view.prepare(App::Js(bundle));
+    crate::replace::start(view.surface(), config, on_start);
 }
 
 /// Quits the standalone app ([`run_app`]), as its `quit` role and Ctrl+Q:
@@ -902,6 +929,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> glib::ExitCode {
         }
         install_shortcuts(app, &window, &view.surface);
         *shown.borrow_mut() = Some((window.clone(), view.clone()));
+        VIEW.set(Rc::downgrade(&view));
         let surface = view.surface.clone();
         // The window keeps the view (and its engine) alive.
         unsafe_keep(&window, view);
