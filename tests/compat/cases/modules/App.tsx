@@ -31,6 +31,7 @@ import ModPicker from "./mod-picker";
 import ModNotifications from "./mod-notifications";
 import ModMediaSession from "./mod-media-session";
 import ModScreenOrientation from "./mod-screen-orientation";
+import ModSystemBars from "./mod-system-bars";
 import ModStorage from "./mod-storage";
 import ModWeb from "./mod-web";
 import ModUpdater from "./mod-updater";
@@ -63,6 +64,7 @@ const cases: Record<string, () => JSX.Element> = {
   "mod-notifications": ModNotifications,
   "mod-media-session": ModMediaSession,
   "mod-screen-orientation": ModScreenOrientation,
+  "mod-system-bars": ModSystemBars,
   "mod-storage": ModStorage,
   "mod-web": ModWeb,
   "mod-updater": ModUpdater,
