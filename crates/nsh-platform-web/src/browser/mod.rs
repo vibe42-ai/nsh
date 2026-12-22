@@ -75,6 +75,8 @@ struct Runtime {
     wake: RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     fonts: RefCell<Vec<String>>,
     options: RefCell<(Option<String>, Option<String>)>,
+    /// The environment the engine sent last.
+    environment: std::cell::Cell<Option<nsh_engine::Environment>>,
 }
 impl Default for Runtime {
     fn default() -> Self {
@@ -102,6 +104,7 @@ impl Default for Runtime {
             wake: RefCell::default(),
             fonts: RefCell::default(),
             options: RefCell::default(),
+            environment: std::cell::Cell::default(),
             bindings,
         }
     }
@@ -316,6 +319,29 @@ impl Runtime {
                     },
                 ));
                 Ok(Value(0))
+            }
+            // `setUiScale(scale | "system")`, checked by `environment.js`
+            // (`"system"` comes as `null`): the engine draws the app at it
+            // and sends the environment again. Returns the lengths JS reads
+            // until then, at the scale asked for.
+            411 => {
+                let scale = args.index(0)?.as_number().map(|scale| scale as f32);
+                self.bindings.ops.borrow_mut().push(nsh_core::Op::Rust(
+                    nsh_core::element::RustOp {
+                        call: 0,
+                        run: nsh_core::element::RustCall::Op(Box::new(move |_| {
+                            nsh_core::element::set_ui_scale(scale);
+                            Ok(Box::new(()))
+                        })),
+                    },
+                ));
+                match (scale, self.environment.get()) {
+                    (Some(scale), Some(shown)) => {
+                        let lengths = engine::lengths(&shown.rescaled(scale)).into();
+                        Ok(Value(self.bindings.json(&lengths)?.0[0] as u32))
+                    }
+                    _ => Ok(Value(0)),
+                }
             }
             // `addTranslations(json)`, checked by `i18n.js`: merges runtime
             // translations into the core's dictionary too.

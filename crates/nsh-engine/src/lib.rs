@@ -4434,15 +4434,15 @@ struct State<M: TextEngine> {
     /// What the environment keeps whatever the platform reports
     /// ([`EngineConfig::pinned`]).
     pinned: EnvironmentPins,
-    /// The environment given last, before the app's language and text size
-    /// are applied.
+    /// The environment given last, before the app's language, text size and
+    /// UI scale are applied.
     environment: Environment,
     /// The platform found no GPU for shader views
     /// ([`EngineControl::shaders_unavailable`]).
     shaders_unavailable: bool,
-    /// The language and the text size the app shows in whatever the
-    /// user's (`setLocale`, `setFontScale`), written over the platform's
-    /// as an embedding app's own are.
+    /// The language, the text size and the UI scale the app shows in
+    /// whatever the user's (`setLocale`, `setFontScale`, `setUiScale`),
+    /// written over the platform's as an embedding app's own are.
     app_environment: HostEnvironment,
     /// A display frame was requested and has not begun yet.
     frame_requested: bool,
@@ -5410,10 +5410,11 @@ impl<M: TextEngine> State<M> {
                 apply += apply_start.elapsed();
             }
             if let Some(batch) = self.core.commit() {
-                if !self.screen.insets.is_empty() {
+                if !self.screen.insets.is_empty() || !self.screen.title_bars.is_empty() {
                     for item in &batch.items {
                         if let nsh_core::MountItem::Delete { id } = item {
                             self.screen.insets.retain(|r| r.0 != *id);
+                            self.screen.title_bars.retain(|r| r.0 != *id);
                         }
                     }
                 }
@@ -5442,8 +5443,9 @@ impl<M: TextEngine> State<M> {
                 }
                 _ => false,
             };
-            // A language or a text size the app asked for reaches the core
-            // and JS, whose views follow it in another round.
+            // A language, a text size or a UI scale the app asked for
+            // reaches the core and JS, whose views follow it in another
+            // round.
             let reapplied = self
                 .core
                 .apply_environment_requests(&mut self.app_environment);
@@ -5566,6 +5568,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
         dark: env.color_scheme == ColorScheme::Dark,
         accent_color: env.accent_color,
         font_scale: env.font_scale,
+        ui_scale: env.ui_scale,
         reduce_motion: env.reduce_motion,
         reduce_transparency: env.reduce_transparency,
         screen_reader: env.screen_reader,
@@ -5701,8 +5704,9 @@ fn apply_environment<M: TextEngine>(
 ) {
     state.environment = env;
     let mut env = env;
-    // The app's language and text size (`set_locale`, `set_font_scale`)
-    // over the platform's, an embedding app's included.
+    // The app's language, text size and UI scale (`set_locale`,
+    // `set_font_scale`, `set_ui_scale`) over the platform's, an embedding
+    // app's included.
     state.app_environment.apply(&mut env);
     // The language the app picked lays it out in its direction, as the
     // user's own would. An embedding app's language does not: the direction
@@ -5723,6 +5727,7 @@ fn apply_environment<M: TextEngine>(
     }
     if scaled {
         reapply_insets(script, state, env.ui_scale);
+        reapply_title_bars(script, state, env.ui_scale);
     }
 }
 
@@ -5737,6 +5742,9 @@ struct ScreenLengths {
     roots: Vec<(NodeId, Size<Points>, EdgeInsets)>,
     /// The insets screens and modals last reported (`EventKind::Insets`).
     insets: Vec<(NodeId, EdgeInsets)>,
+    /// The title bar areas of the windows of the app's own
+    /// (`WindowEvent::TitleBar`); the main window's is the environment's.
+    title_bars: Vec<(NodeId, nsh_core::Edges<Points>)>,
     /// The area overlays are placed in ([`EngineControl::set_overlay_area`]).
     overlay_area: Option<Option<nsh_core::Bounds<Points>>>,
     /// The other roots' overlay areas and rooms.
@@ -5783,6 +5791,21 @@ fn reapply_insets<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, 
             && state.core.listens(id, EventKind::Insets)
         {
             script.dispatch_event(id, EventKind::Insets, &payload);
+        }
+    }
+}
+
+/// Re-delivers the title bar area each window of the app's own last
+/// reported, converted to the new UI scale `scale`.
+fn reapply_title_bars<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, scale: f32) {
+    for &(id, raw) in &state.screen.title_bars {
+        let area = raw.map(|e| *e / scale);
+        let event = nsh_core::desktop::WindowEvent::TitleBar(area);
+        let payload = EventPayload::Window(Box::new(event));
+        if !state.core.component_event(id, EventKind::Window, &payload)
+            && let Some(script) = script
+        {
+            script.dispatch_event(id, EventKind::Window, &payload);
         }
     }
 }
@@ -5836,6 +5859,14 @@ fn to_app_points(message: &mut Message, s: f32, screen: &mut ScreenLengths) {
                 }
             }
         }
+        Message::Event(id, EventKind::Window, EventPayload::Window(event), _) => {
+            if let nsh_core::desktop::WindowEvent::TitleBar(area) = &**event {
+                match screen.title_bars.iter_mut().find(|r| r.0 == *id) {
+                    Some(entry) => entry.1 = *area,
+                    None => screen.title_bars.push((*id, *area)),
+                }
+            }
+        }
         Message::OverlayArea(area) => screen.overlay_area = Some(*area),
         Message::RootOverlayArea(id, area) => {
             match screen.root_overlays.iter_mut().find(|r| r.0 == *id) {
@@ -5884,8 +5915,8 @@ fn to_app_points(message: &mut Message, s: f32, screen: &mut ScreenLengths) {
         | Message::PressOnNative(_, page) => point(page),
         Message::ScreenHeader(_, height) => *height = height.map(|h| h / s),
         // The environment is converted as a whole ([`apply_environment`]);
-        // displays and windows are in the screen's points; animation
-        // values are the app's.
+        // displays are in the screen's points; animation values are the
+        // app's.
         _ => {}
     }
 }
