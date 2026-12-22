@@ -67,7 +67,7 @@ fn settle(since: Instant, f: impl FnOnce() + Send + 'static) {
     }
 }
 
-fn after(ms: u64, f: impl FnOnce() + Send + 'static) {
+pub(crate) fn after(ms: u64, f: impl FnOnce() + Send + 'static) {
     let when = DispatchTime::NOW.time((ms * 1_000_000) as i64);
     if let Err(err) = DispatchQueue::main().after(when, f) {
         log::error!("cannot wait to replace the app: {err:?}");
