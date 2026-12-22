@@ -6003,6 +6003,7 @@
 			locale: "en-US",
 			reduceMotion: false,
 			reduceTransparency: false,
+			hardwareKeyboard: false,
 			screenReader: false,
 			host: false,
 			lifecycle: "active",
@@ -6114,7 +6115,8 @@
 			network: () => fields.network(),
 			fpsEnabled: () => false,
 			perfStats: () => null,
-			inputModality: () => inputModality()
+			inputModality: () => inputModality(),
+			hardwareKeyboard: () => fields.hardwareKeyboard()
 		};
 		const accessibility = {
 			reduceMotion: () => fields.reduceMotion(),

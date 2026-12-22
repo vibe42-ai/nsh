@@ -478,6 +478,13 @@ pub struct Environment {
     /// `prefers-reduced-transparency` on the web. Android has no such
     /// setting; it, Linux and the terminal report none.
     pub reduce_transparency: bool,
+    /// A keyboard with keys is there to type on, besides the screen's:
+    /// `GCKeyboard` on iOS, the configuration's `keyboard` on Android, each
+    /// followed as one comes and goes. `None` (the default) where the
+    /// platform does not say: yes where desktop behavior applies
+    /// ([`Self::desktop`]) and in a terminal, no in a phone's or a tablet's
+    /// browser, which cannot tell ([`Environment::hardware_keyboard()`]).
+    pub hardware_keyboard: Option<bool>,
     /// Device pixels per point.
     pub pixel_ratio: f32,
     /// A screen reader runs (VoiceOver, TalkBack).
@@ -669,6 +676,13 @@ impl Environment {
         self.idiom.desktop_on(self.os)
     }
 
+    /// Whether a keyboard with keys is there to type on
+    /// ([`field@Environment::hardware_keyboard`], or by the idiom; TS:
+    /// `hardwareKeyboard()`).
+    pub fn hardware_keyboard(&self) -> bool {
+        self.hardware_keyboard.unwrap_or_else(|| self.desktop())
+    }
+
     /// The idiom apps see (TS: `platform.idiom`, [`Idiom::reported_on`]).
     pub fn reported_idiom(&self) -> Idiom {
         self.idiom.reported_on(self.os)
@@ -701,6 +715,7 @@ impl Default for Environment {
             rtl: false,
             reduce_motion: false,
             reduce_transparency: false,
+            hardware_keyboard: None,
             pixel_ratio: 1.0,
             screen_reader: false,
             reads_active_descendants: false,

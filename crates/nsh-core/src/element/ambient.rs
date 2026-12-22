@@ -108,6 +108,7 @@ struct EnvSignals {
     ui_scale: Memo<f32>,
     reduce_motion: Memo<bool>,
     reduce_transparency: Memo<bool>,
+    hardware_keyboard: Memo<bool>,
     screen_reader: Memo<bool>,
     rtl: Memo<bool>,
     pixel_ratio: Memo<f32>,
@@ -159,6 +160,7 @@ impl EnvSignals {
                 ui_scale: part!(ui_scale),
                 reduce_motion: part!(reduce_motion),
                 reduce_transparency: part!(reduce_transparency),
+                hardware_keyboard: part!(hardware_keyboard),
                 screen_reader: part!(screen_reader),
                 rtl: part!(rtl),
                 pixel_ratio: part!(pixel_ratio),
@@ -453,6 +455,17 @@ pub fn reduce_motion() -> bool {
 /// draw solid surfaces in place of blurs and translucent ones.
 pub fn reduce_transparency() -> bool {
     env(|e| e.reduce_transparency)
+}
+
+/// The user types on a keyboard with keys, not only on the screen's (TS:
+/// `hardwareKeyboard()`): one attached to a phone or tablet, folded out or
+/// connected over Bluetooth, followed as it comes and goes; always so on a
+/// desktop ([`crate::platform::Environment::hardware_keyboard`]). It tells
+/// whether to say which keys do what, whether Return sends a message, and
+/// whether taking the keyboard focus on its own brings the on-screen keyboard
+/// up.
+pub fn hardware_keyboard() -> bool {
+    env(|e| e.hardware_keyboard)
 }
 
 /// A screen reader runs (TS: `screenReaderEnabled()`).

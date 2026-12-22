@@ -24,7 +24,7 @@ export function createEnvironment(reactive, invoke, dom) {
     reservedRegions: [],
     titleBar: { height: 0, left: 0, right: 0 }, keyboard: { height: 0, duration: 0.25 },
     colorScheme: "light", accentColor: null, fontScale: 1, uiScale: 1, pixelRatio: 1, locale: "en-US", reduceMotion: false,
-    reduceTransparency: false, screenReader: false, host: false,
+    reduceTransparency: false, hardwareKeyboard: false, screenReader: false, host: false,
     lifecycle: "active", shaders: true, wakeCount: 0,
     network: { online: true, kind: "unknown", expensive: false, constrained: false, cellularData: "unknown" },
     horizontalSizeClass: "compact", verticalSizeClass: "compact",
@@ -122,6 +122,8 @@ export function createEnvironment(reactive, invoke, dom) {
     fpsEnabled: () => false,
     perfStats: () => null,
     inputModality: () => inputModality(),
+    // The page's idiom decides: a phone's or a tablet's browser cannot tell.
+    hardwareKeyboard: () => fields.hardwareKeyboard(),
   };
   const accessibility = {
     reduceMotion: () => fields.reduceMotion(), reduceTransparency: () => fields.reduceTransparency(),

@@ -257,7 +257,7 @@ impl Host for Runtime {
             "colorScheme":if e.color_scheme==nsh_engine::ColorScheme::Dark {"dark"}else{"light"},
             "accentColor":e.accent_color.map(|c| serde_json::json!({"light":c.light.to_hex(),"dark":c.dark.to_hex()})),
             "fontScale":e.font_scale,"rtl":e.rtl,"reduceMotion":e.reduce_motion,
-            "reduceTransparency":e.reduce_transparency,
+            "reduceTransparency":e.reduce_transparency,"hardwareKeyboard":e.hardware_keyboard(),
             "screenReader":e.screen_reader,"locale":e.locale.as_str(),"host":e.host,"lifecycle":e.lifecycle.name(),
             "shaders":e.shaders,"wakeCount":e.wake_count,
             "network":{
