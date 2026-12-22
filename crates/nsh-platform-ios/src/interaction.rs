@@ -1,5 +1,5 @@
 //! What class styles animate and how the pointer looks: transitions of
-//! style changes, built-in keyframe animations (`animate-spin`, ...),
+//! style changes, keyframe animations (`animate-spin`, ..., an app's own),
 //! blend modes and pointer styles.
 //!
 //! A text's color is not a layer property but the color its lines are
@@ -10,17 +10,24 @@
 use std::cell::Cell;
 
 use nsh_core::{
-    AttributedText, BlendMode, Cursor, KeyframeAnimation, Keyframes, Transition, TransitionProps,
-    ViewStyle, element::Spring, transition,
+    AttributedText, BlendMode, Cursor, KeyframeAnimation, KeyframeTransform, Keyframes,
+    StyleKeyframes, TrackFrame, Transition, TransitionProps, ViewStyle,
+    animation::PlaybackDirection,
+    element::Spring,
+    geometry::{Percentage, Points},
+    reversed_track, transition,
 };
 use objc2::{
     MainThreadMarker, MainThreadOnly, Message, msg_send, rc::Retained, runtime::AnyObject, sel,
 };
-use objc2_core_foundation::CGFloat;
+use objc2_core_foundation::{CGFloat, CGSize};
 use objc2_foundation::{NSArray, NSNumber, NSRunLoop, NSRunLoopCommonModes, NSString, ns_string};
 use objc2_quartz_core::{
-    CABasicAnimation, CADisplayLink, CAKeyframeAnimation, CALayer, CAMediaTiming,
-    CAMediaTimingFunction, CASpringAnimation, CATransaction, kCAFillModeBackwards,
+    CAAnimation, CAAnimationGroup, CABasicAnimation, CACurrentMediaTime, CADisplayLink,
+    CAKeyframeAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CASpringAnimation,
+    CATransaction, CAValueFunction, kCAFillModeBackwards, kCAValueFunctionRotateZ,
+    kCAValueFunctionScaleX, kCAValueFunctionScaleY, kCAValueFunctionTranslateX,
+    kCAValueFunctionTranslateY,
 };
 use objc2_ui_kit::{
     UIAxis, UIPointerEffect, UIPointerShape, UIPointerStyle, UITargetedPreview, UIView,
@@ -418,6 +425,160 @@ pub(crate) fn keyframes(layer: &CALayer, animation: Option<&KeyframeAnimation>, 
     // Keeps running when the view leaves the window and comes back.
     animation.setRemovedOnCompletion(false);
     layer.addAnimation_forKey(&animation, Some(&key));
+}
+
+/// Starts an app's own `keyframes` on `layer`, whose view is of `size` and
+/// `opacity`, in place of what runs there.
+pub(crate) fn start_keyframes(
+    layer: &CALayer,
+    keyframes: &StyleKeyframes,
+    opacity: f32,
+    size: CGSize,
+) {
+    let begin = CACurrentMediaTime() + f64::from(keyframes.delay_ms()) / 1000.0;
+    add_keyframes(layer, keyframes, opacity, size, begin);
+}
+
+/// The view whose `keyframes` run is of another `size` or `opacity` now:
+/// they go on from where they are.
+pub(crate) fn refit_keyframes(
+    layer: &CALayer,
+    keyframes: &StyleKeyframes,
+    opacity: f32,
+    size: CGSize,
+) {
+    // SAFETY: a lookup by key.
+    if let Some(running) = unsafe { layer.animationForKey(&NSString::from_str(KEYFRAMES)) } {
+        add_keyframes(layer, keyframes, opacity, size, running.beginTime());
+    }
+}
+
+/// Whether where `keyframes` put a view depends on its size.
+pub(crate) fn keyframes_follow_size(keyframes: &StyleKeyframes) -> bool {
+    let transform = keyframes.transform_track();
+    transform.iter().any(|frame| frame.value.has_fractions())
+}
+
+/// Every channel is additive: the opacity adds what it takes from the
+/// view's, and a transform made by a value function applies inside those
+/// before it (the layer's own, then the group's in order), so the group is
+/// CSS's `translate() rotate() scale()` after the style's.
+fn add_keyframes(
+    layer: &CALayer,
+    keyframes: &StyleKeyframes,
+    opacity: f32,
+    size: CGSize,
+    begin: f64,
+) {
+    let direction = keyframes.playback_direction();
+    let backwards = matches!(
+        direction,
+        PlaybackDirection::Reverse | PlaybackDirection::AlternateReverse
+    );
+    let alternates = matches!(
+        direction,
+        PlaybackDirection::Alternate | PlaybackDirection::AlternateReverse
+    );
+    let duration = f64::from(keyframes.duration_ms()) / 1000.0;
+    // Over before it begins; Core Animation would take a duration and a
+    // count of its own for a zero.
+    if duration <= 0.0 || keyframes.iteration_count() == Some(0) {
+        return;
+    }
+    let mut animations: Vec<Retained<CAAnimation>> = Vec::new();
+    let mut fades = keyframes.opacity_track();
+    let mut moves = keyframes.transform_track();
+    if backwards {
+        fades = reversed_track(&fades);
+        moves = reversed_track(&moves);
+    }
+    if !fades.is_empty() {
+        let own = f64::from(opacity);
+        let fade = channel(ns_string!("opacity"), &fades, |shown| {
+            own * (f64::from(shown) - 1.0)
+        });
+        fade.setDuration(duration);
+        animations.push(Retained::into_super(Retained::into_super(fade)));
+    }
+    // SAFETY: constants of QuartzCore.
+    let functions = unsafe {
+        [
+            kCAValueFunctionTranslateX,
+            kCAValueFunctionTranslateY,
+            kCAValueFunctionRotateZ,
+            kCAValueFunctionScaleX,
+            kCAValueFunctionScaleY,
+        ]
+    };
+    let amounts = |t: KeyframeTransform| -> [f64; 5] {
+        let shift = |points: Points, fraction: Percentage, side: f64| {
+            f64::from(points.0) + f64::from(fraction.0) * side
+        };
+        [
+            shift(t.offset.x, t.fraction.x, size.width),
+            shift(t.offset.y, t.fraction.y, size.height),
+            f64::from(t.rotate.0),
+            f64::from(t.scale.width),
+            f64::from(t.scale.height),
+        ]
+    };
+    for (i, function) in functions.into_iter().enumerate() {
+        let identity = amounts(KeyframeTransform::IDENTITY).get(i).copied();
+        let amount = |t| amounts(t).get(i).copied();
+        if moves.iter().all(|frame| amount(frame.value) == identity) {
+            continue;
+        }
+        let step = channel(ns_string!("transform"), &moves, |t| {
+            amount(t).unwrap_or_default()
+        });
+        step.setValueFunction(CAValueFunction::functionWithName(function).as_deref());
+        step.setDuration(duration);
+        animations.push(Retained::into_super(Retained::into_super(step)));
+    }
+    let group = CAAnimationGroup::new();
+    group.setAnimations(Some(&NSArray::from_retained_slice(&animations)));
+    group.setDuration(duration);
+    let repeat = keyframes
+        .iteration_count()
+        .map_or(f32::INFINITY, |n| n as f32);
+    // There and back is one repetition.
+    group.setAutoreverses(alternates);
+    group.setRepeatCount(if alternates { repeat / 2.0 } else { repeat });
+    group.setBeginTime(begin);
+    if let Some(hz) = keyframes.highest_frame_rate() {
+        group.setPreferredFrameRateRange(crate::animation::rate_range(Some(hz)));
+    }
+    // Keeps running when the view leaves the window and comes back.
+    group.setRemovedOnCompletion(false);
+    layer.addAnimation_forKey(&group, Some(&NSString::from_str(KEYFRAMES)));
+}
+
+/// An additive animation of `key` through `track`, its values made numbers
+/// by `amount`.
+fn channel<T: Copy>(
+    key: &NSString,
+    track: &[TrackFrame<T>],
+    amount: impl Fn(T) -> f64,
+) -> Retained<CAKeyframeAnimation> {
+    let animation = CAKeyframeAnimation::animationWithKeyPath(Some(key));
+    let values: Vec<f64> = track.iter().map(|frame| amount(frame.value)).collect();
+    // SAFETY: numbers, for a numeric key path or a value function of one.
+    unsafe { animation.setValues(Some(&numbers(&values))) };
+    let times: Vec<_> = track
+        .iter()
+        .map(|frame| NSNumber::new_f64(f64::from(frame.offset)))
+        .collect();
+    animation.setKeyTimes(Some(&NSArray::from_retained_slice(&times)));
+    // One per segment: the last frame starts none.
+    let segments = track.len().saturating_sub(1);
+    let easings: Vec<_> = track
+        .iter()
+        .take(segments)
+        .map(|frame| timing(frame.easing))
+        .collect();
+    animation.setTimingFunctions(Some(&NSArray::from_retained_slice(&easings)));
+    animation.setAdditive(true);
+    animation
 }
 
 /// `mixBlendMode` as a Core Animation compositing filter name.

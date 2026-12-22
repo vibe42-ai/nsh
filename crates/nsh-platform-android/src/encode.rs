@@ -25,8 +25,9 @@ use nsh_core::{
     KeyCapture, KeyboardDismissMode, KeyboardTaps, KeyboardType, LayoutCurve, LayoutProperty,
     LayoutTransition, LiveRegion, ModalAnimation, ModalPresentation, MountBatch, MountItem,
     NativeProps, NodeId, PanDirection, PanEdge, PointerEvents, ResizeMode, ReturnKeyType,
-    ScreenAnimation, ScreenConfig, SnapAlignment, StatusBarStyle, SubmitBehavior, ViewKind,
-    ViewProps, ViewStyle, WebSource,
+    ScreenAnimation, ScreenConfig, SnapAlignment, StatusBarStyle, StyleKeyframes, SubmitBehavior,
+    TrackFrame, ViewKind, ViewProps, ViewStyle, WebSource,
+    animation::PlaybackDirection,
     audio::AudioCommand,
     geometry::{DefiniteLength, REM_SIZE},
 };
@@ -1460,8 +1461,24 @@ fn effects(e: &mut Encoded, s: &ViewStyle) {
             }
         }
     }
-    match s.animation {
-        Some(a) => {
+    let own = s.keyframes.as_deref().filter(|k| {
+        // Over before it begins.
+        k.duration_ms() > 0.0 && k.iteration_count() != Some(0)
+    });
+    match (s.animation, own) {
+        (None, Some(keyframes)) => {
+            e.int(OWN_KEYFRAMES);
+            e.float(keyframes.duration_ms());
+            e.float(keyframes.delay_ms());
+            // Each frame has its curve.
+            for _ in 0..4 {
+                e.float(0.0);
+            }
+            e.int(keyframes.iteration_count().map_or(-1, |n| n as i32));
+            e.float(keyframes.highest_frame_rate().unwrap_or(0.0));
+            keyframe_tracks(e, keyframes);
+        }
+        (Some(a), _) => {
             e.int(match a.keyframes {
                 Keyframes::Spin => 1,
                 Keyframes::Ping => 2,
@@ -1477,7 +1494,7 @@ fn effects(e: &mut Encoded, s: &ViewStyle) {
             // `animationFrameRate` (0: the screen's): `Effects.animationFrameRate`.
             e.float(a.frame_rate.unwrap_or(0.0));
         }
-        None => {
+        (None, None) => {
             e.int(0);
             for _ in 0..6 {
                 e.float(0.0);
@@ -1495,6 +1512,51 @@ fn effects(e: &mut Encoded, s: &ViewStyle) {
     });
     opt_color(e, s.glass_tint_color);
     e.bool(s.glass_interactive);
+}
+
+/// The code of keyframes of an app's own, after the built-in animations'
+/// (`Effects.java`).
+const OWN_KEYFRAMES: i32 = 5;
+
+/// An app's own keyframes, as `KeyframeTracks.java` reads them: which way
+/// they play, then the frames of the opacity and of the transform (a
+/// translation in dp and in fractions of the view's size, degrees and the
+/// scales).
+fn keyframe_tracks(e: &mut Encoded, keyframes: &StyleKeyframes) {
+    e.int(match keyframes.playback_direction() {
+        PlaybackDirection::Normal => 0,
+        PlaybackDirection::Reverse => 1,
+        PlaybackDirection::Alternate => 2,
+        PlaybackDirection::AlternateReverse => 3,
+    });
+    keyframe_track(e, &keyframes.opacity_track(), |opacity| [opacity]);
+    keyframe_track(e, &keyframes.transform_track(), |t| {
+        [
+            t.offset.x.0,
+            t.offset.y.0,
+            t.fraction.x.0,
+            t.fraction.y.0,
+            t.rotate.to_degrees(),
+            t.scale.width,
+            t.scale.height,
+        ]
+    });
+}
+
+/// The frames of one channel: how many, then each one's place in an
+/// iteration, its values and the curve to the next.
+fn keyframe_track<T: Copy, const N: usize>(
+    e: &mut Encoded,
+    track: &[TrackFrame<T>],
+    values: impl Fn(T) -> [f32; N],
+) {
+    e.int(track.len() as i32);
+    for frame in track {
+        e.float(frame.offset);
+        for v in values(frame.value).into_iter().chain(frame.easing) {
+            e.float(v);
+        }
+    }
 }
 
 /// An [`nsh_core::EventMask`]: a bit set indexed by `EventKind as u8`, as
@@ -2349,6 +2411,45 @@ mod tests {
             ..ViewStyle::default()
         };
         assert_eq!(tail(&style), vec![2, 1, 0x803b_82f6_u32 as i32, 1]);
+    }
+
+    /// An app's own keyframes come between the transition and the glass, as
+    /// `Effects.read` and `KeyframeTracks` read them.
+    #[test]
+    fn own_keyframes_follow_their_timing() {
+        use nsh_core::StyleKeyframe;
+        let words = |style: &ViewStyle| {
+            let mut e = Encoded::default();
+            effects(&mut e, style);
+            let words = e.bytes.as_chunks::<4>().0.iter();
+            words.map(|w| u32::from_le_bytes(*w)).collect::<Vec<_>>()
+        };
+        let own = |keyframes: StyleKeyframes| ViewStyle {
+            keyframes: Some(std::sync::Arc::new(keyframes)),
+            ..ViewStyle::default()
+        };
+        let breathe = StyleKeyframes::new([
+            StyleKeyframe::at(0.0).opacity(1.0),
+            StyleKeyframe::at(1.0).opacity(0.2),
+        ])
+        .duration(800.0)
+        .alternate();
+        let none = words(&ViewStyle::default());
+        let encoded = words(&own(breathe.clone()));
+        // Before it, what no animation encodes; after it, the glass.
+        let start = none.len() - 4 - 9;
+        assert_eq!(encoded[..start], none[..start]);
+        let f = f32::to_bits;
+        #[rustfmt::skip]
+        let expected = [
+            5, f(800.0), 0, 0, 0, 0, 0, -1i32 as u32, 0,
+            // Back and forth; two frames of the opacity, none of the transform.
+            2, 2, f(0.0), f(1.0), 0, 0, f(1.0), f(1.0),
+            f(1.0), f(0.2), 0, 0, f(1.0), f(1.0), 0,
+        ];
+        assert_eq!(encoded[start..encoded.len() - 4], expected);
+        // One that is over before it begins is none.
+        assert_eq!(words(&own(breathe.iterations(0))), none);
     }
 
     /// `drawImage(uri, 1, 2)` encoded for `CanvasPainter.java`: the URI,

@@ -4,7 +4,9 @@
 //! CSS text is a class, `nsh-` and 8 hex digits of its hash
 //! ([`class_key`]), defined once per page (`["css", name, text]`, before
 //! the first item that uses it), so the browser parses it once, elements
-//! carry no inline style but their geometry, and batches carry names.
+//! carry no inline style but their geometry, and batches carry names. An
+//! app's own keyframes come with the class that plays them
+//! ([`keyframe_rules`]).
 //!
 //! Native animation items stay in Rust ([`crate::animation::UiAnimation`]); the DOM
 //! gets their results each frame.
@@ -15,7 +17,9 @@ use nsh_core::{
     BorderStyle, ClipInset, Color, Command, EventKind, EventMask, Filter, FontSmoothing, Gradient,
     GradientKind, GradientSize, ImageSource, InputConfig, Keyframes, LayoutCurve, LayoutTransition,
     MountItem, NativeProps, ObjectPosition, Points, ResizeMode, ScreenAnimation, ScrollBehavior,
-    Transform, TransformKind, TransitionProps, ViewKind, ViewProps, ViewStyle, WebSource,
+    StyleKeyframes, TrackFrame, Transform, TransformKind, TransitionProps, ViewKind, ViewProps,
+    ViewStyle, WebSource,
+    animation::PlaybackDirection,
     element::PropEnum,
     geometry::{DefiniteLength, Percentage, REM_SIZE, Radians, Size, relative},
     shader::ShaderLayer,
@@ -361,6 +365,11 @@ impl Out {
     /// The class of `css`, style `part` of view `id`, defining it first
     /// when the page does not have it.
     fn class(&mut self, id: u32, part: Part, css: &str) -> Class {
+        self.class_playing(id, part, css, &[])
+    }
+
+    /// [`Out::class`] of a style that plays `rules`, defined with it.
+    fn class_playing(&mut self, id: u32, part: Part, css: &str, rules: &[KeyframeRule]) -> Class {
         if css.is_empty() {
             return self.no_class(id, part);
         }
@@ -397,7 +406,11 @@ impl Out {
         });
         if new != Some(false) {
             self.item("css");
-            self.class_arg(class).str(css).end();
+            self.class_arg(class).str(css);
+            for rule in rules {
+                self.str(&rule.name).str(&rule.frames);
+            }
+            self.end();
         }
         class
     }
@@ -672,9 +685,103 @@ fn bezier(e: [f32; 4]) -> String {
     format!("cubic-bezier({},{},{},{})", e[0], e[1], e[2], e[3])
 }
 
+/// A `@keyframes` rule of an app's own keyframes, named after its content:
+/// equal frames are one rule, so a view styled again with them plays on.
+struct KeyframeRule {
+    name: String,
+    /// What is between its braces.
+    frames: String,
+    /// How it combines with the view's own value (`animation-composition`).
+    composition: &'static str,
+}
+
+impl KeyframeRule {
+    fn new<T: Copy>(
+        track: &[TrackFrame<T>],
+        composition: &'static str,
+        value: impl Fn(T) -> String,
+    ) -> Self {
+        let mut frames = String::new();
+        for frame in track {
+            let _ = write!(
+                frames,
+                "{}%{{{};animation-timing-function:{};}}",
+                frame.offset * 100.0,
+                value(frame.value),
+                bezier(frame.easing)
+            );
+        }
+        KeyframeRule {
+            name: format!("nsh-k{:016x}", text_hash(&frames)),
+            frames,
+            composition,
+        }
+    }
+}
+
+/// The rules of an app's own keyframes, one per property they show. The
+/// opacity stands in for the view's own, which the class names (`--nsh-o`),
+/// rather than adding to it, so that the browser can play it off the main
+/// thread; the transform follows the view's.
+fn keyframe_rules(keyframes: &StyleKeyframes) -> Vec<KeyframeRule> {
+    let mut rules = Vec::new();
+    let opacity = keyframes.opacity_track();
+    if !opacity.is_empty() {
+        rules.push(KeyframeRule::new(&opacity, "replace", |factor| {
+            format!("opacity:calc({factor}*var(--nsh-o))")
+        }));
+    }
+    let transform = keyframes.transform_track();
+    if !transform.is_empty() {
+        rules.push(KeyframeRule::new(&transform, "add", |t| {
+            let side = |points: Points, fraction: Percentage| {
+                format!("calc({}px + {}%)", points.0, fraction.0 * 100.0)
+            };
+            format!(
+                "transform:translate({},{}) rotate({}rad) scale({},{})",
+                side(t.offset.x, t.fraction.x),
+                side(t.offset.y, t.fraction.y),
+                t.rotate.0,
+                t.scale.width,
+                t.scale.height
+            )
+        }));
+    }
+    rules
+}
+
+/// The declarations that play `rules` ([`keyframe_rules`]).
+fn play_keyframes(css: &mut String, s: &ViewStyle, rules: &[KeyframeRule]) {
+    let Some(keyframes) = s.keyframes.as_deref().filter(|_| !rules.is_empty()) else {
+        return;
+    };
+    let _ = write!(css, "--nsh-o:{};", s.opacity);
+    let list = |of: fn(&KeyframeRule) -> &str| rules.iter().map(of).collect::<Vec<_>>().join(",");
+    let iterations = keyframes
+        .iteration_count()
+        .map_or("infinite".to_owned(), |n| n.to_string());
+    let direction = match keyframes.playback_direction() {
+        PlaybackDirection::Normal => "normal",
+        PlaybackDirection::Reverse => "reverse",
+        PlaybackDirection::Alternate => "alternate",
+        PlaybackDirection::AlternateReverse => "alternate-reverse",
+    };
+    let _ = write!(
+        css,
+        "animation-name:{};animation-duration:{}ms;animation-delay:{}ms;\
+         animation-iteration-count:{iterations};animation-direction:{direction};\
+         animation-composition:{};",
+        list(|rule| &rule.name),
+        keyframes.duration_ms(),
+        keyframes.delay_ms(),
+        list(|rule| rule.composition),
+    );
+}
+
 /// The CSS of a view's visual style, and of its border overlay (drawn
 /// over the children, as UIKit draws layer borders; also keeps borders
-/// out of the content box, which layout already placed).
+/// out of the content box, which layout already placed). Not of an app's
+/// own keyframes ([`play_keyframes`]).
 pub(crate) fn view_css(s: &ViewStyle) -> (String, Option<String>) {
     let mut css = String::new();
     if !s.background_color.is_transparent() {
@@ -1494,8 +1601,11 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
                 .end();
         }
         MountItem::ViewStyle { id, style } => {
-            let (css, border) = view_css(style);
-            let class = out.class(*id, Part::View, &css);
+            let (mut css, border) = view_css(style);
+            let keyframes = style.keyframes.as_deref();
+            let rules = keyframes.map(keyframe_rules).unwrap_or_default();
+            play_keyframes(&mut css, style, &rules);
+            let class = out.class_playing(*id, Part::View, &css, &rules);
             let border = match &border {
                 Some(border) => out.class(*id, Part::Border, border),
                 None => out.no_class(*id, Part::Border),
@@ -2973,6 +3083,78 @@ mod tests {
             .find(|it| it[0] == "s")
             .unwrap();
         assert!(s_op[5].is_null());
+    }
+
+    /// An app's own keyframes are rules named after their content, sent
+    /// with the class that plays them; the timing is the class's.
+    #[test]
+    fn own_keyframes_are_rules_of_their_content() {
+        use nsh_core::StyleKeyframe;
+        let batch = |id: u32, opacity: f32, keyframes: StyleKeyframes| {
+            let style = ViewStyle {
+                opacity,
+                keyframes: Some(Arc::new(keyframes)),
+                ..ViewStyle::default()
+            };
+            let mut out = Out::new();
+            encode(
+                &mut out,
+                &MountItem::ViewStyle {
+                    id,
+                    style: Box::new(style),
+                },
+            );
+            let batch: serde_json::Value = serde_json::from_str(&out.finish()).unwrap();
+            let css = batch[0].as_array().unwrap().iter();
+            css.skip(2)
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        CLASSES.with(|c| *c.borrow_mut() = Classes::default());
+        let breathe = StyleKeyframes::new([
+            StyleKeyframe::at(0.0).opacity(1.0),
+            StyleKeyframe::at(1.0).opacity(0.25),
+        ])
+        .duration(800.0)
+        .alternate();
+        let [css, name, frames] = batch(99_801, 0.5, breathe.clone()).try_into().unwrap();
+        let linear = "animation-timing-function:cubic-bezier(0,0,1,1);";
+        assert_eq!(
+            frames,
+            format!(
+                "0%{{opacity:calc(1*var(--nsh-o));{linear}}}\
+                 100%{{opacity:calc(0.25*var(--nsh-o));{linear}}}"
+            )
+        );
+        assert_eq!(
+            css,
+            format!(
+                "opacity:0.5;--nsh-o:0.5;animation-name:{name};animation-duration:800ms;\
+                 animation-delay:0ms;animation-iteration-count:infinite;\
+                 animation-direction:alternate;animation-composition:replace;"
+            )
+        );
+        // The same frames at another pace, in a view of another opacity.
+        let again = batch(99_803, 1.0, breathe.duration(400.0));
+        assert_eq!(again[1..], [name, frames]);
+
+        let turn = StyleKeyframes::new([StyleKeyframe::at(1.0)
+            .opacity(0.0)
+            .translate(Points(4.0), relative(0.5))
+            .scale(2.0)]);
+        let both = batch(99_805, 1.0, turn);
+        assert_eq!(both.len(), 5, "{both:?}");
+        assert!(both[0].contains("animation-composition:replace,add;"));
+        assert_eq!(
+            both[4],
+            format!(
+                "0%{{transform:translate(calc(0px + 0%),calc(0px + 0%)) rotate(0rad) \
+                 scale(1,1);{linear}}}\
+                 100%{{transform:translate(calc(4px + 0%),calc(0px + 50%)) rotate(0rad) \
+                 scale(2,2);{linear}}}"
+            )
+        );
+        CLASSES.with(|c| *c.borrow_mut() = Classes::default());
     }
 
     /// A view style with background `rgb`.

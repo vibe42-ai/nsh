@@ -402,15 +402,16 @@ view()
 
 ### Keyframe animations
 
-Built-in keyframe animations, run natively (Tailwind's `animate-*`).
+Keyframe animations, run natively: the built-in ones (Tailwind's `animate-*`) or [your own frames](../docs/animation.md#your-own-frames).
 
 | Key | Type | Rust | Description |
 |---|---|---|---|
-| `animationName` | `"none" \| "spin" \| "ping" \| "pulse" \| "bounce"` | `.animate_spin()`, `.animate_ping()`, `.animate_pulse()`, `.animate_bounce()`, `.animate_none()` | The animation. |
+| `animationName` | `"none" \| "spin" \| "ping" \| "pulse" \| "bounce" \| AnimationKeyframes` | `.animate_spin()`, `.animate_ping()`, `.animate_pulse()`, `.animate_bounce()`, `.animate_none()`, `.keyframes(StyleKeyframes::new(..))` | The animation: a built-in one, or an object of frames (`{ from: { opacity: 1 }, to: { opacity: 0.2 } }`) that set `opacity`, `transform` and `animationTimingFunction`. |
 | `animationDuration` | `number \| "${number}ms" \| "${number}s"` | `.animation(KeyframeAnimation { … })` | Length of one iteration. |
 | `animationDelay` | `number \| "${number}ms" \| "${number}s"` | `.animation(KeyframeAnimation { … })` | Delay before the first iteration. |
 | `animationTimingFunction` | `"linear" \| "ease" \| "ease-in" \| "ease-out" \| "ease-in-out" \| "cubic-bezier(...)"` | `.animation(KeyframeAnimation { … })` | The easing curve. |
 | `animationIterationCount` | `number \| "infinite"` | `.animation(KeyframeAnimation { … })` | How many times it runs. |
+| `animationDirection` | `"normal" \| "reverse" \| "alternate" \| "alternate-reverse"` | `StyleKeyframes::direction(..)` | Which way the iterations play. |
 | `animationFrameRate` | `number` | `.animation(KeyframeAnimation { … })` | The highest frame rate it needs, in Hz (default: the screen's highest); macOS and iOS lower the screen's rate for it. |
 
 For animations driven by values, gestures or springs, use [`nsh`'s animation API](./nsh.md#animation) instead.

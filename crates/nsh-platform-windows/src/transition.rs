@@ -1,8 +1,8 @@
 //! Animated changes of views: `LayoutAnimation` (frames, insertions,
 //! removals), style `transition`s and keyframe `animation`s (`spin`,
-//! `ping`, `pulse`, `bounce`), run on the frame clock. How they animate
-//! is [`nsh_core::transition`]'s; this module decides which views
-//! animate and runs their frames.
+//! `ping`, `pulse`, `bounce`, an app's own), run on the frame clock. How
+//! they animate is [`nsh_core::transition`]'s; this module decides which
+//! views animate and runs their frames.
 //!
 //! A view that animates gets a [`Live`] in [`ViewState::live`] and a frame
 //! client ([`Surface::on_frame`]) that runs until nothing is left to
@@ -42,15 +42,17 @@ use crate::{
 
 /// `m` followed by `extra` (in the view's local space: like `m`'s own
 /// entries, it applies to points before them).
-pub(crate) fn apply_extra(extra: Extra, mut m: Mat4, height: f32) -> Mat4 {
-    if extra.shift_y.0 != 0.0 {
-        m = m.translate(0.0, extra.shift_y.0 * height);
+pub(crate) fn apply_extra(extra: Extra, mut m: Mat4, size: Size<Points>) -> Mat4 {
+    let shift = extra.translation(size);
+    if shift.x.0 != 0.0 || shift.y.0 != 0.0 {
+        m = m.translate(shift.x.0, shift.y.0);
     }
     if extra.rotate.0 != 0.0 {
         m = m.rotate(extra.rotate.to_degrees());
     }
-    if extra.scale != 1.0 {
-        m = m.scale(extra.scale, extra.scale);
+    let (wide, high) = extra.scales();
+    if wide != 1.0 || high != 1.0 {
+        m = m.scale(wide, high);
     }
     m
 }
@@ -358,7 +360,7 @@ pub(crate) fn step_for_test(surface: &Rc<Surface>, view: &NshView, now: f64) {
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::geometry::{Percentage, deg};
+    use nsh_core::geometry::{Percentage, deg, point, size};
 
     use super::*;
 
@@ -368,18 +370,25 @@ mod tests {
 
     #[test]
     fn extra_applies_before_the_style_transform() {
+        let view = size(Points(40.0), Points(100.0));
         let mut extra = Extra::NONE;
         extra.scale = 2.0;
         extra.shift_y = Percentage(-0.25);
         // A style translate by (10, 0): the extra's scale and shift apply
         // to points first, then the translation.
-        let m = apply_extra(extra, Mat4::new().translate(10.0, 0.0), 100.0);
+        let m = apply_extra(extra, Mat4::new().translate(10.0, 0.0), view);
         let (x, y) = m.map(1.0, 0.0).unwrap();
         assert!(close(x, 12.0) && close(y, -25.0), "{x} {y}");
+        // Each axis with a shift and a scale of its own.
+        extra.offset = point(Points(5.0), Points(0.0));
+        extra.shift_x = Percentage(0.5);
+        extra.stretch = size(1.5, 0.5);
+        let (x, y) = apply_extra(extra, Mat4::new(), view).map(1.0, 1.0).unwrap();
+        assert!(close(x, 28.0) && close(y, -24.0), "{x} {y}");
         let mut spin = Extra::NONE;
         spin.rotate = deg(90.0);
-        let (x, y) = apply_extra(spin, Mat4::new(), 10.0).map(1.0, 0.0).unwrap();
+        let (x, y) = apply_extra(spin, Mat4::new(), view).map(1.0, 0.0).unwrap();
         assert!(close(x, 0.0) && close(y, 1.0), "{x} {y}");
-        assert_eq!(apply_extra(Extra::NONE, Mat4::new(), 10.0), Mat4::new());
+        assert_eq!(apply_extra(Extra::NONE, Mat4::new(), view), Mat4::new());
     }
 }

@@ -39,6 +39,39 @@ export type TransformStep =
   | { skewY: number | string }
   | { perspective: number };
 
+/** One step of an {@link AnimationKeyframe}'s `transform`. Percentages are
+ * of the view's own size; angles are degrees (`"45deg"`, `"0.5rad"` or a
+ * number). */
+export type AnimationKeyframeStep =
+  | { translateX: number | `${number}%` }
+  | { translateY: number | `${number}%` }
+  | { rotate: number | string }
+  | { scale: number }
+  | { scaleX: number }
+  | { scaleY: number };
+
+/** What a view shows at a point of its keyframe animation. */
+export type AnimationKeyframe = {
+  /** How much of the view's own opacity shows: 1 all of it. */
+  opacity?: number;
+  /** A transform inside the view's own: translations, then rotations, then
+   * scales, as CSS (`"translateY(-4px) scale(1.1)"`) or steps. */
+  transform?: string | AnimationKeyframeStep[];
+  /** The curve to the next frame, instead of the style's
+   * `animationTimingFunction`. */
+  animationTimingFunction?: "linear" | "ease" | "ease-in" | "ease-out" | "ease-in-out" | `cubic-bezier(${string})`;
+};
+
+/** The frames of an animation of your own (`animationName`), as CSS's
+ * `@keyframes`: `from` (`0%`), `to` (`100%`) and percentages between
+ * (`"50%"`, or `"25%, 75%"` for both). Without `from` or `to` the view's own
+ * values stand there. */
+export type AnimationKeyframes = {
+  from?: AnimationKeyframe;
+  to?: AnimationKeyframe;
+  [offset: `${string}%`]: AnimationKeyframe;
+};
+
 /** One layer of `boxShadow`: offsets, blur and spread in points; `color`
  * the text color when unset (CSS's `currentColor`); `inset` draws it inside
  * the box. */

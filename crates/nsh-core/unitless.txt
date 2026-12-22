@@ -151,6 +151,23 @@ effects::KeyframeAnimation::delay(ms)                            # time
 effects::KeyframeAnimation::duration(ms)                         # time
 effects::KeyframeAnimation::easing(curve)                        # easing curve coordinates (unit square)
 effects::KeyframeAnimation::frame_rate(hz)                       # a frame rate (Hz)
+effects::KeyframeTransform.scale                                 # scale factors
+effects::StyleKeyframe::at(progress)                             # progress through an iteration (0..1, as easing coordinates)
+effects::StyleKeyframe::easing(curve)                            # easing curve coordinates (unit square)
+effects::StyleKeyframe::opacity(opacity)                         # an opacity, 0..1
+effects::StyleKeyframe::scale(scale)                             # a scale factor
+effects::StyleKeyframe::scale_xy(x)                              # a scale factor
+effects::StyleKeyframe::scale_xy(y)                              # a scale factor
+effects::StyleKeyframes::delay(ms)                               # time
+effects::StyleKeyframes::delay_ms ->                             # time
+effects::StyleKeyframes::duration(ms)                            # time
+effects::StyleKeyframes::duration_ms ->                          # time
+effects::StyleKeyframes::easing(curve)                           # easing curve coordinates (unit square)
+effects::StyleKeyframes::frame_rate(hz)                          # a frame rate (Hz)
+effects::StyleKeyframes::highest_frame_rate ->                   # a frame rate (Hz)
+effects::StyleKeyframes::opacity_track ->                        # an opacity, 0..1
+effects::TrackFrame.easing                                       # easing curve coordinates (unit square)
+effects::TrackFrame.offset                                       # progress through an iteration (0..1, as easing coordinates)
 effects::Transition.delay                                        # time
 effects::Transition.duration                                     # time
 effects::Transition.easing                                       # easing curve coordinates (unit square)
@@ -381,6 +398,8 @@ transform::Transform::push(value)                                # a transform o
 transform::TransformKind::identity ->                            # a transform operand (any of its kinds' units)
 transform::TransformOp.value                                     # a transform operand (any of its kinds' units)
 transition::Extra.scale                                          # a scale factor
+transition::Extra.stretch                                        # scale factors
+transition::Extra::scales ->                                     # scale factors
 transition::Live::content_scale ->                               # a scale factor of a shared element's content (with its offset in points)
 transition::Live::opacity ->                                     # an opacity factor
 transition::Live::deadline ->                                    # time

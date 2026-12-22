@@ -1,8 +1,8 @@
 //! Animated changes of views: `LayoutAnimation` (frames, insertions,
 //! removals), style `transition`s and keyframe `animation`s (`spin`,
-//! `ping`, `pulse`, `bounce`), run on the frame clock. How they animate
-//! is [`nsh_core::transition`]'s; this module decides which views
-//! animate and runs their frames.
+//! `ping`, `pulse`, `bounce`, an app's own), run on the frame clock. How
+//! they animate is [`nsh_core::transition`]'s; this module decides which
+//! views animate and runs their frames.
 //!
 //! A view that animates gets a [`Live`] in [`ViewState::live`] and a frame
 //! callback on its surface ([`Surface::add_frame_callback`]) that runs
@@ -44,15 +44,21 @@ use crate::{
 };
 
 /// `m` followed by `extra` (in the view's local space).
-pub(crate) fn apply_extra(extra: Extra, mut m: gsk::Transform, height: f32) -> gsk::Transform {
-    if extra.shift_y.0 != 0.0 {
-        m = m.translate(&graphene::Point::new(0.0, extra.shift_y.0 * height));
+pub(crate) fn apply_extra(
+    extra: Extra,
+    mut m: gsk::Transform,
+    size: Size<Points>,
+) -> gsk::Transform {
+    let shift = extra.translation(size);
+    if shift.x.0 != 0.0 || shift.y.0 != 0.0 {
+        m = m.translate(&graphene::Point::new(shift.x.0, shift.y.0));
     }
     if extra.rotate.0 != 0.0 {
         m = m.rotate(extra.rotate.to_degrees());
     }
-    if extra.scale != 1.0 {
-        m = m.scale(extra.scale, extra.scale);
+    let (wide, high) = extra.scales();
+    if wide != 1.0 || high != 1.0 {
+        m = m.scale(wide, high);
     }
     m
 }

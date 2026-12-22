@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use crate::{
+    animation::PlaybackDirection,
     color::Hsla,
     geometry::{
         AbsoluteLength, Bounds, Corners, DefiniteLength, Edges, Percentage, Point, Points,
@@ -1606,6 +1607,470 @@ impl KeyframeAnimation {
     pub const fn frame_rate(mut self, hz: f32) -> Self {
         self.frame_rate = Some(hz);
         self
+    }
+}
+
+/// Where a frame of [`StyleKeyframes`] puts a view, over the style's own
+/// `transform`: a translation, then a rotation, then a scale around the
+/// transform origin (CSS's `translate() rotate() scale()`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct KeyframeTransform {
+    /// How far it moves, in points.
+    pub offset: Point<Points>,
+    /// How far it moves besides, in fractions of its own width and height.
+    pub fraction: Point<Percentage>,
+    /// How far it turns, clockwise.
+    pub rotate: Radians,
+    /// Its horizontal and vertical scale.
+    pub scale: Size<f32>,
+}
+
+impl KeyframeTransform {
+    /// No transform: the view where its style puts it.
+    pub const IDENTITY: KeyframeTransform = KeyframeTransform {
+        offset: point(Points(0.0), Points(0.0)),
+        fraction: point(Percentage(0.0), Percentage(0.0)),
+        rotate: Radians(0.0),
+        scale: size(1.0, 1.0),
+    };
+
+    /// Whether it only moves the view.
+    pub fn is_translation(&self) -> bool {
+        self.rotate.0 == 0.0 && self.scale == size(1.0, 1.0)
+    }
+
+    /// Whether where it puts the view depends on the view's size.
+    pub fn has_fractions(&self) -> bool {
+        self.fraction != point(Percentage(0.0), Percentage(0.0))
+    }
+}
+
+impl Default for KeyframeTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// `v`, or `default` when it is not a finite number: keyframes are compared
+/// to tell whether they changed, and NaN equals nothing.
+fn finite(v: f32, default: f32) -> f32 {
+    if v.is_finite() { v } else { default }
+}
+
+/// A cubic Bézier's control points as CSS takes them: finite, their `x`
+/// within `0..=1`.
+fn bezier_points([x1, y1, x2, y2]: [f32; 4]) -> [f32; 4] {
+    [
+        finite(x1, 0.0).clamp(0.0, 1.0),
+        finite(y1, 0.0),
+        finite(x2, 1.0).clamp(0.0, 1.0),
+        finite(y2, 1.0),
+    ]
+}
+
+/// One frame of [`StyleKeyframes`]: what the view shows at a point of each
+/// iteration, `StyleKeyframe::at(0.5).opacity(0.2)`. It names an opacity, a
+/// transform or both; frames that leave one out are not frames of it, as in
+/// CSS.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StyleKeyframe {
+    offset: f32,
+    opacity: Option<f32>,
+    transform: Option<KeyframeTransform>,
+    easing: Option<[f32; 4]>,
+}
+
+impl StyleKeyframe {
+    /// A frame `progress` of the way through an iteration: 0 is its start
+    /// (CSS's `from`), 0.5 its middle (`50%`), 1 its end (`to`).
+    pub fn at(progress: f32) -> Self {
+        Self {
+            offset: finite(progress, 0.0).clamp(0.0, 1.0),
+            opacity: None,
+            transform: None,
+            easing: None,
+        }
+    }
+
+    /// The view shows this much of its own opacity: 1 all of it, 0 nothing.
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = Some(finite(opacity, 1.0).clamp(0.0, 1.0));
+        self
+    }
+
+    /// The view moves by `x` and `y` (percentages are of its own size).
+    pub fn translate(mut self, x: impl Into<DefiniteLength>, y: impl Into<DefiniteLength>) -> Self {
+        let axis = |length: DefiniteLength| match length {
+            DefiniteLength::Absolute(length) => (
+                Points(finite(length.to_points(REM_SIZE).0, 0.0)),
+                Percentage(0.0),
+            ),
+            DefiniteLength::Fraction(fraction) => {
+                (Points(0.0), Percentage(finite(fraction.0, 0.0)))
+            }
+        };
+        let (x, y) = (axis(x.into()), axis(y.into()));
+        let transform = self.transform_mut();
+        transform.offset = point(x.0, y.0);
+        transform.fraction = point(x.1, y.1);
+        self
+    }
+
+    /// The view turns by `angle`, clockwise. Frames a full turn apart turn
+    /// all the way round.
+    pub fn rotate(mut self, angle: Radians) -> Self {
+        self.transform_mut().rotate = Radians(finite(angle.0, 0.0));
+        self
+    }
+
+    /// The view is `scale` times its size (1 is its own).
+    pub fn scale(self, scale: f32) -> Self {
+        self.scale_xy(scale, scale)
+    }
+
+    /// The view is `x` times as wide and `y` times as high.
+    pub fn scale_xy(mut self, x: f32, y: f32) -> Self {
+        self.transform_mut().scale = size(finite(x, 1.0), finite(y, 1.0));
+        self
+    }
+
+    /// The way to the next frame follows the cubic Bézier curve `x1, y1,
+    /// x2, y2` instead of the animation's.
+    pub fn easing(mut self, curve: [f32; 4]) -> Self {
+        self.easing = Some(bezier_points(curve));
+        self
+    }
+
+    /// The frame's transform, the identity until something sets it.
+    pub(crate) fn transform_mut(&mut self) -> &mut KeyframeTransform {
+        self.transform.get_or_insert(KeyframeTransform::IDENTITY)
+    }
+
+    /// `frames` by offset, those at one place made one; none of those that
+    /// show nothing.
+    pub(crate) fn in_order(mut frames: Vec<StyleKeyframe>) -> Arc<[StyleKeyframe]> {
+        frames.retain(|frame| frame.opacity.is_some() || frame.transform.is_some());
+        frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+        frames.dedup_by(|later, first| {
+            let same = later.offset == first.offset;
+            if same {
+                first.opacity = later.opacity.or(first.opacity);
+                first.transform = later.transform.or(first.transform);
+                first.easing = later.easing.or(first.easing);
+            }
+            same
+        });
+        frames.into()
+    }
+}
+
+/// An animation between frames of an app's own (TS: `animationName` with
+/// an object of frames), run by the platform like the built-in
+/// [`KeyframeAnimation`]s: no code of the app's runs while it plays. The
+/// frames multiply the view's opacity and add to its `transform`, and the
+/// view shows its own values before the delay is over and once the last
+/// iteration is.
+///
+/// Setting equal keyframes again leaves the animation running; others start
+/// from their first frame.
+///
+/// ```
+/// use nsh_core::{StyleKeyframe, StyleKeyframes};
+///
+/// // A dot that breathes: down to a fifth of its opacity in 800 ms, and back.
+/// let breathe = StyleKeyframes::new([
+///     StyleKeyframe::at(0.0).opacity(1.0),
+///     StyleKeyframe::at(1.0).opacity(0.2),
+/// ])
+/// .duration(800.0)
+/// .easing([0.42, 0.0, 0.58, 1.0])
+/// .alternate();
+/// assert_eq!(breathe, breathe.clone());
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyleKeyframes {
+    /// By offset.
+    frames: Arc<[StyleKeyframe]>,
+    duration: f32,
+    delay: f32,
+    easing: [f32; 4],
+    iterations: Option<u32>,
+    direction: PlaybackDirection,
+    frame_rate: Option<f32>,
+}
+
+/// Every number in it is finite.
+impl Eq for StyleKeyframes {}
+
+impl std::hash::Hash for StyleKeyframes {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // The frames are only compared.
+        self.frames.len().hash(state);
+        [self.duration, self.delay]
+            .map(ordered_float::OrderedFloat)
+            .hash(state);
+        self.easing.map(ordered_float::OrderedFloat).hash(state);
+        self.iterations.hash(state);
+        std::mem::discriminant(&self.direction).hash(state);
+        self.frame_rate.map(ordered_float::OrderedFloat).hash(state);
+    }
+}
+
+/// A frame of one channel (the opacity, the transform) of
+/// [`StyleKeyframes`], as platforms play it: the first is at 0 and the last
+/// at 1, whatever the app left out.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackFrame<T> {
+    /// Its place in an iteration, `0..=1`.
+    pub offset: f32,
+    /// What it shows.
+    pub value: T,
+    /// The cubic Bézier curve to the next frame.
+    pub easing: [f32; 4],
+}
+
+impl StyleKeyframes {
+    /// `frames`, in any order, as TS's `animationName` alone plays them: a
+    /// second per iteration at a constant pace, forever. Without a frame at
+    /// 0 or 1 the view's own value stands there, and what a later frame at
+    /// the same place names replaces what an earlier one does, as in CSS.
+    pub fn new(frames: impl IntoIterator<Item = StyleKeyframe>) -> Self {
+        Self::of(StyleKeyframe::in_order(frames.into_iter().collect()))
+    }
+
+    /// `frames` ([`StyleKeyframe::in_order`]) with the timing of
+    /// [`StyleKeyframes::new`].
+    pub(crate) fn of(frames: Arc<[StyleKeyframe]>) -> Self {
+        Self {
+            frames,
+            duration: 1000.0,
+            delay: 0.0,
+            easing: [0.0, 0.0, 1.0, 1.0],
+            iterations: None,
+            direction: PlaybackDirection::Normal,
+            frame_rate: None,
+        }
+    }
+
+    /// `ms` milliseconds per iteration.
+    pub fn duration(mut self, ms: f32) -> Self {
+        self.duration = finite(ms, 0.0).max(0.0);
+        self
+    }
+
+    /// Starts after `ms` milliseconds.
+    pub fn delay(mut self, ms: f32) -> Self {
+        self.delay = finite(ms, 0.0).max(0.0);
+        self
+    }
+
+    /// The way between frames follows the cubic Bézier curve `x1, y1, x2,
+    /// y2` (each segment by itself, as in CSS), but for the frames with one
+    /// of their own.
+    pub fn easing(mut self, curve: [f32; 4]) -> Self {
+        self.easing = bezier_points(curve);
+        self
+    }
+
+    /// `count` iterations, then it stops (`None`: never).
+    pub fn iterations(mut self, count: impl Into<Option<u32>>) -> Self {
+        self.iterations = count.into();
+        self
+    }
+
+    /// Which way the iterations play.
+    pub fn direction(mut self, direction: PlaybackDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Forwards, then backwards, and so on.
+    pub fn alternate(self) -> Self {
+        self.direction(PlaybackDirection::Alternate)
+    }
+
+    /// Needs at most `hz` frames per second (`None`: the screen's highest),
+    /// so the screen may refresh less often while it is all that moves.
+    pub fn frame_rate(mut self, hz: impl Into<Option<f32>>) -> Self {
+        self.frame_rate = crate::style::frame_rate(hz.into());
+        self
+    }
+
+    /// Other frames with this one's timing.
+    pub(crate) fn with_frames(&self, frames: Arc<[StyleKeyframe]>) -> Self {
+        Self {
+            frames,
+            ..self.clone()
+        }
+    }
+
+    /// `keyframes` with this one's timing, but for the direction, which the
+    /// built-in animations have none of.
+    pub(crate) fn preset(&self, keyframes: Keyframes) -> KeyframeAnimation {
+        KeyframeAnimation {
+            keyframes,
+            duration: self.duration,
+            delay: self.delay,
+            easing: self.easing,
+            iterations: self.iterations,
+            frame_rate: self.frame_rate,
+        }
+    }
+
+    /// Its frames, by offset.
+    pub(crate) fn frames(&self) -> &Arc<[StyleKeyframe]> {
+        &self.frames
+    }
+
+    /// With its lengths `scale` times as long.
+    pub(crate) fn scaled(&self, scale: f32) -> Self {
+        let frames = self.frames.iter().map(|frame| {
+            let mut frame = *frame;
+            if let Some(transform) = &mut frame.transform {
+                transform.offset.x *= scale;
+                transform.offset.y *= scale;
+            }
+            frame
+        });
+        self.with_frames(frames.collect())
+    }
+
+    /// Milliseconds per iteration.
+    pub fn duration_ms(&self) -> f32 {
+        self.duration
+    }
+
+    /// Milliseconds before it starts.
+    pub fn delay_ms(&self) -> f32 {
+        self.delay
+    }
+
+    /// Milliseconds from when it is set until its last iteration is over;
+    /// `None`: it never is.
+    pub(crate) fn length_ms(&self) -> Option<f64> {
+        let count = self.iterations?;
+        Some(f64::from(self.delay) + f64::from(count) * f64::from(self.duration))
+    }
+
+    /// How many iterations play; `None`: they never end.
+    pub fn iteration_count(&self) -> Option<u32> {
+        self.iterations
+    }
+
+    /// Which way its iterations play.
+    pub fn playback_direction(&self) -> PlaybackDirection {
+        self.direction
+    }
+
+    /// The highest frame rate it needs, in Hz; `None`: the screen's highest.
+    pub fn highest_frame_rate(&self) -> Option<f32> {
+        self.frame_rate
+    }
+
+    /// The frames of its opacity, which multiplies the view's (none: it
+    /// leaves the opacity alone).
+    #[doc(hidden)]
+    pub fn opacity_track(&self) -> Vec<TrackFrame<f32>> {
+        self.track(1.0, |frame| frame.opacity)
+    }
+
+    /// The frames of its transform, which is added to the view's (none: it
+    /// leaves the transform alone).
+    #[doc(hidden)]
+    pub fn transform_track(&self) -> Vec<TrackFrame<KeyframeTransform>> {
+        self.track(KeyframeTransform::IDENTITY, |frame| frame.transform)
+    }
+
+    /// The frames `value` finds one in, from 0 to 1: `own` stands at an end
+    /// without one.
+    fn track<T: Copy>(
+        &self,
+        own: T,
+        value: impl Fn(&StyleKeyframe) -> Option<T>,
+    ) -> Vec<TrackFrame<T>> {
+        let implicit = |offset| TrackFrame {
+            offset,
+            value: own,
+            easing: self.easing,
+        };
+        let mut track: Vec<_> = self
+            .frames
+            .iter()
+            .filter_map(|frame| {
+                Some(TrackFrame {
+                    offset: frame.offset,
+                    value: value(frame)?,
+                    easing: frame.easing.unwrap_or(self.easing),
+                })
+            })
+            .collect();
+        if track.first().is_some_and(|first| first.offset > 0.0) {
+            track.insert(0, implicit(0.0));
+        }
+        if track.last().is_some_and(|last| last.offset < 1.0) {
+            track.push(implicit(1.0));
+        }
+        track
+    }
+}
+
+/// `track` played backwards: what a platform without reversed iterations
+/// plays forwards.
+#[doc(hidden)]
+pub fn reversed_track<T: Copy>(track: &[TrackFrame<T>]) -> Vec<TrackFrame<T>> {
+    (0..track.len())
+        .rev()
+        .filter_map(|i| {
+            let frame = track.get(i)?;
+            // The curve that led here, seen from its end.
+            let led = i.checked_sub(1).and_then(|i| track.get(i));
+            let [x1, y1, x2, y2] = led.map_or(frame.easing, |frame| frame.easing);
+            Some(TrackFrame {
+                offset: 1.0 - frame.offset,
+                value: frame.value,
+                easing: [1.0 - x2, 1.0 - y2, 1.0 - x1, 1.0 - y1],
+            })
+        })
+        .collect()
+}
+
+/// A built-in animation as the frames it is made of.
+impl From<KeyframeAnimation> for StyleKeyframes {
+    fn from(animation: KeyframeAnimation) -> Self {
+        let at = StyleKeyframe::at;
+        let frames: Vec<StyleKeyframe> = match animation.keyframes {
+            Keyframes::Spin => vec![at(0.0).rotate(deg(0.0)), at(1.0).rotate(deg(360.0))],
+            Keyframes::Ping => vec![
+                at(0.0).scale(1.0).opacity(1.0),
+                at(0.75).scale(2.0).opacity(0.0),
+                at(1.0).scale(2.0).opacity(0.0),
+            ],
+            Keyframes::Pulse => vec![
+                at(0.0).opacity(1.0),
+                at(0.5).opacity(0.5),
+                at(1.0).opacity(1.0),
+            ],
+            Keyframes::Bounce => {
+                let up = Percentage(-0.25);
+                vec![
+                    at(0.0)
+                        .translate(Points(0.0), up)
+                        .easing([0.8, 0.0, 1.0, 1.0]),
+                    at(0.5)
+                        .translate(Points(0.0), Points(0.0))
+                        .easing([0.0, 0.0, 0.2, 1.0]),
+                    at(1.0).translate(Points(0.0), up),
+                ]
+            }
+        };
+        StyleKeyframes::of(frames.into())
+            .duration(animation.duration)
+            .delay(animation.delay)
+            .easing(animation.easing)
+            .iterations(animation.iterations)
+            .frame_rate(animation.frame_rate)
     }
 }
 

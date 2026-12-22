@@ -7,7 +7,7 @@ use std::cell::Cell;
 
 use nsh_core::{
     Color, Command, EventKind, LayoutAnimation, NodeId, Op, Prop, Style, StyleDecl, StyleError,
-    StylePatch, StyleValue, TransformKind, TransformProperty,
+    StyleKey, StylePatch, StyleValue, TransformKind, TransformProperty,
     animation::{AnimationOp, AnimationProp, Driver, Easing, Extrapolate, MathOp, Operand, Output},
     geometry::{Percentage, Points, point},
     js::{
@@ -890,6 +890,20 @@ fn decode_style<'js>(
                 }
                 continue;
             }
+        }
+        if key == "animationName" && value.is_object() && animated_value(&value).is_none() {
+            // Frames of the app's own; a built-in animation is a name.
+            let frames = decode_host(value, budget, |input| {
+                nsh_core::js::animation::style_keyframes(input)
+            })?;
+            let set = frames.and_then(|frames| {
+                let decl = StyleDecl::Set(StyleKey::AnimationName, frames);
+                patch.push(style, decl).map_err(|e| format!("{e:?}"))
+            });
+            if let Err(message) = set {
+                warnings.warn(format!("style `{key}`: {message}"));
+            }
+            continue;
         }
         if (key == "fontVariant" || key == "transformOrigin")
             && let Some(items) = value.as_array()
@@ -1868,6 +1882,26 @@ mod tests {
             "{ boxShadow: [{ x: 1 }] }",
             "{ boxShadow: [{ x: 1, y: 1, offsetX: 2 }] }",
             "{ textShadow: [{ x: 1, y: 1, spread: 2 }] }",
+        ] {
+            assert_eq!(style(wrong), style("{}"), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn an_animation_takes_frames_or_a_name() {
+        // Equal frames are one animation, however they are written.
+        let breathe = "{ animationName: { from: { opacity: 1 }, to: { opacity: 0.2 } } }";
+        assert_eq!(
+            style(breathe),
+            style("{ animationName: { '100%': { opacity: 0.2 }, '0%': { opacity: 1 } } }")
+        );
+        assert_ne!(style(breathe), style("{}"));
+        assert_ne!(style(breathe), style("{ animationName: 'pulse' }"));
+        // A frame that says what it cannot leaves the animation as it was.
+        for wrong in [
+            "{ animationName: { to: { width: 10 } } }",
+            "{ animationName: { half: { opacity: 0 } } }",
+            "{ animationName: { __av: 3 } }",
         ] {
             assert_eq!(style(wrong), style("{}"), "{wrong}");
         }

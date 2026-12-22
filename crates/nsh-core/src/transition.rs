@@ -1,8 +1,8 @@
 //! What animates on one view, without the view: `LayoutAnimation`
 //! (frames, insertions, removals), style `transition`s (a text's color
 //! included) and keyframe `animation`s (`spin`, `ping`, `pulse`,
-//! `bounce`), stepped by a desktop backend's frame clock (Windows, GPUI,
-//! Linux and macOS share it).
+//! `bounce`, an app's own), stepped by a desktop backend's frame clock
+//! (Windows, GPUI, Linux and macOS share it).
 //!
 //! A backend keeps a [`Live`] beside a view that animates and runs a
 //! frame callback while it has something to do; other views carry
@@ -41,11 +41,11 @@ use std::sync::Arc;
 
 use crate::{
     AttributedText, Bounds, BoxShadow, Color, Corners, Edges, Effects, Filter, Gradient,
-    KeyframeAnimation, Keyframes, LayoutCurve, LayoutProperty, LayoutTransition, Points,
-    SharedResize, Transform, TransformKind, Transition, TransitionProps, ViewStyle,
+    KeyframeTransform, LayoutCurve, LayoutProperty, LayoutTransition, Points, SharedResize,
+    StyleKeyframes, TrackFrame, Transform, TransformKind, Transition, TransitionProps, ViewStyle,
     animation::{self, first_frame_stall},
     element::Spring,
-    geometry::{Percentage, Point, Radians, Size, deg, point, size},
+    geometry::{Percentage, Point, Radians, Size, point, size},
 };
 
 /// What animates on one view, and the values drawing reads.
@@ -138,7 +138,7 @@ impl Live {
     /// When this `Live` is actively animating only a pure 2D translation,
     /// returns `Some((target_dx, target_dy))` — the remaining point delta from
     /// `current.transform` to the style track's resting target (`(0, 0)` when
-    /// only a same-size frame move or vertical-shift keyframe runs).
+    /// only a same-size frame move or keyframes that translate run).
     /// Returns `None` if idle or if any active track changes opacity, color,
     /// size, non-transform style properties, scale, rotation, skew, or
     /// perspective.
@@ -148,7 +148,7 @@ impl Live {
             || self.color.running()
             || self.presence.is_some()
             || self.opacity != 1.0
-            || self.extra.scale != 1.0
+            || self.extra.scales() != (1.0, 1.0)
             || self.extra.rotate.0 != 0.0
         {
             return None;
@@ -156,7 +156,7 @@ impl Live {
         if self
             .keyframes
             .as_ref()
-            .is_some_and(|run| !matches!(run.animation.keyframes, Keyframes::Bounce))
+            .is_some_and(|run| !run.only_translates())
         {
             return None;
         }
@@ -187,9 +187,8 @@ impl Live {
     /// nothing animates, or only keyframes that repeat forever.
     pub fn deadline(&self, now: f64) -> Option<f64> {
         let keyframes = self.keyframes.as_ref().and_then(|run| {
-            let n = run.animation.iterations?;
-            let length = run.animation.delay.max(0.0) + n as f32 * run.animation.duration.max(0.0);
-            Some(run.start.map_or(now, |start| start + length as f64))
+            let length = run.keyframes.length_ms()?;
+            Some(run.start.map_or(now, |start| start + length))
         });
         [
             self.frame.as_ref().map(|t| t.timing.end(now)),
@@ -216,7 +215,7 @@ impl Live {
             && !self.color.running()
             && self.presence.is_none();
         let run = self.keyframes.as_ref().filter(|_| keyframes_alone)?;
-        crate::style::frame_rate(run.animation.frame_rate)
+        run.keyframes.highest_frame_rate()
     }
 
     /// True while a frame callback steps it.
@@ -345,11 +344,8 @@ impl Live {
     /// Starts what [`restyle`] found.
     pub fn restyle(&mut self, restyle: Restyle) {
         self.style = restyle.track;
-        if let Some(animation) = restyle.keyframes {
-            self.keyframes = animation.map(|animation| KeyframeRun {
-                animation,
-                start: None,
-            });
+        if let Some(keyframes) = restyle.keyframes {
+            self.keyframes = keyframes.map(KeyframeRun::new);
             if self.keyframes.is_none() {
                 self.opacity = self.presence.as_ref().map_or(1.0, Presence::opacity);
                 self.extra = self.presence.as_ref().map_or(Extra::NONE, Presence::extra);
@@ -471,13 +467,13 @@ impl Live {
 
         if let Some(run) = &mut self.keyframes {
             let start = *run.start.get_or_insert(now);
-            match keyframes_at(&run.animation, (now - start) as f32) {
+            match run.at(now - start) {
                 Some((o, e)) => {
                     opacity *= o;
+                    // Only its scale comes from appearing or disappearing.
                     extra = Extra {
-                        rotate: extra.rotate + e.rotate,
                         scale: extra.scale * e.scale,
-                        shift_y: extra.shift_y + e.shift_y,
+                        ..e
                     };
                 }
                 None => self.keyframes = None,
@@ -508,12 +504,18 @@ pub(crate) fn settle_time(style: &ViewStyle) -> std::time::Duration {
         .transition
         .filter(|t| t.properties.0 != 0)
         .map_or(0.0, |t| f64::from(t.run_ms()) + f64::from(t.delay.max(0.0)));
-    let keyframes = style.animation.as_ref().map_or(0.0, |a| {
-        a.iterations.map_or(0.0, |n| {
-            f64::from(a.delay.max(0.0)) + f64::from(n) * f64::from(a.duration.max(0.0))
-        })
-    });
+    let keyframes = keyframes_of(style)
+        .and_then(|keyframes| keyframes.length_ms())
+        .unwrap_or(0.0);
     ms_to_duration(transition).max(ms_to_duration(keyframes))
+}
+
+/// The keyframes `style` runs: its own, or a built-in animation's.
+fn keyframes_of(style: &ViewStyle) -> Option<StyleKeyframes> {
+    match &style.keyframes {
+        Some(keyframes) => Some(StyleKeyframes::clone(keyframes)),
+        None => style.animation.map(StyleKeyframes::from),
+    }
 }
 
 /// What a style change starts, from [`restyle`] for [`Live::restyle`].
@@ -521,7 +523,7 @@ pub(crate) fn settle_time(style: &ViewStyle) -> std::time::Duration {
 pub struct Restyle {
     track: Option<StyleTrack>,
     /// The new keyframe animation, when it changed.
-    keyframes: Option<Option<KeyframeAnimation>>,
+    keyframes: Option<Option<StyleKeyframes>>,
 }
 
 /// A view's style changed from `old` to `style`: what it starts (a
@@ -552,7 +554,7 @@ pub fn restyle_supported(
     supported: TransitionProps,
 ) -> Option<Restyle> {
     // Keyframes restart only when the animation itself changes, as in CSS.
-    let keyframes_changed = style.animation != old.animation;
+    let keyframes_changed = style.animation != old.animation || style.keyframes != old.keyframes;
     let transition = style.transition.and_then(|t| {
         let props = TransitionProps(t.properties.0 & supported.0);
         (!reduce_motion
@@ -566,7 +568,7 @@ pub fn restyle_supported(
     if transition.is_none() && !keyframes_changed {
         return None;
     }
-    let keyframes = keyframes_changed.then(|| style.animation.filter(|_| !reduce_motion));
+    let keyframes = keyframes_changed.then(|| keyframes_of(style).filter(|_| !reduce_motion));
     let track = transition.map(|(t, props)| {
         let to = style.clone();
         lerp_style(style, old, &to, props, 0.0);
@@ -720,8 +722,10 @@ pub fn recolor(
     })
 }
 
-/// A rotation, scale and vertical shift around the transform origin, which
-/// appearing, disappearing and keyframes add to the style's transform.
+/// A shift, rotation and scale around the transform origin, applied in that
+/// order inside the style's transform (CSS's `translate() rotate() scale()`
+/// after it), which appearing, disappearing and keyframes add to it.
+/// [`Extra::translation`] and [`Extra::scales`] sum up what it holds.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Extra {
@@ -729,6 +733,12 @@ pub struct Extra {
     pub rotate: Radians,
     /// Uniform scale.
     pub scale: f32,
+    /// Horizontal and vertical scale, besides `scale`.
+    pub stretch: Size<f32>,
+    /// Shift in points, besides the fractions.
+    pub offset: Point<Points>,
+    /// Horizontal shift, a fraction of the view's width.
+    pub shift_x: Percentage,
     /// Vertical shift, a fraction of the view's height.
     pub shift_y: Percentage,
 }
@@ -738,8 +748,45 @@ impl Extra {
     pub const NONE: Extra = Extra {
         rotate: Radians(0.0),
         scale: 1.0,
+        stretch: size(1.0, 1.0),
+        offset: point(Points(0.0), Points(0.0)),
+        shift_x: Percentage(0.0),
         shift_y: Percentage(0.0),
     };
+
+    /// The whole shift of a view of `size`, in points.
+    pub fn translation(&self, size: Size<Points>) -> Point<Points> {
+        point(
+            self.offset.x + self.shift_x.of(size.width),
+            self.offset.y + self.shift_y.of(size.height),
+        )
+    }
+
+    /// The whole horizontal and vertical scale.
+    pub fn scales(&self) -> (f32, f32) {
+        (
+            self.scale * self.stretch.width,
+            self.scale * self.stretch.height,
+        )
+    }
+}
+
+impl From<KeyframeTransform> for Extra {
+    fn from(transform: KeyframeTransform) -> Self {
+        let uniform = transform.scale.width == transform.scale.height;
+        Extra {
+            rotate: transform.rotate,
+            scale: if uniform { transform.scale.width } else { 1.0 },
+            stretch: if uniform {
+                size(1.0, 1.0)
+            } else {
+                transform.scale
+            },
+            offset: transform.offset,
+            shift_x: transform.fraction.x,
+            shift_y: transform.fraction.y,
+        }
+    }
 }
 
 impl Default for Extra {
@@ -1133,55 +1180,108 @@ impl Presence {
     }
 }
 
+/// Keyframes that run on a view.
 struct KeyframeRun {
-    animation: KeyframeAnimation,
+    keyframes: StyleKeyframes,
+    /// What multiplies the opacity over an iteration (empty: nothing).
+    opacity: Vec<TrackFrame<f32>>,
+    /// What is added to the transform (empty: nothing).
+    transform: Vec<TrackFrame<KeyframeTransform>>,
     start: Option<f64>,
 }
 
-/// The opacity multiplier and extra transform of `animation`, `elapsed` ms
-/// after it was set; `None` once a finite animation ended. During the delay
-/// the view shows its own values, as CSS without `animation-fill-mode`.
-fn keyframes_at(animation: &KeyframeAnimation, elapsed: f32) -> Option<(f32, Extra)> {
-    let t = elapsed - animation.delay;
-    if t < 0.0 {
-        return Some((1.0, Extra::NONE));
-    }
-    let d = animation.duration;
-    if d <= 0.0 || animation.iterations.is_some_and(|n| t >= n as f32 * d) {
-        return None;
-    }
-    let frac = (t % d) / d;
-    let ease = |x: f32| cubic_bezier(animation.easing, x);
-    let mut extra = Extra::NONE;
-    let mut opacity = 1.0;
-    match animation.keyframes {
-        Keyframes::Spin => extra.rotate = deg(360.0 * ease(frac)),
-        Keyframes::Ping => {
-            // 75%, 100% { transform: scale(2); opacity: 0 }
-            let q = if frac < 0.75 { ease(frac / 0.75) } else { 1.0 };
-            extra.scale = 1.0 + q;
-            opacity = 1.0 - q;
-        }
-        Keyframes::Pulse => {
-            // 50% { opacity: .5 }
-            let q = if frac < 0.5 {
-                ease(frac * 2.0)
-            } else {
-                1.0 - ease(frac * 2.0 - 1.0)
-            };
-            opacity = 1.0 - 0.5 * q;
-        }
-        Keyframes::Bounce => {
-            // 0%, 100% { translateY(-25%) } eased in, 50% { none } eased
-            // out; the animation's own easing does not apply.
-            extra.shift_y = Percentage(if frac < 0.5 {
-                -0.25 * (1.0 - cubic_bezier([0.8, 0.0, 1.0, 1.0], frac * 2.0))
-            } else {
-                -0.25 * cubic_bezier([0.0, 0.0, 0.2, 1.0], frac * 2.0 - 1.0)
-            });
+impl KeyframeRun {
+    fn new(keyframes: StyleKeyframes) -> Self {
+        KeyframeRun {
+            opacity: keyframes.opacity_track(),
+            transform: keyframes.transform_track(),
+            keyframes,
+            start: None,
         }
     }
-    Some((opacity, extra))
+
+    /// Whether all they do is move the view.
+    fn only_translates(&self) -> bool {
+        self.opacity.is_empty()
+            && self
+                .transform
+                .iter()
+                .all(|frame| frame.value.is_translation())
+    }
+
+    /// The opacity multiplier and extra transform `elapsed` ms after they
+    /// were set; `None` once a finite number of iterations is over. During
+    /// the delay the view shows its own values, as CSS without
+    /// `animation-fill-mode`.
+    fn at(&self, elapsed: f64) -> Option<(f32, Extra)> {
+        let t = elapsed - f64::from(self.keyframes.delay_ms());
+        if t < 0.0 {
+            return Some((1.0, Extra::NONE));
+        }
+        let duration = f64::from(self.keyframes.duration_ms());
+        if duration <= 0.0 {
+            return None;
+        }
+        let iteration = (t / duration).floor();
+        if self
+            .keyframes
+            .iteration_count()
+            .is_some_and(|count| iteration >= f64::from(count))
+        {
+            return None;
+        }
+        let mut progress = (t / duration - iteration) as f32;
+        // Which way it plays only depends on whether it is odd.
+        let direction = self.keyframes.playback_direction();
+        if direction.reversed((iteration % 2.0) as u32) {
+            progress = 1.0 - progress;
+        }
+        let opacity = sample_track(&self.opacity, progress, lerp).unwrap_or(1.0);
+        let extra = sample_track(&self.transform, progress, lerp_keyframe_transform)
+            .map_or(Extra::NONE, Extra::from);
+        Some((opacity, extra))
+    }
+}
+
+/// What `track` shows `progress` of the way through an iteration played
+/// forwards; `None` for an empty one.
+fn sample_track<T: Copy>(
+    track: &[TrackFrame<T>],
+    progress: f32,
+    lerp: impl Fn(T, T, f32) -> T,
+) -> Option<T> {
+    let next = track.partition_point(|frame| frame.offset <= progress);
+    let Some(from) = next.checked_sub(1).and_then(|i| track.get(i)) else {
+        return track.first().map(|frame| frame.value);
+    };
+    let Some(to) = track.get(next) else {
+        return Some(from.value);
+    };
+    let along = (progress - from.offset) / (to.offset - from.offset);
+    Some(lerp(from.value, to.value, cubic_bezier(from.easing, along)))
+}
+
+fn lerp_keyframe_transform(
+    a: KeyframeTransform,
+    b: KeyframeTransform,
+    t: f32,
+) -> KeyframeTransform {
+    let percentage = |a: Percentage, b: Percentage| Percentage(lerp(a.0, b.0, t));
+    let mut at = KeyframeTransform::IDENTITY;
+    at.offset = point(
+        lerp_points(a.offset.x, b.offset.x, t),
+        lerp_points(a.offset.y, b.offset.y, t),
+    );
+    at.fraction = point(
+        percentage(a.fraction.x, b.fraction.x),
+        percentage(a.fraction.y, b.fraction.y),
+    );
+    at.rotate = Radians(lerp(a.rotate.0, b.rotate.0, t));
+    at.scale = size(
+        lerp(a.scale.width, b.scale.width, t),
+        lerp(a.scale.height, b.scale.height, t),
+    );
+    at
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -1492,11 +1592,7 @@ fn lerp_rect(a: Bounds<Points>, b: Bounds<Points>, t: f32) -> Bounds<Points> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        LayoutAnimation, TransformKind,
-        element::Spring,
-        geometry::{point, size},
-    };
+    use crate::{KeyframeAnimation, Keyframes, LayoutAnimation, geometry::deg};
 
     /// Most tests step with [`Live::step`] and [`Timing::at`], which keep
     /// the real time (a deadline's steps), so a first step followed by one
@@ -2505,46 +2601,101 @@ mod tests {
             iterations,
             frame_rate: None,
         };
-        let spin = anim(Keyframes::Spin, None);
-        assert!(close(
-            keyframes_at(&spin, 250.0).unwrap().1.rotate.to_degrees(),
-            90.0
-        ));
-        assert!(close(
-            keyframes_at(&spin, 1250.0).unwrap().1.rotate.to_degrees(),
-            90.0
-        ));
-        let ping = anim(Keyframes::Ping, Some(1));
-        let (o, e) = keyframes_at(&ping, 375.0).unwrap();
+        let run = |animation: KeyframeAnimation| KeyframeRun::new(animation.into());
+        let spin = run(anim(Keyframes::Spin, None));
+        assert!(close(spin.at(250.0).unwrap().1.rotate.to_degrees(), 90.0));
+        assert!(close(spin.at(1250.0).unwrap().1.rotate.to_degrees(), 90.0));
+        let ping = run(anim(Keyframes::Ping, Some(1)));
+        let (o, e) = ping.at(375.0).unwrap();
         assert!(close(o, 0.5) && close(e.scale, 1.5));
-        assert!(close(keyframes_at(&ping, 900.0).unwrap().0, 0.0));
-        assert!(keyframes_at(&ping, 1000.0).is_none());
-        let pulse = anim(Keyframes::Pulse, None);
-        assert!(close(keyframes_at(&pulse, 500.0).unwrap().0, 0.5));
-        assert!(close(keyframes_at(&pulse, 0.0).unwrap().0, 1.0));
-        let bounce = anim(Keyframes::Bounce, None);
-        assert!(close(
-            keyframes_at(&bounce, 0.0).unwrap().1.shift_y.0,
-            -0.25
-        ));
-        assert!(close(
-            keyframes_at(&bounce, 500.0).unwrap().1.shift_y.0,
-            0.0
-        ));
+        assert!(close(ping.at(900.0).unwrap().0, 0.0));
+        assert!(ping.at(1000.0).is_none());
+        let pulse = run(anim(Keyframes::Pulse, None));
+        assert!(close(pulse.at(500.0).unwrap().0, 0.5));
+        assert!(close(pulse.at(0.0).unwrap().0, 1.0));
+        let bounce = run(anim(Keyframes::Bounce, None));
+        assert!(bounce.only_translates() && !ping.only_translates());
+        assert!(close(bounce.at(0.0).unwrap().1.shift_y.0, -0.25));
+        assert!(close(bounce.at(500.0).unwrap().1.shift_y.0, 0.0));
         // Delayed: the view's own values.
-        let delayed = KeyframeAnimation {
-            delay: 300.0,
-            ..spin
+        let delayed = run(anim(Keyframes::Spin, None).delay(300.0));
+        assert_eq!(delayed.at(100.0), Some((1.0, Extra::NONE)));
+    }
+
+    #[test]
+    fn keyframes_of_an_app() {
+        use crate::{StyleKeyframe, animation::PlaybackDirection};
+        let run = |keyframes: StyleKeyframes| KeyframeRun::new(keyframes.duration(800.0));
+        let opacity = |run: &KeyframeRun, ms| run.at(ms).unwrap().0;
+        // Half of its opacity's way, back and forth, each segment eased.
+        let breathe = StyleKeyframes::new([
+            StyleKeyframe::at(0.0).opacity(1.0),
+            StyleKeyframe::at(1.0).opacity(0.2),
+        ])
+        .easing([0.42, 0.0, 0.58, 1.0]);
+        let there_and_back = run(breathe.clone().alternate());
+        assert!(close(opacity(&there_and_back, 400.0), 0.6));
+        assert!(opacity(&there_and_back, 200.0) > 0.85);
+        assert!(close(opacity(&there_and_back, 800.0), 0.2));
+        assert!(close(opacity(&there_and_back, 1200.0), 0.6));
+        assert!(close(opacity(&there_and_back, 1600.0), 1.0));
+        let backwards = run(breathe.direction(PlaybackDirection::Reverse).iterations(1));
+        assert!(close(opacity(&backwards, 0.0), 0.2));
+        assert!(backwards.at(800.0).is_none());
+        // A channel's frames are those that name it: the view's own value
+        // stands at an end without one, and a frame's easing leads on.
+        let mixed = run(StyleKeyframes::new([
+            StyleKeyframe::at(0.5).opacity(0.0).easing([0.0; 4]),
+            StyleKeyframe::at(1.0)
+                .translate(Points(10.0), Percentage(1.0))
+                .rotate(Radians(1.0))
+                .scale_xy(3.0, 1.0),
+        ]));
+        assert!(close(opacity(&mixed, 200.0), 0.5));
+        assert!(close(opacity(&mixed, 600.0), 0.5));
+        let extra = mixed.at(400.0).unwrap().1;
+        let shift = extra.translation(size(Points(40.0), Points(20.0)));
+        assert!(close(shift.x.0, 5.0) && close(shift.y.0, 10.0), "{shift:?}");
+        let (wide, high) = extra.scales();
+        assert!(close(wide, 2.0) && close(high, 1.0), "{extra:?}");
+        assert!(close(extra.rotate.0, 0.5));
+    }
+
+    #[test]
+    fn keyframes_restart_only_when_they_change() {
+        use crate::StyleKeyframe;
+        let styled = |low: f32| {
+            let keyframes = StyleKeyframes::new([StyleKeyframe::at(1.0).opacity(low)]);
+            Box::new(ViewStyle {
+                keyframes: Some(Arc::new(keyframes)),
+                ..ViewStyle::default()
+            })
         };
-        assert_eq!(keyframes_at(&delayed, 100.0), Some((1.0, Extra::NONE)));
+        let old = styled(0.2);
+        // Made anew with the same frames, as by rendering again.
+        assert!(restyle(&old, &mut styled(0.2), false).is_none());
+        let changed = restyle(&old, &mut styled(0.3), false).unwrap();
+        assert!(changed.keyframes.flatten().is_some());
+        // Less motion: none run.
+        let reduced = restyle(&old, &mut styled(0.3), true).unwrap();
+        assert_eq!(reduced.keyframes, Some(None));
+        // Removed: the view shows its own values again.
+        let mut live = Live::default();
+        let (mut frame, mut style) = (Bounds::default(), styled(0.2));
+        live.restyle(restyle(&ViewStyle::default(), &mut style, false).unwrap());
+        live.step(0.0, &mut frame, &mut style);
+        live.step(500.0, &mut frame, &mut style);
+        assert!(close(live.opacity(), 0.6));
+        live.restyle(restyle(&old, &mut Box::default(), false).unwrap());
+        assert!(live.idle() && live.opacity() == 1.0);
     }
 
     #[test]
     fn keyframes_alone_ask_for_their_frame_rate() {
         let spin = KeyframeAnimation::new(Keyframes::Spin);
-        let restyle = |animation| Restyle {
+        let restyle = |animation: Option<KeyframeAnimation>| Restyle {
             track: None,
-            keyframes: Some(animation),
+            keyframes: Some(animation.map(StyleKeyframes::from)),
         };
         let mut live = Live::default();
         assert_eq!(live.frame_rate(), None);
@@ -2606,13 +2757,13 @@ mod tests {
             frame_rate: None,
         };
         live.keyframes = Some(KeyframeRun {
-            animation: spin(None),
             start: Some(0.0),
+            ..KeyframeRun::new(spin(None).into())
         });
         assert_eq!(live.deadline(10.0), None);
         live.keyframes = Some(KeyframeRun {
-            animation: spin(Some(2)),
             start: Some(0.0),
+            ..KeyframeRun::new(spin(Some(2)).into())
         });
         assert_eq!(live.deadline(10.0), Some(2001.0));
     }

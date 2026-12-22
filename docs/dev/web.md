@@ -714,6 +714,13 @@ measured against it frame by frame (`requestAnimationFrame` samplers of computed
   transforms follow the view's own (and the animated values bound to it), as the native backends apply them after
   the style's. Opacity is multiplied, not replaced: a view with keyframes writes `opacity: calc(<opacity> *
   var(--nsh-ko))`, and the keyframes add to the registered `--nsh-ko` (initial 1).
+  An app's own (`animationName` with frames) are `@keyframes` rules the engine writes (`encode.rs` `keyframe_rules`),
+  one per property, named after their content (`nsh-k<hash>`) and sent with the class that plays them (`["css", name,
+  text, rule, frames, …]`): equal frames are one rule, so a view styled again with them plays on, and `nsh.js`
+  (`playKeyframes`) counts the classes that play a rule and deletes it with the last. The transform is added as above;
+  the opacity replaces the view's (`opacity: calc(<factor> * var(--nsh-o))`, the class naming its own opacity in
+  `--nsh-o`), since a browser can play an `opacity` that replaces off the main thread but not a custom property. While
+  they show an opacity, an animated value bound to the view's `opacity` does not show: bind it on a view around it.
 - **Layout animations** (`op_la`, for the rest of the batch) run with Web Animations, which play over the views' own
   inline and class styles without replacing them: frames animate `left` / `top` / `width` / `height` from where the
   view shows (a running animation's frame, so an interruption continues from there), never a view's first frame;

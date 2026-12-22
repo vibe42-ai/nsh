@@ -1,8 +1,8 @@
 //! Animated changes of views: `LayoutAnimation` (frames, insertions,
 //! removals), style `transition`s and keyframe `animation`s (`spin`,
-//! `ping`, `pulse`, `bounce`), run on the display link. How they animate
-//! is [`nsh_core::transition`]'s; this module decides which views
-//! animate and runs their frames.
+//! `ping`, `pulse`, `bounce`, an app's own), run on the display link. How
+//! they animate is [`nsh_core::transition`]'s; this module decides which
+//! views animate and runs their frames.
 //!
 //! A view that animates gets a [`Live`] in [`ViewState::live`] and a frame
 //! callback ([`Surface::add_frame_callback`]) that runs until nothing is
@@ -43,10 +43,16 @@ use crate::{
 
 /// `E · m`: `extra` (scale, then rotation, then the shift), then `m` (row
 /// vectors, in the view's local space about its transform origin).
-pub(crate) fn apply_extra(extra: Extra, m: Matrix, height: f32) -> Matrix {
+pub(crate) fn apply_extra(extra: Extra, m: Matrix, size: Size<Points>) -> Matrix {
     let mut e = Matrix::IDENTITY;
-    if extra.scale != 1.0 {
-        e = e.mul(&Matrix::of(TransformKind::Scale, extra.scale as f64));
+    let (wide, high) = extra.scales();
+    if wide == high {
+        if wide != 1.0 {
+            e = e.mul(&Matrix::of(TransformKind::Scale, wide as f64));
+        }
+    } else {
+        e = e.mul(&Matrix::of(TransformKind::ScaleX, wide as f64));
+        e = e.mul(&Matrix::of(TransformKind::ScaleY, high as f64));
     }
     if extra.rotate.0 != 0.0 {
         e = e.mul(&Matrix::of(
@@ -54,9 +60,12 @@ pub(crate) fn apply_extra(extra: Extra, m: Matrix, height: f32) -> Matrix {
             extra.rotate.to_degrees() as f64,
         ));
     }
-    if extra.shift_y.0 != 0.0 {
-        let dy = (extra.shift_y.0 * height) as f64;
-        e = e.mul(&Matrix::of(TransformKind::TranslateY, dy));
+    let shift = extra.translation(size);
+    if shift.x.0 != 0.0 {
+        e = e.mul(&Matrix::of(TransformKind::TranslateX, shift.x.0 as f64));
+    }
+    if shift.y.0 != 0.0 {
+        e = e.mul(&Matrix::of(TransformKind::TranslateY, shift.y.0 as f64));
     }
     e.mul(&m)
 }
@@ -235,7 +244,7 @@ pub(crate) fn style_changed(surface: &Rc<Surface>, view: &NshView, old: &ViewSty
     // The old values show until the first frame of a transition.
     let restyle = {
         let mut s = view.state_mut();
-        if s.style.is_none() && old.animation.is_none() {
+        if s.style.is_none() && old.animation.is_none() && old.keyframes.is_none() {
             None
         } else {
             let was_none = s.style.is_none();

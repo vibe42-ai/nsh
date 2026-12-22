@@ -4,19 +4,22 @@
 //! decoded, `nsh/animated` is made (`nsh-js` `animated.rs`) and
 //! `animation.gen.ts` (the declarations) is generated. Keyframes and
 //! motions (`Animated.keyframes`, `createMotion`, `motions`) are decoded
-//! here too, and their presets come from `animation::PRESETS`.
+//! here too, and their presets come from `animation::PRESETS`; so are the
+//! frames of a style's `animationName`.
 
 use std::fmt::Write as _;
 
 use super::host::{HostCx, HostInput, HostList, HostValue, field};
 use crate::{
-    LayoutAnimation, LayoutCurve, LayoutProperty, LayoutTransition,
+    KeyframeTransform, LayoutAnimation, LayoutCurve, LayoutProperty, LayoutTransition,
+    PropertyValue, StyleKeyframe, StyleValue, TransformKind, TransformOp,
     animation::{
         Composite, Curve, EaseMode, Easing, Keyframe, KeyframeTiming, MotionChannel, MotionPreset,
         MotionSpec, NodeId, PRESETS as MOTIONS, PlaybackDirection, StaggerFrom, StepPosition,
         keyframes,
     },
     element::{Spring, TsTypes},
+    geometry::deg,
 };
 
 /// A curve of `Easing`: its name, its parameter (name and default) and
@@ -206,6 +209,172 @@ pub fn keyframes_composite<I: HostInput>(input: &I, node: NodeId) -> Composite {
         .map(|k| keyframe_list(&k))
         .unwrap_or_default();
     keyframes(node, &frames, &keyframe_timing(input))
+}
+
+/// The frames of a style's `animationName` (`{ from: { opacity: 1 }, "50%":
+/// { transform: "scale(1.1)" } }`, CSS's `@keyframes`), as its value. The
+/// error says what is wrong with them: like an invalid declaration, they
+/// are left out as a whole.
+pub fn style_keyframes<I: HostInput>(input: &I) -> Result<PropertyValue, String> {
+    let mut frames = Vec::new();
+    for (selector, styles) in input.entries() {
+        if styles.is_nullish() {
+            continue;
+        }
+        for place in selector.split(',') {
+            let offset = match place.trim() {
+                "from" => Some(0.0),
+                "to" => Some(1.0),
+                place => place
+                    .strip_suffix('%')
+                    .and_then(crate::css::number)
+                    .map(|percent| percent / 100.0)
+                    .filter(|offset| (0.0..=1.0).contains(offset)),
+            };
+            let offset = offset
+                .ok_or_else(|| format!("`{selector}` is not `from`, `to` or a percentage"))?;
+            let frame = style_keyframe(&styles, offset);
+            frames.push(frame.map_err(|error| format!("`{selector}`: {error}"))?);
+        }
+    }
+    Ok(PropertyValue::StyleKeyframes(StyleKeyframe::in_order(
+        frames,
+    )))
+}
+
+fn style_keyframe<I: HostInput>(styles: &I, offset: f32) -> Result<StyleKeyframe, String> {
+    if !styles.is_object() {
+        return Err("a frame is an object of styles".into());
+    }
+    let mut frame = StyleKeyframe::at(offset);
+    for (property, value) in styles.entries() {
+        if value.is_nullish() {
+            continue;
+        }
+        if value.animated_node().is_some() {
+            return Err(format!("`{property}` cannot be an animated value"));
+        }
+        let invalid = || format!("invalid value for `{property}`");
+        frame = match property.as_str() {
+            "opacity" => {
+                let opacity = step_amount(&value, crate::css::amount);
+                frame.opacity(opacity.ok_or_else(invalid)?)
+            }
+            "transform" => {
+                *frame.transform_mut() = keyframe_transform(&value)?;
+                frame
+            }
+            "animationTimingFunction" => {
+                let curve = value
+                    .as_string()
+                    .and_then(|s| crate::style::timing_function(StyleValue::Str(&s)).ok());
+                frame.easing(curve.ok_or_else(invalid)?)
+            }
+            _ => {
+                return Err(format!(
+                    "a frame sets `opacity` and `transform`, not `{property}`"
+                ));
+            }
+        };
+    }
+    Ok(frame)
+}
+
+/// A finite number, or a string as `parse` reads it.
+fn step_amount<I: HostInput>(value: &I, parse: fn(&str) -> Option<f32>) -> Option<f32> {
+    match value.as_number() {
+        Some(n) => Some(n as f32).filter(|n| n.is_finite()),
+        None => parse(&value.as_string()?),
+    }
+}
+
+/// A frame's `transform`: CSS's string, or a list of steps.
+fn keyframe_transform<I: HostInput>(value: &I) -> Result<KeyframeTransform, String> {
+    let steps = match value.as_string() {
+        Some(css) => crate::transform::parse_css(&css).ok_or("invalid `transform`")?,
+        None => {
+            let list = value.as_list().ok_or("invalid `transform`")?;
+            let mut steps = Vec::new();
+            for step in (0..list.len()).filter_map(|i| list.item(i)) {
+                for (name, amount) in step.entries() {
+                    let step = keyframe_step(&name, &amount);
+                    steps.push(step.ok_or_else(|| format!("invalid `transform` step `{name}`"))?);
+                }
+            }
+            steps
+        }
+    };
+    let mut transform = KeyframeTransform::IDENTITY;
+    let mut last = 0;
+    for TransformOp { kind, value } in steps {
+        let place = match kind {
+            TransformKind::TranslateX => {
+                transform.offset.x.0 += value;
+                0
+            }
+            TransformKind::TranslateY => {
+                transform.offset.y.0 += value;
+                0
+            }
+            TransformKind::TranslateXFraction => {
+                transform.fraction.x.0 += value;
+                0
+            }
+            TransformKind::TranslateYFraction => {
+                transform.fraction.y.0 += value;
+                0
+            }
+            TransformKind::Rotate => {
+                transform.rotate.0 += deg(value).0;
+                1
+            }
+            TransformKind::Scale => {
+                transform.scale.width *= value;
+                transform.scale.height *= value;
+                2
+            }
+            TransformKind::ScaleX => {
+                transform.scale.width *= value;
+                2
+            }
+            TransformKind::ScaleY => {
+                transform.scale.height *= value;
+                2
+            }
+            TransformKind::RotateX
+            | TransformKind::RotateY
+            | TransformKind::SkewX
+            | TransformKind::SkewY
+            | TransformKind::Perspective => {
+                return Err("a frame's `transform` only translates, rotates and scales".into());
+            }
+        };
+        if place < last {
+            return Err(
+                "a frame's `transform` translates, then rotates, then scales, in this order".into(),
+            );
+        }
+        last = place;
+    }
+    Ok(transform)
+}
+
+/// One step of a frame's `transform`: `{ translateY: "50%" }`.
+fn keyframe_step<I: HostInput>(name: &str, amount: &I) -> Option<TransformOp> {
+    let kind = TransformKind::parse(name)?;
+    let value = match kind {
+        TransformKind::TranslateX | TransformKind::TranslateY => match amount.as_string() {
+            Some(length) => {
+                return crate::transform::translation(kind == TransformKind::TranslateY, &length);
+            }
+            None => step_amount(amount, crate::css::length)?,
+        },
+        _ if kind.is_angle() => step_amount(amount, |s| {
+            crate::css::angle(s).or_else(|| crate::css::number(s))
+        })?,
+        _ => step_amount(amount, crate::css::amount)?,
+    };
+    Some(TransformOp { kind, value })
 }
 
 /// A motion: a preset's name, or `{ keyframes, spring, ...timing }` where
@@ -769,5 +938,78 @@ mod tests {
             None
         );
         assert_eq!(motion_spec(&JsonInput(None)), None);
+    }
+
+    #[test]
+    fn a_style_reads_its_keyframes() {
+        use crate::geometry::{percentage, px};
+        let read = |value| style_keyframes(&JsonInput(Some(&value)));
+        let frames = |frames: Vec<StyleKeyframe>| {
+            Ok(PropertyValue::StyleKeyframes(StyleKeyframe::in_order(
+                frames,
+            )))
+        };
+        let at = StyleKeyframe::at;
+        assert_eq!(
+            read(serde_json::json!({
+                "from": { "opacity": 1 },
+                "to": { "opacity": 0.2, "transform": "none" },
+            })),
+            frames(vec![
+                at(0.0).opacity(1.0),
+                at(1.0).opacity(0.2).translate(px(0.0), px(0.0)),
+            ])
+        );
+        // CSS's string and the list of steps; several places at once.
+        let lifted = |offset| {
+            at(offset)
+                .translate(px(4.0), percentage(-0.5))
+                .rotate(deg(90.0))
+                .scale_xy(2.0, 1.0)
+                .easing([0.42, 0.0, 1.0, 1.0])
+        };
+        for transform in [
+            serde_json::json!("translate(4px, -50%) rotate(0.25turn) scaleX(2)"),
+            serde_json::json!([
+                { "translateX": 4 }, { "translateY": "-50%" }, { "rotate": "90deg" },
+                { "scaleX": 2 },
+            ]),
+        ] {
+            let frame = serde_json::json!({
+                "transform": transform,
+                "animationTimingFunction": "ease-in",
+            });
+            assert_eq!(
+                read(serde_json::json!({ "25%, 75%": frame })),
+                frames(vec![lifted(0.25), lifted(0.75)])
+            );
+        }
+        assert_eq!(read(serde_json::json!({ "50%": {} })), frames(vec![]));
+        // What frames cannot show leaves all of them out.
+        for (wrong, message) in [
+            (serde_json::json!({ "half": {} }), "`half` is not"),
+            (serde_json::json!({ "110%": {} }), "`110%` is not"),
+            (serde_json::json!({ "to": 1 }), "`to`: a frame is"),
+            (serde_json::json!({ "to": { "width": 1 } }), "not `width`"),
+            (
+                serde_json::json!({ "to": { "opacity": { "__av": 1 } } }),
+                "`opacity` cannot be an animated value",
+            ),
+            (
+                serde_json::json!({ "to": { "transform": "scale(2) translateX(1px)" } }),
+                "in this order",
+            ),
+            (
+                serde_json::json!({ "to": { "transform": [{ "rotateX": 1 }] } }),
+                "only translates",
+            ),
+            (
+                serde_json::json!({ "to": { "transform": [{ "scale": "big" }] } }),
+                "step `scale`",
+            ),
+        ] {
+            let error = read(wrong).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
     }
 }

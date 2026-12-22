@@ -1,5 +1,6 @@
 // A case of the API's test suite (docs/dev/compatibility.md): transitions
-// and the built-in keyframe animations as the platform receives them:
+// and keyframe animations, built in or of the app's own frames, as the
+// platform receives them:
 // the animated properties, durations and delays in numbers, `ms` and `s`,
 // every timing function (a cubic Bézier past 0..1 kept as written, NSH's
 // spring as a style and as a class) and iteration counts, set in either
@@ -75,6 +76,28 @@ function App() {
       <View testID="pulse" style={{ height: 4, animationName: "pulse", animationDuration: "2s", animationTimingFunction: "ease-in-out" }} />
       <View testID="bounce" style={{ height: 4, animationName: "bounce", animationIterationCount: 1 }} />
       <View testID="still" style={{ height: 4, animationName: "none" }} />
+      <View
+        testID="frames"
+        style={{
+          height: 4,
+          animationName: { from: { opacity: 1 }, to: { opacity: 0.2 } },
+          animationDuration: 800,
+          animationTimingFunction: "ease-in-out",
+          animationDirection: "alternate",
+        }}
+      />
+      <View
+        testID="frames-transform"
+        style={{
+          height: 4,
+          animationName: {
+            "0%": { transform: "translate(4px, -50%) rotate(45deg) scale(1.2)", animationTimingFunction: "ease-out" },
+            "25%, 75%": { opacity: 0.5, transform: [{ translateX: 8 }, { rotate: "90deg" }, { scaleY: 2 }] },
+          },
+          animationIterationCount: 2,
+        }}
+      />
+      <View testID="backwards" style={{ height: 4, animationName: "ping", animationDirection: "reverse" }} />
     </View>
   );
 }

@@ -347,6 +347,8 @@ style id:pulse animationTimingFunction cubic-bezier(0.42, 0, 0.58, 1)
 style id:bounce animationName bounce
 style id:bounce animationIterationCount 1
 nostyle id:still animationName
+# The app's own frames and a direction are accepted; what they play is
+# checked once nsh-compat's values print a view's own keyframes.
 covers [styles] transitionProperty
 covers [styles] transitionDuration
 covers [styles] transitionDelay

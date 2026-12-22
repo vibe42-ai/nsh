@@ -234,7 +234,8 @@ function fadingEdges([start, end], viewport, total, offset) {
 /* Keyframe animations (animate-spin, -ping, -pulse, -bounce) run with
    animation-composition: add: their transforms follow the view's own (as the
    native backends apply them), and --nsh-ko is added to 1 to make the factor
-   the view's opacity is multiplied by (opacity: calc(<opacity> * var(--nsh-ko))). */
+   the view's opacity is multiplied by (opacity: calc(<opacity> * var(--nsh-ko))).
+   An app's own keyframes are rules the engine makes (playKeyframes). */
 /** Screen motion (the Linux backend's): a push or pop slides for SLIDE_MS
  * while the screen under it moves by PARALLAX of the width, a fade takes
  * FADE_MS, both easing out cubically (1 - (1 - t)^3, exactly). */
@@ -960,7 +961,47 @@ const CLASSES = {
   unused: new Set(),
   /** How many released classes wait before `sweepClasses` deletes them. */
   sweepAt: SWEEP_MIN,
+  /** `@keyframes` rules of apps' own keyframes, by name (made from their
+   * content by the engine) -> the rule and how many classes play it. */
+  keyframes: new Map(),
+  /** Class -> the names of the keyframes it plays. */
+  plays: new Map(),
 };
+
+/** Class `name` plays `frames` (names and contents of `@keyframes` rules
+ * in turn, none: no keyframes of an app's own). Rules it kept stay the same
+ * ones, so what plays goes on; those no class plays any more go. */
+function playKeyframes(name, frames) {
+  const before = CLASSES.plays.get(name);
+  if (!before && !frames.length) return;
+  const names = [];
+  for (let i = 0; i + 1 < frames.length; i += 2) {
+    const [key, text] = [frames[i], frames[i + 1]];
+    let entry = CLASSES.keyframes.get(key);
+    if (!entry) {
+      const sheet = classSheet("nsh-keyframes");
+      try {
+        const at = sheet.insertRule(`@keyframes ${key}{${text}}`, sheet.cssRules.length);
+        entry = { sheet, rule: sheet.cssRules[at], users: 0 };
+      } catch (err) {
+        console.warn("[nsh] keyframes not accepted:", text, err);
+        continue;
+      }
+      CLASSES.keyframes.set(key, entry);
+    }
+    entry.users++;
+    names.push(key);
+  }
+  if (names.length) CLASSES.plays.set(name, names);
+  else CLASSES.plays.delete(name);
+  for (const key of before ?? []) {
+    const entry = CLASSES.keyframes.get(key);
+    if (!entry || --entry.users > 0) continue;
+    CLASSES.keyframes.delete(key);
+    const at = Array.prototype.indexOf.call(entry.sheet.cssRules, entry.rule);
+    if (at >= 0) entry.sheet.deleteRule(at);
+  }
+}
 
 /** Deletes the rules of the released classes no element in the document
  * has. A deleted view can still show while it animates out, or inside a
@@ -984,6 +1025,7 @@ function sweepClasses() {
     CLASSES.texts.delete(name);
     CLASSES.hidden.delete(name);
     CLASSES.holds.delete(name);
+    playKeyframes(name, []);
     const sheet = rule?.parentStyleSheet;
     if (!sheet) continue;
     if (!doomed.has(sheet)) doomed.set(sheet, new Set());
@@ -1020,9 +1062,9 @@ function runtimeSheet(id, text = "") {
 }
 
 /** The sheet of the generated classes (`nsh-classes`), after the runtime's
- * own rules, or of the views' own rules (`nsh-own`): changing a rule makes
- * the browser go over its whole sheet again, so those that change are
- * apart. */
+ * own rules, of the views' own rules (`nsh-own`), or of the apps' keyframes
+ * (`nsh-keyframes`): changing a rule makes the browser go over its whole
+ * sheet again, so those that change are apart. */
 function classSheet(id) {
   if (!CLASSES.sheets[id]) CLASSES.sheets[id] = runtimeSheet(id);
   return CLASSES.sheets[id];
@@ -4188,9 +4230,11 @@ class Player {
     return name && name.charCodeAt(0) === 105 ? this.classPrefix + name : name;
   }
 
-  op_css([, name, text]) {
+  op_css([, name, text, ...frames]) {
     const own = name.charCodeAt(0) === 105;
     const key = own ? this.classPrefix + name : name;
+    // A shared class is its CSS, which names the keyframes.
+    if (own || !CLASSES.plays.has(key)) playKeyframes(key, frames);
     defineClass(key, text, own);
     // Defined again after its release, before a sweep deleted it.
     CLASSES.unused.delete(key);

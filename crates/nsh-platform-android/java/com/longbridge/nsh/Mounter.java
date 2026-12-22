@@ -1606,8 +1606,7 @@ final class Mounter {
         if (previous == null || !previous.filters.same(fx.filters) || previous.blend != fx.blend) Effects.apply(v, fx);
         if (previous == null ? fx.cursor != 0 : previous.cursor != fx.cursor) Effects.cursor(v, fx.cursor);
         effects.put(id, fx);
-        boolean keyframesChanged = previous == null ? fx.keyframes != 0
-                : previous.keyframes != fx.keyframes || previous.animationDuration != fx.animationDuration;
+        boolean keyframesChanged = previous == null ? fx.keyframes != 0 : !fx.sameKeyframes(previous);
         // Material shadow: needs an outline (the decor's shape).
         v.setElevation(elevation * density);
         if (elevation > 0 && decor != null && !(v instanceof Box || v instanceof TextBox || v instanceof InputBox)) {
@@ -1801,8 +1800,9 @@ final class Mounter {
     /** Starts (or stops) the keyframe animation of `v`. */
     private void keyframes(View v, int id, Effects fx) {
         ValueAnimator running = keyframeAnimators.get(id);
-        if (running != null) running.cancel();
+        // Its end listener shows the view's own values: it is no longer the view's animation.
         keyframeAnimators.remove(id);
+        if (running != null) running.cancel();
         motions.remove(id);
         if (fx.keyframes == 0) {
             Dynamic d = statics.get(id);
@@ -1811,12 +1811,20 @@ final class Mounter {
         }
         Effects.Motion motion = new Effects.Motion();
         motions.put(id, motion);
+        if (running != null && fx.animationDelay > 0) {
+            // Until it starts, not what the animation before it showed last.
+            Dynamic d = statics.get(id);
+            if (d != null) applyDynamic(v, d);
+        }
         ValueAnimator a = ValueAnimator.ofFloat(0, 1);
         a.setDuration((long) fx.animationDuration);
         a.setStartDelay((long) fx.animationDelay);
         a.setInterpolator(new android.view.animation.LinearInterpolator());
         a.setRepeatCount(fx.iterations < 0 ? ValueAnimator.INFINITE : Math.max(0, fx.iterations - 1));
         int kind = fx.keyframes;
+        KeyframeTracks tracks = fx.tracks;
+        if (tracks != null && tracks.alternates()) a.setRepeatMode(ValueAnimator.REVERSE);
+        float[] values = tracks != null ? new float[KeyframeTracks.VALUES] : null;
         float[] easing = fx.animationEasing.clone();
         float hz = fx.animationFrameRate;
         long[] shown = {-1};
@@ -1836,9 +1844,26 @@ final class Mounter {
                 if (period == shown[0] && animation.getAnimatedFraction() < 1) return;
                 shown[0] = period;
             }
-            Effects.keyframes(kind, (float) animation.getAnimatedValue(), v.getHeight(), easing, motion);
+            float at = (float) animation.getAnimatedValue();
+            if (tracks != null) {
+                tracks.at(at, values);
+                motion.show(values, v.getWidth(), v.getHeight(), density);
+            } else {
+                Effects.keyframes(kind, at, v.getHeight(), easing, motion);
+            }
             Dynamic d = statics.get(id);
             if (d != null) applyDynamic(v, d);
+        });
+        a.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                // The last iteration of an app's own keyframes is over: the view shows its own values again.
+                if (tracks == null || keyframeAnimators.get(id) != animation) return;
+                keyframeAnimators.remove(id);
+                motions.remove(id);
+                Dynamic d = statics.get(id);
+                if (d != null) applyDynamic(v, d);
+            }
         });
         keyframeAnimators.put(id, a);
         a.start();
@@ -1988,19 +2013,19 @@ final class Mounter {
         float back = mirror == 2 ? -1 : 1;
         int id = v instanceof Node ? ((Node) v).nodeId() : -1;
         Effects.Motion m = motions.get(id);
-        float ma = m != null ? m.alpha : 1, ms = m != null ? m.scale : 1;
-        float mr = m != null ? m.rotate : 0, mty = m != null ? m.ty : 0;
+        float ma = m != null ? m.alpha : 1, msx = m != null ? m.scaleX : 1, msy = m != null ? m.scaleY : 1;
+        float mr = m != null ? m.rotate : 0, mtx = m != null ? m.tx : 0, mty = m != null ? m.ty : 0;
         // The bound properties show their animated values over the style's,
         // set as `animated` sets them: the animator sends one again only once
         // it changes, and this runs on every frame of a transition or keyframes.
         BoundLook look = looks.get(id);
         if (look == null) look = UNBOUND;
         v.setAlpha(look.alpha(d.opacity * ma));
-        v.setTranslationX(back * look.translationX(d.tx) * density);
+        v.setTranslationX(back * (look.has(1) ? look.values[1] * density : d.tx * density + mtx));
         v.setTranslationY(look.has(2) ? look.values[2] * density : d.ty * density + mty);
-        float sx = look.scaleX(d.sx * ms);
+        float sx = look.scaleX(d.sx * msx);
         v.setScaleX(mirror != 0 ? -sx : sx);
-        v.setScaleY(look.scaleY(d.sy * ms));
+        v.setScaleY(look.scaleY(d.sy * msy));
         v.setRotation(back * look.rotation(d.rotate + mr));
         v.setRotationX(look.rotationX(d.rotateX));
         v.setRotationY(back * look.rotationY(d.rotateY));

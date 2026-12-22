@@ -115,6 +115,26 @@
   Reduced motion is decided in the faces (`createMotion`'s `play` reads the environment, Rust's `Motion::play` reads
   `reduce_motion()`; `ignoreReduceMotion` / `play_ignoring_reduce_motion` opt out): a reduced motion is a zero-duration
   `Timing` per channel to where it ends (`keyframe_ends`). `Animated`, `timing` and `keyframes` play as written.
+- **A style's keyframes** (`animationName`): not the graph's but the view's, which the platform plays with no app code
+  per frame. A built-in one is a `KeyframeAnimation` (`ViewStyle::animation`), an app's own frames a `StyleKeyframes`
+  (`ViewStyle::keyframes`; at most one of the two is set): `StyleKeyframe`s by offset with an opacity, a transform
+  (`KeyframeTransform`: a translation in points and in fractions of the view's size, a rotation, scales, in that
+  order) and the curve to the next frame, and their timing, `PlaybackDirection` and `frame_rate`. A built-in one with
+  an `animationDirection` other than `"normal"` becomes the frames it is made of (`From<KeyframeAnimation>`), so only
+  `StyleKeyframes` have directions. Both mean the same everywhere: the opacity is a factor of the view's own, the
+  transform is applied inside the view's own, and before the delay is over and after the last iteration the view
+  shows its own values (CSS's `animation-fill-mode: none`; on Android a built-in one that ends keeps its last frame).
+  A channel takes only the frames that name it
+  (`opacity_track`, `transform_track`), and the view's own value stands at an end without one. JS's objects are read
+  once (`js::animation::style_keyframes`; a frame that cannot be shown drops them all with a warning, as an invalid
+  declaration), and from then on frames are compared by content: a style set again with equal frames, from an object
+  made anew each render, does not restart them.
+  The desktops sample them in `transition::Live` (`KeyframeRun`); iOS adds a `CAKeyframeAnimation` per channel to the
+  layer (`interaction.rs` `start_keyframes`; percentages follow the view's size without a restart), about the view's
+  center whatever `transformOrigin` says, and with an opacity added to the style's, not multiplied into a bound one;
+  Android samples `KeyframeTracks` in the view's `ValueAnimator`; the web makes them `@keyframes` rules
+  (`web.md` "Animation"), where an opacity they show stands in for a bound one. Reduced motion leaves them out on
+  the desktops and the web; on Android they stop with the system's animations, and iOS plays them.
 - **Layout animation**: `LayoutAnimation.configureNext(config)` (or the `easeInEaseOut` / `linear` / `spring` presets) animates
   the next commit's frames, insertions and removals natively. The presets are `LayoutAnimation::EASE_IN_EASE_OUT` /
   `LINEAR` / `SPRING` in Rust (what Rust components pass to `animate_layout`), handed to `nsh`'s `LayoutAnimation` as data; the config's

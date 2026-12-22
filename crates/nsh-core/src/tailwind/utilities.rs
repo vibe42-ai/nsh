@@ -14,7 +14,7 @@ use crate::{
     css,
     effects::{
         BoxShadow, ColorStop, Filter, Gradient, GradientKind, GradientSize, KeyframeAnimation,
-        Keyframes, Transition, TransitionProps,
+        Keyframes, StyleKeyframes, Transition, TransitionProps,
     },
     geometry::{DefiniteLength, Length, Points, REM_SIZE, Size, deg, percentage, point, px},
     props::PointerEvents,
@@ -119,6 +119,8 @@ pub(crate) enum Part {
     Animate(Option<Keyframes>),
     /// A keyframe animation with its own timing.
     Animation(KeyframeAnimation),
+    /// A keyframe animation of the app's own frames.
+    Frames(Arc<StyleKeyframes>),
     TextShadow(Arc<[TextShadow]>),
     TextShadowColor(Color),
     TextShadowAlpha(f32),
@@ -472,6 +474,8 @@ pub(crate) struct Parts {
     delay: Option<f32>,
     transition_none: bool,
     animate: Option<Option<KeyframeAnimation>>,
+    /// The app's own keyframes, in place of `animate`'s.
+    frames: Option<Arc<StyleKeyframes>>,
     text_shadow: Option<Arc<[TextShadow]>>,
     text_shadow_color: Option<Color>,
     text_shadow_alpha: Option<f32>,
@@ -507,7 +511,7 @@ impl Parts {
             TransitionProps(_) | Duration(_) | Ease(_) | Spring(_) | Delay(_) | TransitionNone => {
                 touched::TRANSITION
             }
-            Animate(_) | Animation(_) => touched::ANIMATE,
+            Animate(_) | Animation(_) | Frames(_) => touched::ANIMATE,
             TextShadow(_) | TextShadowColor(_) | TextShadowAlpha(_) => touched::TEXT_SHADOW,
         };
         self.transform_parts |= match &part {
@@ -612,8 +616,9 @@ impl Parts {
                 self.transition_none = true;
                 self.transition_props = None;
             }
-            Animate(k) => self.animate = Some(k.map(preset)),
-            Animation(a) => self.animate = Some(Some(a)),
+            Animate(k) => (self.animate, self.frames) = (Some(k.map(preset)), None),
+            Animation(a) => (self.animate, self.frames) = (Some(Some(a)), None),
+            Frames(k) => (self.animate, self.frames) = (Some(None), Some(k)),
             TextShadow(layers) => self.text_shadow = Some(layers),
             TextShadowColor(c) => self.text_shadow_color = Some(c),
             TextShadowAlpha(a) => self.text_shadow_alpha = Some(a),
@@ -844,6 +849,7 @@ impl Parts {
         }
         if let Some(k) = self.animate.filter(|_| has(touched::ANIMATE)) {
             style.view.animation = k;
+            style.view.keyframes = self.frames.clone();
         }
         if let Some(layers) = self
             .text_shadow

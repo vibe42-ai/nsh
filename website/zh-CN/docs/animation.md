@@ -386,14 +386,61 @@ view().h_4().w_40().rounded(px(4.0)).bg(ZINC.shade(200)).animate_pulse()
 
 | 样式 | Rust | 类型 | 说明 |
 |---|---|---|---|
-| `animationName` | `.animate_spin()`、`.animate_ping()`、`.animate_pulse()`、`.animate_bounce()`、`.animate_none()`，或 `.animation(KeyframeAnimation::new(Keyframes::Spin))` | `"none" \| "spin" \| "ping" \| "pulse" \| "bounce"` | 动画名称。 |
+| `animationName` | `.animate_spin()`、`.animate_ping()`、`.animate_pulse()`、`.animate_bounce()`、`.animate_none()`，或 `.animation(KeyframeAnimation::new(Keyframes::Spin))`；`.keyframes(StyleKeyframes::new(..))` | `"none" \| "spin" \| "ping" \| "pulse" \| "bounce" \| AnimationKeyframes` | 动画：内置的一种，或[你自己的帧](#自定义帧)。 |
 | `animationDuration` | `KeyframeAnimation::duration(ms)` | `number \| "1s" \| …` | 一次迭代的时长。 |
 | `animationDelay` | `KeyframeAnimation::delay(ms)` | `number \| "200ms" \| …` | 开始前的延迟。 |
 | `animationTimingFunction` | `KeyframeAnimation::easing([x1, y1, x2, y2])` | 同 `transitionTimingFunction`，但不接受 `spring()` | 缓动曲线。 |
 | `animationIterationCount` | `KeyframeAnimation::iterations(n)` | `number \| "infinite"` | 默认 `"infinite"`。 |
+| `animationDirection` | `StyleKeyframes::direction(d)`、`.alternate()` | `"normal" \| "reverse" \| "alternate" \| "alternate-reverse"` | 各次迭代的播放方向：`"alternate"` 每隔一次原路返回。默认 `"normal"`。 |
 | `animationFrameRate` | `KeyframeAnimation::frame_rate(hz)` | `number` | 它需要的最高帧率，单位 Hz（见[帧率](#帧率)）。默认为屏幕的最高帧率。 |
 
+时间参数在 `StyleKeyframes` 上的方法与 `KeyframeAnimation` 相同。
+
 Tailwind：`animate-spin`、`animate-ping`、`animate-pulse`、`animate-bounce`、`animate-none`。
+
+### 自定义帧
+
+给 `animationName` 一个由帧组成的对象（与 CSS 的 `@keyframes` 相同），平台就会播放它们，播放期间不运行你的代码：会呼吸的状态点、轻轻晃动的徽标、骨架屏的闪动。在 Rust 中它们是 `StyleKeyframes`。
+
+```tsx tabs
+const breathe = { from: { opacity: 1 }, to: { opacity: 0.2 } };
+
+<View
+  style={{
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#1a7f37",
+    animationName: breathe,
+    animationDuration: 800,
+    animationTimingFunction: "ease-in-out",
+    animationDirection: "alternate",
+  }}
+/>;
+```
+
+```rust tabs
+view()
+    .size(px(8.0))
+    .rounded(px(4.0))
+    .bg(rgb(0x1a7f37))
+    .keyframes(
+        StyleKeyframes::new([
+            StyleKeyframe::at(0.0).opacity(1.0),
+            StyleKeyframe::at(1.0).opacity(0.2),
+        ])
+        .duration(800.0)
+        .easing([0.42, 0.0, 0.58, 1.0])
+        .alternate(),
+    )
+```
+
+- 帧以 `from`、`to` 或百分比命名（`"50%"`，或用 `"25%, 75%"` 同时指定两处）。没有 `from` 或 `to` 时，那里是视图自己的值。不设置其他键时，每次迭代一秒，匀速，无限循环。
+- 一帧可以设置 `opacity`、`transform` 和 `animationTimingFunction`（到下一帧的曲线）。不透明度是视图自身不透明度的倍数，变换应用在视图自身的变换之内。
+- `transform` 依次平移（点，或视图尺寸的百分比）、旋转、缩放，顺序固定：`"translateY(-50%) scale(1.1)"`，或步骤列表。不支持 3D 步骤、倾斜和动画值。
+- `animationDelay` 结束之前和最后一次迭代之后，视图显示自己的值。
+- 内容相同的帧就是同一个动画：组件重新渲染时传入内容相同的新对象，动画不会重新开始；帧的内容变了则从头播放。
+- 需要由你启动、停止或驱动的值，或多个视图共用的值，请使用动画值的[关键帧](#关键帧)。在 Web 上，帧里设置了不透明度的视图，播放期间不显示绑定在它 `opacity` 上的动画值：把动画值绑定到它外层的视图。
 
 ## 动画值
 
@@ -497,7 +544,7 @@ text(move || price.get().to_string()).bind_color(&color)
 | `spring(to, { stiffness?, damping?, mass?, velocity?, frameRate? })` | `spring(to, Spring { .. })` | 以弹簧运动到 `to`（默认 stiffness 170、damping 26、mass 1）。stiffness 和 mass 大于 0 且 damping 为有限值时值才会运动，否则直接跳到 `to`；负的 damping 按 0 处理，值会一直振荡。 |
 | `decay({ velocity?, deceleration?, clamp?, bounce?, frameRate? })` | `decay(velocity, deceleration)`、`decay_within(velocity, deceleration, (min, max), bounce)` | 以 `velocity`（每秒单位数）开始滑行并逐渐减速（默认每毫秒 deceleration 0.998）。设置范围 `[min, max]` 时，它停在边界上，或以 `bounce`（0..1）保留的速度从边界反弹。 |
 
-每个动画都给出一个可以 await 的结果，表示它是否完成：播放到终点时为 `true`，被打断时（`stop()`、`set()`，或同一个值上启动了新动画）为 `false`。在 TSX 中它是 `Promise<{ finished: boolean }>`，在 Rust 中是 `AnimationEnd`，任务 await 它得到这个 `bool`。在运动中的值上启动新动画会平滑地接替旧动画：没有指定速度的弹簧或衰减会沿用该值当前的速度。
+每个动画都给出一个可以 await 的结果，表示它是否完成：播放到终点时为 `true`，被打断时（`stop()`、`set()`，或同一个值上启动了新动画）为 `false`。在 TSX 中它是 `Promise<{ finished: boolean }>`，在 Rust 中是 `AnimationEnd`，任务 await 它得到这个 `bool`。在运动中的值上启动新动画会平滑地接替旧动画：没有指定速度的弹簧或衰减会沿用该值当前的速度，接在 `timing` 之后也一样。
 
 ```tsx tabs
 // 弹簧参数：damping 越小越容易过冲，stiffness 越大越快。
@@ -919,6 +966,8 @@ region.animate_layout(LayoutTransition::spring(Spring::from_stiffness(800.0).dam
 ```
 
 使用物理弹簧时，`configureNext` 会自动将弹簧的停稳时间计入 `onEnd` 的调用时机。
+
+打断另一个布局动画的布局动画（面板展开到一半又被收起）从视图当前显示的位置开始。在桌面平台上，没有延迟的物理弹簧还会保留视图当时的速度，面板会减速后转向，而不是突然停住；其他曲线从静止开始，Android 和 Web 上也是如此，iOS 则由 UIKit 衔接。
 
 ## 共享元素
 
