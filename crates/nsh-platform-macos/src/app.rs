@@ -952,6 +952,7 @@ define_class!(
         #[unsafe(method(applicationWillFinishLaunching:))]
         fn will_finish_launching(&self, _notification: &NSNotification) {
             crate::notifications::enable();
+            answer_quit_events(self);
         }
 
         // The links of the schemes the app claims (`CFBundleURLTypes`) and
@@ -1062,6 +1063,37 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             stop_running();
+        }
+    }
+
+    impl Delegate {
+        // A quit Apple event: logging out, restarting or shutting down, the
+        // Dock's Quit, a script (`answer_quit_events`).
+        #[unsafe(method(nshQuitEvent:withReplyEvent:))]
+        fn quit_event(&self, _event: &AnyObject, reply: &AnyObject) {
+            /// `keyErrorNumber` and `userCanceledErr`.
+            const ERROR_NUMBER: u32 = u32::from_be_bytes(*b"errn");
+            const USER_CANCELED: i32 = -128;
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+            // Back here, AppKit did not end the process. The runner that
+            // stopped is on its way out; one that still runs was asked and
+            // refused, or has yet to answer.
+            if RUNNING.with(|running| running.borrow().is_none()) {
+                return;
+            }
+            let Some(class) = AnyClass::get(c"NSAppleEventDescriptor") else {
+                return;
+            };
+            // SAFETY: Foundation's descriptor constructor and the event's
+            // reply, on the main thread.
+            unsafe {
+                let error: Option<Retained<AnyObject>> =
+                    msg_send![class, descriptorWithInt32: USER_CANCELED];
+                if let Some(error) = error {
+                    let _: () =
+                        msg_send![reply, setParamDescriptor: &*error, forKeyword: ERROR_NUMBER];
+                }
+            }
         }
     }
 
@@ -1326,6 +1358,31 @@ pub(crate) fn cancel_quit_request(key: u64) {
             let mtm = MainThreadMarker::new().unwrap();
             NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(false);
         });
+    }
+}
+
+/// Takes the quit Apple events over from AppKit. Its own handler replies with
+/// an error whenever `applicationShouldTerminate:` cancels, which is also how
+/// the runner returns to its caller for the app's cleanup: the system then
+/// reports that the app interrupted the log out, and stops it.
+fn answer_quit_events(delegate: &Delegate) {
+    const CORE_SUITE: u32 = u32::from_be_bytes(*b"aevt");
+    const QUIT: u32 = u32::from_be_bytes(*b"quit");
+    let Some(class) = AnyClass::get(c"NSAppleEventManager") else {
+        return;
+    };
+    // SAFETY: Foundation's shared Apple event manager, on the main thread;
+    // the delegate lives as long as the application and has the selector.
+    unsafe {
+        let manager: Option<Retained<AnyObject>> = msg_send![class, sharedAppleEventManager];
+        if let Some(manager) = manager {
+            let _: () = msg_send![&manager,
+                setEventHandler: delegate,
+                andSelector: objc2::sel!(nshQuitEvent:withReplyEvent:),
+                forEventClass: CORE_SUITE,
+                andEventID: QUIT
+            ];
+        }
     }
 }
 
