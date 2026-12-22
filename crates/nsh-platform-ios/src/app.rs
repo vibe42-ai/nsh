@@ -405,6 +405,9 @@ pub(crate) fn replace_running(
         };
         crate::replace::cover(&app.window);
         app.view.stop();
+        // The next app locks none and shows no page yet, and says nothing of
+        // it: what the old one held the screen to goes with it.
+        crate::system::set_orientations(0, app.view.view());
         app.view.set_asset_base(asset_base);
         on_start();
         app.view.load(bundle);
