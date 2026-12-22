@@ -420,12 +420,17 @@ impl Item {
     fn send(
         &self,
         surface: &Rc<Surface>,
+        key: Key,
         kind: PointerKind,
         (x, y): (f32, f32),
         clicks: u32,
         modifiers: Modifiers,
     ) -> bool {
         let (lx, ly) = local(self.view(), x, y);
+        let (pointer, pen) = match key {
+            Key::Mouse => (1, false),
+            Key::Touch(id) => (id, pen_sample(id).is_some_and(|sample| sample.pen)),
+        };
         let mut event = ItemPointer {
             kind,
             x: lx,
@@ -433,9 +438,9 @@ impl Item {
             clicks,
             modifiers,
             button: 0,
-            pointer: 1,
-            touch: false,
-            pen: false,
+            pointer,
+            touch: key != Key::Mouse && !pen,
+            pen,
         };
         match self {
             Item::Hosted(_, native) => {
@@ -870,7 +875,14 @@ fn clear_removed_captures(surface: &Rc<Surface>, view: &NshView) {
             if p.item.as_ref().is_some_and(item_inside)
                 && let Some(item) = p.item.take()
             {
-                item.send(surface, PointerKind::Cancel, (p.x, p.y), 0, p.modifiers);
+                item.send(
+                    surface,
+                    key,
+                    PointerKind::Cancel,
+                    (p.x, p.y),
+                    0,
+                    p.modifiers,
+                );
             }
             let mut released = Vec::new();
             p.pressed.retain(|v| {
@@ -1090,7 +1102,14 @@ pub(crate) fn command(surface: &Rc<Surface>, responder: Option<&NshView>, comman
                     && responder.is_some_and(|r| holds(item.view(), r))
                 {
                     let item = item.clone();
-                    item.send(surface, PointerKind::Cancel, (p.x, p.y), 1, p.modifiers);
+                    item.send(
+                        surface,
+                        p.key,
+                        PointerKind::Cancel,
+                        (p.x, p.y),
+                        1,
+                        p.modifiers,
+                    );
                     crate::selectable_view::clear();
                     crate::text::clear_selected();
                     p.item = None;
@@ -2238,7 +2257,7 @@ fn down(
     let mut item = None;
     if let Some(native) = hit.item.take() {
         let hosted = Item::Hosted(hit.view.clone(), native);
-        if hosted.send(surface, PointerKind::Down, (x, y), clicks, modifiers) {
+        if hosted.send(surface, key, PointerKind::Down, (x, y), clicks, modifiers) {
             item = Some(hosted);
         } else {
             // The item declined: the views below it get the press.
@@ -2306,7 +2325,7 @@ fn down(
             None
         };
         if let Some(c) = candidate {
-            c.send(surface, PointerKind::Down, (x, y), clicks, modifiers);
+            c.send(surface, key, PointerKind::Down, (x, y), clicks, modifiers);
             item = Some(c);
         }
     }
@@ -2479,7 +2498,7 @@ fn motion(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64) {
     p.time = time;
     p.velocity.add(time, point(Points(x), Points(y)));
     if let Some(item) = &p.item {
-        item.send(surface, PointerKind::Move, (x, y), 1, p.modifiers);
+        item.send(surface, key, PointerKind::Move, (x, y), 1, p.modifiers);
     }
     let moved = std::mem::replace(&mut p.moved, true);
     let (tx, ty) = (x - p.start.0, y - p.start.1);
@@ -2597,7 +2616,7 @@ fn finish(surface: &Rc<Surface>, mut p: Pointer, cancelled: bool) {
         } else {
             PointerKind::Up
         };
-        item.send(surface, kind, (p.x, p.y), 1, p.modifiers);
+        item.send(surface, p.key, kind, (p.x, p.y), 1, p.modifiers);
     }
     if p.reporting {
         let phase = if cancelled {
@@ -3564,10 +3583,10 @@ fn set_hover_item(surface: &Rc<Surface>, item: Option<Item>, at: (f32, f32), mod
     if let Some(old) = old
         && !item.as_ref().is_some_and(|i| i.same(&old))
     {
-        old.send(surface, PointerKind::Leave, at, 0, modifiers);
+        old.send(surface, Key::Mouse, PointerKind::Leave, at, 0, modifiers);
     }
     if let Some(item) = item {
-        item.send(surface, PointerKind::Move, at, 0, modifiers);
+        item.send(surface, Key::Mouse, PointerKind::Move, at, 0, modifiers);
     }
 }
 
