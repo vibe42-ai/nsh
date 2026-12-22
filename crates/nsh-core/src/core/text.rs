@@ -14,10 +14,12 @@ impl<M: TextEngine> Core<M> {
     /// does: `color` / `text-white` on a container styles the text in it
     /// (React Native views ignore text styles).
     /// The style text inherits at the root: React Native's defaults with
-    /// the app's font.
+    /// the app's font and `fontSmoothing`. Every window, popup and overlay
+    /// is in the tree under it.
     pub(super) fn base_text_style(&self) -> ResolvedTextStyle {
         ResolvedTextStyle {
             font_family: self.default_font,
+            font_smoothing: self.default_smoothing,
             ..ResolvedTextStyle::default()
         }
     }

@@ -1,9 +1,10 @@
 //! Design tokens: colors with a light and a dark value, numbers and font
 //! families, by name (`muted-foreground`, `radius`, `font-sans`). The core
 //! gives no name a meaning but `font-sans`, the app's default font (as
-//! Tailwind's `--font-sans` is a page's), `font-mono`, and the font and size
-//! of Chinese and Japanese characters (`font-cjk`, `cjk-size-adjust`), and
-//! has none of its own: a UI set
+//! Tailwind's `--font-sans` is a page's), `font-mono`, the font and size
+//! of Chinese and Japanese characters (`font-cjk`, `cjk-size-adjust`), the
+//! weights CJK characters are drawn at (`cjk-weight-500`) and the default
+//! `fontSmoothing` (`font-smoothing`), and has none of its own: a UI set
 //! brings them (`nsh-base`'s theme, through
 //! [`super::Registry::tokens_from`]), an app sets its own, an embedding app
 //! its own over those ([`crate::Core::set_host_tokens`]).
@@ -19,7 +20,10 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::style::AdaptiveColor;
-use crate::{color::Hsla, style::Color};
+use crate::{
+    color::Hsla,
+    style::{Color, FontSmoothing},
+};
 
 /// The app's default font family's token: Tailwind's `--font-sans`.
 pub const FONT_SANS: &str = "font-sans";
@@ -43,6 +47,22 @@ pub const CJK_SIZE_ADJUST: &str = "cjk-size-adjust";
 /// below (a length, `11px`); none by default.
 pub const CJK_SIZE_ADJUST_MIN: &str = "cjk-size-adjust-min";
 
+/// What the tokens of the weights of Chinese, Japanese and Korean characters
+/// start with, before one of the nine CSS weights: `cjk-weight-500: 450`
+/// draws them at 500 in text of weight 450 and up, until the start of
+/// another of these tokens; text under every start keeps its weight. The
+/// `font-weight` ranges of a family's `@font-face` rules, for the CJK
+/// families, whose faces are few and static: between two of them each
+/// platform picks one by a rule of its own. Applies to the text `font-cjk`
+/// does, Hangul included.
+pub const CJK_WEIGHT: &str = "cjk-weight-";
+
+/// The name a theme gives the `fontSmoothing` text is drawn with unless it,
+/// or a view around it, sets its own ([`Tokens::font_smoothing`]): CSS's
+/// `-webkit-font-smoothing` on a page's root. It is a keyword, which no
+/// class and no [`Tokens::get`] names.
+pub const FONT_SMOOTHING: &str = "font-smoothing";
+
 /// Design tokens by name: colors with a value per appearance, numbers and
 /// font families. The default has none.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -60,6 +80,7 @@ pub struct Tokens {
     /// A number set by [`Tokens::set_number`] alone is a length.
     unitless: FxHashSet<Box<str>>,
     fonts: FxHashMap<Box<str>, Arc<str>>,
+    font_smoothing: Option<FontSmoothing>,
 }
 
 /// How a color was written, per appearance.
@@ -295,6 +316,18 @@ impl Tokens {
         self.fonts.insert(name.into(), family.into());
     }
 
+    /// The `fontSmoothing` of text in no view that sets one, inputs and
+    /// their placeholders included, in every window of the app
+    /// ([`FONT_SMOOTHING`]; `None`: the platform's rendering).
+    pub fn font_smoothing(&self) -> Option<FontSmoothing> {
+        self.font_smoothing
+    }
+
+    /// Sets [`Tokens::font_smoothing`].
+    pub fn set_font_smoothing(&mut self, smoothing: FontSmoothing) {
+        self.font_smoothing = Some(smoothing);
+    }
+
     /// The token named `name`, of any kind (a color first, as classes take
     /// it).
     pub fn get(&self, name: &str) -> Option<Token> {
@@ -313,6 +346,7 @@ impl Tokens {
             && self.sources.is_empty()
             && self.numbers.is_empty()
             && self.fonts.is_empty()
+            && self.font_smoothing.is_none()
     }
 
     /// Each color by name.
@@ -369,6 +403,7 @@ impl Tokens {
         }
         out.fonts
             .extend(self.fonts.iter().map(|(k, f)| (k.clone(), f.clone())));
+        out.font_smoothing = self.font_smoothing.or(base.font_smoothing);
         out.resolve_sources();
         out
     }
@@ -547,11 +582,13 @@ mod tests {
         base.set_color("ring", rgb(0x222222).into());
         base.set_number("radius", 12.0);
         base.set_font(FONT_SANS, "Inter");
+        base.set_font_smoothing(FontSmoothing::Antialiased);
         let mut top = Tokens::default();
         top.set_color("primary", rgb(0x333333).into());
         top.set_number("radius-card", 10.0);
         top.set_font(FONT_MONO, "Iosevka");
         let tokens = top.over(&base);
+        assert_eq!(tokens.font_smoothing(), Some(FontSmoothing::Antialiased));
         assert_eq!(tokens.color("primary"), Some(rgb(0x333333).into()));
         assert_eq!(tokens.color("ring"), Some(rgb(0x222222).into()));
         assert_eq!(tokens.number("radius"), Some(12.0));
@@ -559,6 +596,9 @@ mod tests {
         assert_eq!(tokens.font(FONT_SANS).map(|f| &**f), Some("Inter"));
         assert_eq!(tokens.font(FONT_MONO).map(|f| &**f), Some("Iosevka"));
         assert!(Tokens::default().is_empty());
+        top.set_font_smoothing(FontSmoothing::Auto);
+        let tokens = top.over(&base);
+        assert_eq!(tokens.font_smoothing(), Some(FontSmoothing::Auto));
     }
 
     /// A number keeps whether it was written without a unit over and

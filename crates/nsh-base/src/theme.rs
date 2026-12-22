@@ -14,7 +14,8 @@
 //! lengths in `rem` or `px` with `var()` and `calc()`, unitless numbers, font
 //! family lists; a number keeps whether it was written without a length
 //! unit, [`Tokens::is_unitless`], so a unitless `text-sm--line-height` is a
-//! multiple of the size, as in CSS). An app's
+//! multiple of the size, as in CSS; `font-smoothing` alone is a keyword,
+//! `auto` or `antialiased`, which [`Tokens::font_smoothing`] keeps). An app's
 //! (`nsh.json` `"theme"`) goes over the default ([`DEFAULT_THEME`], shadcn's
 //! `neutral`); names it adds (`surface`, `up`, `radius-card`) are the app's
 //! own tokens, as variables a CSS theme adds are.
@@ -30,9 +31,9 @@
 use std::sync::{Arc, LazyLock};
 
 use nsh_core::{
-    Color, FamilyName, JsonValue,
+    Color, FamilyName, FontSmoothing, JsonValue, PropertyValue, StyleKey, StyleValue,
     color::Hsla,
-    element::{AdaptiveColor, FONT_MONO, FONT_SANS, SharedString, Tokens},
+    element::{AdaptiveColor, FONT_MONO, FONT_SANS, FONT_SMOOTHING, SharedString, Tokens},
     geometry::{Points, px},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -977,7 +978,9 @@ impl<'a> NumberParser<'a> {
 
 /// Whether a theme file's `name` is a font family: a `font-*` name, as
 /// Tailwind 4's `--font-*` variables, but for `font-weight-*`, which are
-/// numbers there (`--font-weight-medium: 500`) and here.
+/// numbers there (`--font-weight-medium: 500`) and here. `font-smoothing`,
+/// read before any of them, is not told apart: like a family, it is no
+/// color and no number to what names it.
 fn is_font_family_name(name: &str) -> bool {
     name.starts_with("font-") && !name.starts_with("font-weight-")
 }
@@ -993,6 +996,15 @@ fn font_family(value: &str) -> Option<&str> {
         }
     });
     has_specific.then_some(value.trim())
+}
+
+/// The `fontSmoothing` a theme file's `font-smoothing` sets, as the style
+/// key takes it.
+fn font_smoothing(value: &str) -> Option<FontSmoothing> {
+    match StyleKey::FontSmoothing.parse_value(StyleValue::Str(value.trim())) {
+        Ok(PropertyValue::FontSmoothing(smoothing)) => smoothing,
+        _ => None,
+    }
 }
 
 /// The tokens theme file `json` sets, and only those: an embedding app's
@@ -1167,6 +1179,18 @@ fn apply_css_vars(
     names.sort();
     names.dedup();
     for name in names {
+        if name == FONT_SMOOTHING {
+            // One value for both appearances, as a font family is.
+            if let Some(value) = dark_vars.get(name) {
+                match font_smoothing(value) {
+                    Some(smoothing) => tokens.set_font_smoothing(smoothing),
+                    None => ignored.push(format!(
+                        "`{name}`: {value} is neither `auto` nor `antialiased`"
+                    )),
+                }
+            }
+            continue;
+        }
         if is_font_family_name(name) {
             if let Some(family) = dark_vars.get(name).and_then(|v| font_family(v)) {
                 tokens.set_font(name, family);
@@ -1998,6 +2022,25 @@ mod tests {
             theme.font("font-sans").as_deref(),
             Some("Inter, sans-serif")
         );
+    }
+
+    /// `font-smoothing` is the style key's keyword, no font family; any
+    /// other value is listed.
+    #[test]
+    fn font_smoothing_is_a_keyword() {
+        let read = |value: &str| {
+            let json =
+                format!(r#"{{ "cssVars": {{ "theme": {{ "font-smoothing": "{value}" }} }} }}"#);
+            let (theme, ignored) = Theme::from_json_lenient(&json).unwrap();
+            assert_eq!(theme.font("font-smoothing"), None, "{value}");
+            (theme.tokens().font_smoothing(), ignored.len())
+        };
+        assert_eq!(read("antialiased"), (Some(FontSmoothing::Antialiased), 0));
+        assert_eq!(read("auto"), (Some(FontSmoothing::Auto), 0));
+        assert_eq!(read("none"), (None, 1));
+        let overrides =
+            theme_overrides(r#"{ "cssVars": { "dark": { "font-smoothing": "auto" } } }"#).unwrap();
+        assert_eq!(overrides.font_smoothing(), Some(FontSmoothing::Auto));
     }
 
     #[test]

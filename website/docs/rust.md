@@ -643,7 +643,7 @@ values of the light appearance, `dark` those of the dark one, and `theme` those 
   `var(--radius)` (with a fallback: `var(--radius-sm, 4px)`), or `calc()` with `+`, `-`, `*`, `/` and the comparison
   functions `min()`, `max()` and `clamp()` (such as `calc(var(--radius) - 4px)` or `max(var(--radius) - 8px, 0px)`,
   which stops at zero). A `font-*` name is a font, but for `font-weight-*`, a number as in Tailwind 4
-  (`"font-weight-medium": "500"`). Fonts are CSS font family fallback lists:
+  (`"font-weight-medium": "500"`), and `font-smoothing`, which is `auto` or `antialiased`. Fonts are CSS font family fallback lists:
   the full list is preserved as in `fontFamily`, and a list that names only generic sans/serif families
   (`system-ui`, `sans-serif`, `serif`) uses the system font.
 - **Your own tokens.** Any other name is a token of the app, as a variable in Tailwind's `@theme` is: `"up"` above is
@@ -676,6 +676,8 @@ The tokens, with their default light and dark values (shadcn's `neutral`):
 | `font-cjk` | `font("font-cjk")` | none | | The font of the Chinese and Japanese characters of text in the system font, `font-sans` or `font-mono` ([Fonts](./fonts.md#a-default-font-for-the-app)) |
 | `cjk-size-adjust` | `number("cjk-size-adjust")` | none (1) | | The factor their size is the text's by |
 | `cjk-size-adjust-min` | `number("cjk-size-adjust-min")` | none | | The size below which `cjk-size-adjust` leaves them as large as the text |
+| `cjk-weight-100` … `cjk-weight-900` | `number("cjk-weight-500")`, ... | none | | The text weight from which Chinese, Japanese and Korean characters are drawn at that weight ([Fonts](./fonts.md#a-default-font-for-the-app)) |
+| `font-smoothing` | `tokens().font_smoothing()` | none (`auto`) | | The `fontSmoothing` of text that no view sets one for: `auto` or `antialiased` |
 
 ## Several crates
 

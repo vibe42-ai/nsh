@@ -2358,7 +2358,8 @@ impl<M: TextEngine> Core<M> {
             let mono = tokens.font(crate::element::FONT_MONO);
             (cjk, mono.map(|f| crate::style::FontFamily::new(f)))
         });
-        self.set_text_fonts(font, cjk);
+        let smoothing = tokens.font_smoothing();
+        self.set_text_defaults(font, smoothing, cjk);
         self.class_tokens_changed();
     }
 

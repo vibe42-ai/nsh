@@ -9,7 +9,8 @@
   `fontFamily` (system or imported fonts:
   `import Inter from "./Inter.ttf"` evaluates to the family name and registers the font before the first frame; a host can register the same files itself,
   `NshView.registerFont` / `NshAppView.registerFont`, and the app names the family), `fontWeight` (on Apple,
-  the native UI faces selected for the nine standard weights keep their calibrated CJK fallback metrics; only intermediate weights and explicitly named variable faces receive an OpenType `wght` override),
+  the native UI faces selected for the nine standard weights keep their calibrated CJK fallback metrics; only intermediate weights and explicitly named variable faces receive an OpenType `wght` override;
+  see "CJK weights" below for static CJK families),
   `fontStyle` (italic runs leave color emoji upright, in runs of their own: `AttributedText::push`, as WebKit does;
   Chrome and Android would slant them; a family without an italic face leans by CSS's oblique angle, 14°, as browsers
   and Android synthesize it: on macOS and iOS a shear in the font's matrix, which `nsh_platform_apple::core_text`'s
@@ -17,7 +18,8 @@
   `letterSpacing`, `textDecorationLine` + `textDecorationColor`, `textTransform`, `lineHeight`, `textAlign`,
   `textIndent` (CSS's `text-indent`: the first line of every paragraph starts in from the leading edge, by points or
   `em` of the node's font size; see below), `textAlignVertical` (the core moves the content box down), and `fontSmoothing`.
-  `fontSmoothing` defaults to `auto`, using platform rendering. On the web, an unset value follows CSS inheritance.
+  `fontSmoothing` defaults to the theme's `font-smoothing` for the whole surface ([styles](styles.md)), else to
+  `auto`, using platform rendering. On the web, a value set nowhere follows CSS inheritance.
   Choose `antialiased` for grayscale antialiasing, or set `auto` explicitly to reset an inherited value.
   The setting affects drawing only and stays out of
   `layout_eq`. macOS turns off the context's font smoothing while drawing an `antialiased` run's glyphs. The web
@@ -66,6 +68,17 @@
   Span updates of metadata only (a test id, a link's `href`) remount the text metadata with its cached final layout
   (`LaidText`), retaining fitted font sizes. They preserve prepared state and measurement caches and raise no
   `onTextLayout`.
+- **CJK weights**: the CJK families systems ship are static, with few faces, and between two of them each engine picks
+  by a rule of its own. The Apple engines (`font_weight` in their `text.rs`) and Pango's `weight` round to the nearest
+  hundred, so PingFang SC goes from Medium to Semibold at 550; DirectWrite and Android match the weight as it is; a
+  browser looks for a heavier face first above 500 (CSS Fonts' matching), so 520 is Semibold there. The theme's
+  `cjk-weight-<100 to 900>` tokens (`CJK_WEIGHT`) say it once for all of them, as the `font-weight` ranges of
+  `@font-face` rules do: `cjk-weight-500: 450` and `cjk-weight-600: 600` draw the CJK characters of text from 450 to
+  599 at 500 and those from 600 up at 600. `CjkWeights` puts the weight in the runs the core builds for the CJK font
+  tokens, and in Hangul's, which those leave with the text around it, so the engines are asked for weights the family
+  has. The engines' own rounding stays: static Latin families go through it too, where 560 is nearer to 600, and a
+  variable family takes the exact weight through its `wght` axis. A text in a family of its own, an input's text (one
+  font for all of it, as with the CJK font tokens) and a `Canvas`'s keep the engine's rule.
 - **Shared and batched preparation**: a block's typesetting state (`TextEngine::Prepared`) is an `Rc` that blocks with the
   same text share for the rest of the commit (`SharedPrepared` in `MeasureCache`, keyed by the block's layout hash and
   checked against the text: equal, or equal but for colors when the engine draws them from the text). The states go when
