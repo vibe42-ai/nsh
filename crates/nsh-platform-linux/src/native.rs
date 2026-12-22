@@ -58,6 +58,8 @@ mod web_evaluation;
 mod web_scheme;
 #[cfg(feature = "webview")]
 mod webkit;
+#[cfg(feature = "webview")]
+pub use webkit::set_webkit_prepare;
 
 /// A native component made by a registered factory.
 ///

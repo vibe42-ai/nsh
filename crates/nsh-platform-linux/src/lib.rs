@@ -86,6 +86,8 @@ pub use nsh_engine::{
 pub use crate::app::host_profile;
 #[cfg(feature = "dev")]
 pub use crate::app::set_root;
+#[cfg(feature = "webview")]
+pub use crate::native::set_webkit_prepare;
 pub use crate::{
     app::{AppOptions, AppSource, AppView, run_app, set_components, set_ui_sets},
     image::AssetBase,
