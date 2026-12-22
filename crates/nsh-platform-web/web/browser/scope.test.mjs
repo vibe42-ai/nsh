@@ -72,3 +72,15 @@ test("a tab's icon is described off the phones too", () => {
   assert.deepEqual(Icon({ symbol: "house", size: 3 }), { symbol: "house" });
   assert.equal(InputAccessoryView({}), null);
 });
+
+test("a back listener can be added in a page, and removed", () => {
+  const exitApp = () => {};
+  const modules = { exports: new Map([["nsh/mobile", { BackHandler: { exitApp } }]]) };
+  configureAPIs({}, modules, {}, () => true, { titleBar: () => ({ height: 0 }) });
+  const { BackHandler } = modules.exports.get("nsh/mobile");
+  assert.equal(BackHandler.exitApp, exitApp);
+  assert.equal(BackHandler.on("press", () => true)(), undefined);
+  assert.equal(typeof BackHandler.on("progress", () => {}), "function");
+  assert.throws(() => BackHandler.on("back", () => {}), TypeError);
+  assert.throws(() => BackHandler.on("press"), TypeError);
+});
