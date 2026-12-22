@@ -318,6 +318,8 @@ pub(crate) struct Input {
     hover_tracked: RefCell<FxHashSet<NodeId>>,
     /// Views listening to mouse motion; other apps skip the extra hit test.
     mouse_tracked: RefCell<FxHashSet<NodeId>>,
+    /// The views that heard the mouse's last move with `onMouseMove`.
+    move_heard: RefCell<Vec<NodeId>>,
     /// Views marked `windowDrag` (on), `windowControl` or `windowResize`
     /// ([`window_part`]). Without any, asking what part of the frame the
     /// pointer is over (`WM_NCHITTEST`, on every mouse move) picks nothing.
@@ -615,6 +617,7 @@ pub(crate) fn reset(surface: &Surface) {
     input.wheel_listener.borrow_mut().clear();
     input.hover_tracked.borrow_mut().clear();
     input.mouse_tracked.borrow_mut().clear();
+    input.move_heard.borrow_mut().clear();
     input.window_parts.borrow_mut().clear();
     input.hovered.borrow_mut().clear();
     input.link_hovered.borrow_mut().take();
@@ -1603,7 +1606,10 @@ pub(crate) fn pointer(surface: &Rc<Surface>, event: PointerEvent) {
         }
         PointerKind::Move => {
             if mouse {
-                surface.input.last.set(Some((root_id, x, y)));
+                // Windows also sends `WM_MOUSEMOVE` for a mouse at rest when
+                // what is under it changes: that is a hover, not a move.
+                let at = Some((root_id, x, y));
+                let moved = surface.input.last.replace(at) != at;
                 surface.input.aux_clicks.borrow_mut().move_pointer(
                     &surface.input_root().id(),
                     &key,
@@ -1612,7 +1618,9 @@ pub(crate) fn pointer(surface: &Rc<Surface>, event: PointerEvent) {
                 // The move that brings the mouse over a view enters it
                 // first, as in the DOM.
                 hover(surface, x, y, event.modifiers, button);
-                mouse_moved(surface, x, y, event.modifiers, button);
+                if moved {
+                    mouse_moved(surface, x, y, event.modifiers, button);
+                }
             }
             motion(surface, key, x, y, time);
         }
@@ -3380,23 +3388,36 @@ fn mouse_moved(
     modifiers: Modifiers,
     button: Option<MouseButton>,
 ) {
-    if surface.input.mouse_tracked.borrow().is_empty() {
-        return;
-    }
-    let Some(hit) = pick(&surface.input_root(), x, y, true) else {
-        return;
-    };
-    for view in chain(&hit.view) {
-        let id = {
-            let state = view.state();
-            if !state.events.contains(EventKind::MouseMove) {
-                continue;
-            }
-            state.id
-        };
+    let listeners = move_listeners(surface, x, y);
+    *surface.input.move_heard.borrow_mut() = listeners.iter().map(|(_, id)| *id).collect();
+    for (view, id) in listeners {
         let payload = mouse_payload(&view, (x, y), modifiers, button);
         surface.event(id, EventKind::MouseMove, payload);
     }
+}
+
+/// The views listening to `onMouseMove` under `(x, y)` (root coordinates),
+/// inside out.
+fn move_listeners(surface: &Surface, x: f32, y: f32) -> Vec<(NshView, NodeId)> {
+    if surface.input.mouse_tracked.borrow().is_empty() {
+        return Vec::new();
+    }
+    let Some(hit) = pick(&surface.input_root(), x, y, true) else {
+        return Vec::new();
+    };
+    chain(&hit.view)
+        .into_iter()
+        .filter_map(|view| {
+            let id = {
+                let state = view.state();
+                state
+                    .events
+                    .contains(EventKind::MouseMove)
+                    .then_some(state.id)
+            }?;
+            Some((view, id))
+        })
+        .collect()
 }
 
 /// `onMouseUp` of the views under the mouse at `(x, y)` (root coordinates)
@@ -3561,10 +3582,11 @@ fn last_in(surface: &Surface, root: NodeId) -> Option<(f32, f32)> {
 }
 
 /// A modifier key went down or up (`modifiers` held now): while the mouse
-/// rests over the surface with no button down, the views listening to
-/// `onMouseMove` under it hear it again where it is, with the new
+/// rests over the surface with no button down, the views under it that heard
+/// its last move with `onMouseMove` hear it again where it is, with the new
 /// modifiers (an editor underlines a definition while Ctrl is held), as
-/// they would on the next move.
+/// they would on the next move. A view that came under the resting mouse
+/// since (a palette a shortcut opened) has not been moved over.
 fn modifiers_changed(surface: &Surface, modifiers: Modifiers) {
     let input = &surface.input;
     if input.mouse_buttons.get() != 0 || input.pointers.borrow().iter().any(|p| p.key == Key::Mouse)
@@ -3572,7 +3594,13 @@ fn modifiers_changed(surface: &Surface, modifiers: Modifiers) {
         return;
     }
     if let Some((x, y)) = last_in(surface, surface.input_root().id()) {
-        mouse_moved(surface, x, y, modifiers, None);
+        let heard = input.move_heard.borrow().clone();
+        for (view, id) in move_listeners(surface, x, y) {
+            if heard.contains(&id) {
+                let payload = mouse_payload(&view, (x, y), modifiers, None);
+                surface.event(id, EventKind::MouseMove, payload);
+            }
+        }
     }
 }
 
