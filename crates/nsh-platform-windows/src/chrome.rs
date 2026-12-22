@@ -2035,6 +2035,69 @@ pub(crate) fn press_cancelled(surface: &Surface, hwnd: HWND) {
     }
 }
 
+/// `beginMove()` or `beginResize(edge)` of window `hwnd`: a drag of what hit
+/// test `code` names. It starts from a message of its own, not in the batch
+/// that asked for it: the system's loop runs until the button goes up.
+pub(crate) fn begin_drag(hwnd: HWND, code: u32) {
+    // SAFETY: posting to a live window of this thread.
+    let _ = unsafe {
+        PostMessageW(
+            Some(hwnd),
+            crate::window::WM_NSH_DRAG,
+            WPARAM(code as usize),
+            LPARAM(0),
+        )
+    };
+}
+
+/// Runs the drag [`begin_drag`] asked for, when the primary button pressed
+/// in the window is still down and the window may be dragged so.
+pub(crate) fn start_drag(surface: &Surface, hwnd: HWND, code: u32) {
+    let Some(shell) = crate::window::shell(hwnd) else {
+        return;
+    };
+    let Some(command) = crate::shell::drag_command(code) else {
+        return;
+    };
+    if crate::window::is_full_screen(hwnd)
+        || crate::shell::allowed(code, &shell.attrs(), zoomed(hwnd)) != code
+        || !primary_press(surface, hwnd)
+    {
+        return;
+    }
+    drop(take_press(surface, hwnd));
+    let mut at = POINT::default();
+    // Without the capture the press is over for the views it was on, which
+    // hear it cancelled (`WM_CAPTURECHANGED`).
+    // SAFETY: plain calls on this window, with a local out value.
+    unsafe {
+        let _ = GetCursorPos(&mut at);
+        let _ = ReleaseCapture();
+        let at = LPARAM(((at.x as u16 as u32) | ((at.y as u16 as u32) << 16)) as isize);
+        let _ = SendMessageW(
+            hwnd,
+            WM_SYSCOMMAND,
+            Some(WPARAM(command as usize)),
+            Some(at),
+        );
+    }
+    // Its loop has ended by now.
+    hold_ended(hwnd);
+}
+
+/// Whether the primary button pressed in window `hwnd` is still down: on its
+/// views, on one that drags the window ([`hold_press`]), or on a native
+/// child of this process, which has the capture then.
+fn primary_press(surface: &Surface, hwnd: HWND) -> bool {
+    // SAFETY: plain queries.
+    let on_child = unsafe {
+        let capture = GetCapture();
+        !capture.is_invalid() && IsChild(hwnd, capture).as_bool()
+    };
+    (on_child || crate::window::primary_held(hwnd) || press_held(surface, hwnd))
+        && crate::window::primary_down()
+}
+
 /// Presses window `hwnd`'s close button as the user does (`nsh test`):
 /// the system command its click sends, at a point on it, so that the
 /// window's own close path tells the app `closeButton`. An error when the

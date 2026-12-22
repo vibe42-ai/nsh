@@ -108,6 +108,10 @@ pub(crate) const WM_NSH_SYSKEYDOWN: u32 = WM_APP + 13;
 const WM_NSH_ROOT_PRESS: u32 = WM_APP + 14;
 /// The worker published this surface's shader device. No payload crosses the window.
 pub(crate) const WM_NSH_SHADER_READY: u32 = WM_APP + 15;
+/// The app asked for a drag of the window (`beginMove()`, `beginResize()`):
+/// the message's `wparam` is the hit test code of what is dragged
+/// ([`crate::chrome::begin_drag`]).
+pub(crate) const WM_NSH_DRAG: u32 = WM_APP + 16;
 
 /// How often the ticker asks for the compositor again while nothing
 /// composes ([`Ticker`]): frames resume within this once it does.
@@ -2207,6 +2211,10 @@ fn window_api(
             }
             Some(Some(LRESULT(0)))
         }
+        WM_NSH_DRAG => {
+            crate::chrome::start_drag(surface, hwnd, wparam.0 as u32);
+            Some(Some(LRESULT(0)))
+        }
         WM_NSH_CLOSE_HANDLED if main => {
             crate::window_close::handled(surface, wparam.0);
             Some(Some(LRESULT(0)))
@@ -2622,6 +2630,19 @@ fn region_pointer(at: Option<(f32, f32)>, held: u8) -> (PointerKind, f32, f32, u
         Some((x, y)) => (PointerKind::Move, x, y, held, 1),
         None => (PointerKind::Leave, -1.0, -1.0, 0, 0),
     }
+}
+
+/// Whether the primary button went down on window `hwnd`'s views and is
+/// held, as its messages say.
+pub(crate) fn primary_held(hwnd: HWND) -> bool {
+    data(hwnd).is_some_and(|d| d.buttons.get() & 1 != 0)
+}
+
+/// Whether `nsh test --target windows` drives the app of window `hwnd`.
+pub(crate) fn is_testing(hwnd: HWND) -> bool {
+    data(hwnd)
+        .and_then(|d| d.surface.upgrade())
+        .is_some_and(|surface| surface.testing())
 }
 
 /// Window `hwnd`'s mouse leave tracking.

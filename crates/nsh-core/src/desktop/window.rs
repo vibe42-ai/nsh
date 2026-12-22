@@ -1089,6 +1089,16 @@ pub enum WindowRequest {
         /// The display.
         display: Option<DisplayId>,
     },
+    /// The user moves it from now on with the primary button that is down,
+    /// as a press on a `window_drag` view would: the system moves it until
+    /// the button goes up. Only while the primary button pressed in this
+    /// window is down; nothing otherwise, nor when it is not `movable`.
+    BeginMove,
+    /// The user drags this edge or corner of it from now on, as a press on
+    /// a `window_resize` view would, until the button goes up. Only while
+    /// the primary button pressed in this window is down; nothing
+    /// otherwise, nor when the window cannot be resized now.
+    BeginResize(ResizeEdge),
     /// Asks for the user's attention: the Dock's icon bounces, the taskbar
     /// button flashes.
     RequestAttention {

@@ -216,7 +216,12 @@ A window root is a top-level view tree:
 - it has its own native window (HWND, NSWindow, GTK window, or a headless
   model window), title bar, attributes, placement and close policy;
 - its platform events (`closePress`, `close`, `focusChange`, `boundsChange`,
-  `displayChange`) are unchanged;
+  `displayChange`) are unchanged; `occlusionChange` follows
+  `WindowState::occluded`, which each platform reads from the system's own
+  notifications and leaves false where there are none (the platforms' pages);
+- `beginMove()` and `beginResize(edge)` are requests the platform answers with
+  the drag its `windowDrag` and `windowResize` views start, from the press it
+  holds; without one they do nothing;
 - a dialog/panel with an explicit `parent` is owned by that window: it stays
   above it and closes with it. A normal window has no parent by default and
   is independent.

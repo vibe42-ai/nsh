@@ -56,9 +56,9 @@ use crate::{
     Command, EventKind, EventPayload,
     desktop::{
         self, CloseReason, DesktopCommand, Display, DisplayId, LaunchAtLoginError, MenuAction,
-        MenuBarMode, MenuRole, Shortcut, TrayTitlePlacement, TrayTitleRun, WindowAttributes,
-        WindowCloseCause, WindowEvent, WindowFrame, WindowKind, WindowMode, WindowOptions,
-        WindowPlacement, WindowPosition, WindowRequest, WindowState,
+        MenuBarMode, MenuRole, ResizeEdge, Shortcut, TrayTitlePlacement, TrayTitleRun,
+        WindowAttributes, WindowCloseCause, WindowEvent, WindowFrame, WindowKind, WindowMode,
+        WindowOptions, WindowPlacement, WindowPosition, WindowRequest, WindowState,
     },
     geometry::{Bounds, Edges, Point, Points, Size},
     keymap::When,
@@ -430,6 +430,27 @@ impl WindowRef {
         self.command(DesktopCommand::Request(WindowRequest::Center { display }));
     }
 
+    /// The user moves it from now on, as with a press on a `window_drag`
+    /// view: the system moves it until the primary button goes up. For a
+    /// press the app looks at before it decides (a drag past some distance,
+    /// a press on content that knows what part of it moves the window).
+    /// Does nothing unless the primary button pressed in this window is
+    /// still down, nor when the window is not `movable`. For the views the
+    /// press was on it ends there, cancelled: no `on_press`.
+    pub fn begin_move(&self) {
+        self.command(DesktopCommand::Request(WindowRequest::BeginMove));
+    }
+
+    /// The user drags `edge` of it from now on, as with a press on a
+    /// `window_resize` view, until the primary button goes up, within its
+    /// size limits. Does nothing unless the primary button pressed in this
+    /// window is still down, nor when the window is not `resizable` or its
+    /// mode has no edges to drag. For the views the press was on it ends
+    /// there, cancelled: no `on_press`.
+    pub fn begin_resize(&self, edge: ResizeEdge) {
+        self.command(DesktopCommand::Request(WindowRequest::BeginResize(edge)));
+    }
+
     /// Asks for the user's attention: the Dock's icon bounces, the taskbar
     /// button flashes; `critical` until the user activates the app.
     pub fn request_attention(&self, critical: bool) {
@@ -491,6 +512,16 @@ impl WindowRef {
                     .then_some((new.mode, new.minimized))
             },
             move |(mode, minimized)| f(mode, minimized),
+        );
+    }
+
+    /// Runs `f` with `occluded` when the user stops seeing any of it while
+    /// it stays shown, and when they see it again
+    /// ([`WindowState::occluded`]).
+    pub fn on_occlusion_change(&self, f: impl Fn(bool) + 'static) {
+        self.on_change(
+            |old, new| (old.is_some_and(|o| o.occluded != new.occluded)).then_some(new.occluded),
+            f,
         );
     }
 

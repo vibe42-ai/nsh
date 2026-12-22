@@ -2613,8 +2613,9 @@ impl AppWindow {
     }
 
     /// Its state as the platform reports it to the app now (its mode,
-    /// whether it is minimized, shown and focused, its bounds and content
-    /// bounds in screen points, its display); `null` while it is not open.
+    /// whether it is minimized, shown, occluded and focused, its bounds and
+    /// content bounds in screen points, its display); `null` while it is not
+    /// open.
     pub fn state(&self) -> Result<Option<nsh_core::desktop::WindowState>, JsError> {
         let mut app = self.steps.app.lock().unwrap_or_else(|e| e.into_inner());
         let Some(app) = app.as_deref_mut() else {
@@ -2631,6 +2632,18 @@ impl AppWindow {
     pub async fn press_close(this: Instance<Self>) -> Result<(), JsError> {
         let (steps, id) = this.with(|w| (w.steps.clone(), w.id.clone()));
         steps.run(move |app| app.press_window_close(&id)).await
+    }
+
+    /// Makes the user unable to see it (`true`), as when other windows cover
+    /// it or the screen locks, or see it again (`false`): `state().occluded`
+    /// and `onOcclusionChange` follow; resolves once the app is quiet.
+    /// Rejects when it is not on screen. Headless only: with `--target` it
+    /// rejects (`ERR_NSH_TEST_UNSUPPORTED`).
+    pub async fn set_occluded(this: Instance<Self>, occluded: bool) -> Result<(), JsError> {
+        let (steps, id) = this.with(|w| (w.steps.clone(), w.id.clone()));
+        steps
+            .run(move |app| app.set_window_occluded(&id, occluded))
+            .await
     }
 
     /// A picture of the window as `app.screenshot` takes of the main one:

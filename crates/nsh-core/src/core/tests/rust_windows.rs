@@ -9,7 +9,7 @@ use crate::{
     },
     element::{
         Root,
-        desktop::{OpenChange, current_window, window},
+        desktop::{OpenChange, WindowRef, current_window, window},
     },
     geometry::Edges,
     prelude::*,
@@ -19,6 +19,8 @@ thread_local! {
     static TITLE: RefCell<Option<Signal<String>>> = const { RefCell::new(None) };
     static CHANGES: RefCell<Vec<OpenChange>> = const { RefCell::new(Vec::new()) };
     static INSIDE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static PLAYER: RefCell<Option<WindowRef>> = const { RefCell::new(None) };
+    static OCCLUDED: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
 }
 
 #[component]
@@ -2138,7 +2140,7 @@ fn launch_window_defaults_apply_without_the_application_capability() {
 #[component]
 fn AppRootRef() -> impl IntoElement {
     use crate::{
-        desktop::{WindowAttributes, WindowMode},
+        desktop::{ResizeEdge, WindowAttributes, WindowMode},
         element::desktop::main_window,
     };
     let main = main_window();
@@ -2147,6 +2149,8 @@ fn AppRootRef() -> impl IntoElement {
     main.focus();
     main.minimize();
     main.restore();
+    main.begin_move();
+    main.begin_resize(ResizeEdge::Bottom);
     main.set_mode(WindowMode::Maximized);
     main.close();
     main.request_attention(false);
@@ -2213,6 +2217,65 @@ fn app_root_window_requests_do_nothing() {
         )),
         "{sent:?}"
     );
+}
+
+#[component]
+fn Player() -> impl IntoElement {
+    view().child(window().id("player").content(|| {
+        let me = current_window();
+        me.on_occlusion_change(|occluded| OCCLUDED.with(|o| o.borrow_mut().push(occluded)));
+        PLAYER.with(|p| *p.borrow_mut() = Some(me));
+        text("Player")
+    }))
+}
+
+#[test]
+fn windows_begin_a_drag_when_the_app_asks_and_tell_when_they_are_covered() {
+    use crate::desktop::{ResizeEdge, WindowMode, WindowPlacement, WindowState};
+    let mut c = core();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::MacOs,
+        ..Default::default()
+    });
+    c.mount_root(&Root::of::<Player>());
+    let commands = window_commands(&c.commit().unwrap());
+    let [(id, DesktopCommand::OpenWindow(_)), ..] = &commands[..] else {
+        panic!("the window opens: {commands:?}");
+    };
+    let player = PLAYER
+        .with(|p| p.borrow().clone())
+        .expect("the window's ref");
+    {
+        let _entered = c.components.runtime.enter();
+        player.begin_move();
+        player.begin_resize(ResizeEdge::TopLeft);
+    }
+    assert_eq!(
+        window_commands(&c.commit().unwrap()),
+        [
+            (*id, DesktopCommand::Request(WindowRequest::BeginMove)),
+            (
+                *id,
+                DesktopCommand::Request(WindowRequest::BeginResize(ResizeEdge::TopLeft))
+            ),
+        ]
+    );
+
+    let bounds = crate::geometry::Bounds::new(point(px(0.0), px(0.0)), size(px(640.0), px(480.0)));
+    let mut state = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+    // Its first state changes nothing; a state that only takes the focus
+    // says nothing of its occlusion.
+    for (occluded, focused) in [(false, true), (true, true), (true, false), (false, false)] {
+        state.occluded = occluded;
+        state.focused = focused;
+        c.component_event(
+            *id,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(WindowEvent::State(Box::new(state)))),
+        );
+        let _ = c.commit();
+    }
+    assert_eq!(OCCLUDED.with(|o| o.borrow().clone()), [true, false]);
 }
 
 /// A window with no size of the app's, and one with a `defaultSize`,

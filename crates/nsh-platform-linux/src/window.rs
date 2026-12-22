@@ -474,7 +474,7 @@ pub(crate) fn shows(surface: &Surface, id: NodeId) -> bool {
 }
 
 /// The `gtk::Window` of window `id` (its root node).
-fn gtk_window(surface: &Surface, id: NodeId) -> Option<gtk::Window> {
+pub(crate) fn gtk_window(surface: &Surface, id: NodeId) -> Option<gtk::Window> {
     if id == ROOT_ID {
         main_window(surface)
     } else {
@@ -1842,6 +1842,10 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
         }
         // GTK 4 places windows itself.
         WindowRequest::Center { .. } => {}
+        WindowRequest::BeginMove => crate::input::begin_window_drag(surface, id, None),
+        WindowRequest::BeginResize(edge) => {
+            crate::input::begin_window_drag(surface, id, Some(*edge))
+        }
         WindowRequest::RequestAttention { .. } => launcher_urgent(surface, true),
     }
 }
@@ -2071,6 +2075,7 @@ fn moved_only(last: &WindowState, next: &WindowState) -> bool {
     last.mode == next.mode
         && last.minimized == next.minimized
         && last.visible == next.visible
+        && last.occluded == next.occluded
         && last.focused == next.focused
         && last.display == next.display
         && last.scale_factor == next.scale_factor
@@ -2116,6 +2121,8 @@ fn state_of(
         .and_then(|s| s.downcast_ref::<gdk::Toplevel>().map(|t| t.state()))
         .is_some_and(|s| s.contains(gdk::ToplevelState::SUSPENDED));
     state.visible = window.is_visible() && !minimized && !suspended;
+    // X11 suspends a window only with minimizing it.
+    state.occluded = window.is_visible() && !minimized && suspended;
     state.focused = is_focused(window);
     state.content_bounds = content_bounds;
     state.display = gdk_surface
@@ -2160,6 +2167,7 @@ fn state_changed(surface: &Rc<Surface>, id: NodeId) {
                 window.is_mapped().then(|| {
                     let mut state = seen;
                     state.visible = !state.minimized;
+                    state.occluded = false;
                     state.focused = is_focused(&window);
                     state
                 })
@@ -2260,6 +2268,7 @@ fn hidden(window: &gtk::Window, seen: Option<WindowState>) -> Option<WindowState
 fn state_before_show(window: &gtk::Window, seen: Option<WindowState>) -> Option<WindowState> {
     if let Some(mut state) = seen {
         state.visible = false;
+        state.occluded = false;
         state.focused = false;
         return Some(state);
     }
@@ -2434,6 +2443,10 @@ pub(crate) fn main_request(surface: &Rc<Surface>, request: &WindowRequest) {
             set_placement(&window, surface.root.upcast_ref(), &a, placement)
         }
         WindowRequest::Center { .. } => {}
+        WindowRequest::BeginMove => crate::input::begin_window_drag(surface, ROOT_ID, None),
+        WindowRequest::BeginResize(edge) => {
+            crate::input::begin_window_drag(surface, ROOT_ID, Some(*edge))
+        }
         WindowRequest::RequestAttention { .. } => launcher_urgent(surface, true),
     }
     let resized = matches!(
@@ -2515,22 +2528,23 @@ pub(crate) fn control(surface: &Surface, window: &gtk::Window, control: WindowCo
     }
 }
 
-/// A primary press on a view marked `windowResize`: the window manager
-/// resizes `window` by `edge` from there.
+/// A primary press on a view marked `windowResize`, or the one the app
+/// begins a resize from: the window manager resizes `window` by `edge` from
+/// there. Whether it was asked to.
 pub(crate) fn begin_resize(
     surface: &Surface,
     window: &gtk::Window,
     event: &gdk::Event,
     edge: ResizeEdge,
-) {
+) -> bool {
     if !allowed(surface, window).resizable {
-        return;
+        return false;
     }
     let Some(toplevel) = window.surface().and_downcast::<gdk::Toplevel>() else {
-        return;
+        return false;
     };
     let Some((x, y)) = event.position() else {
-        return;
+        return false;
     };
     let edge = match edge {
         ResizeEdge::Top => gdk::SurfaceEdge::North,
@@ -2550,6 +2564,7 @@ pub(crate) fn begin_resize(
         y,
         event.time(),
     );
+    true
 }
 
 // --- The test agent (`nsh test --target linux`) ------------------------------------------

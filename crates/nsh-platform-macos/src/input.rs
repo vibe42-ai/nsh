@@ -72,11 +72,11 @@ use nsh_core::{
     platform::InputModality,
     tailwind::state::{FOCUSED, HOVERED, PRESSED},
 };
-use objc2::{AnyThread, ClassType, rc::Retained, sel};
+use objc2::{AnyThread, ClassType, Message, rc::Retained, sel};
 use objc2_app_kit::{
     NSCursor, NSCursorFrameResizeDirections, NSCursorFrameResizePosition, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventPhase, NSEventTrackingRunLoopMode, NSEventType, NSImage, NSView,
-    NSWindow,
+    NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSSize};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -132,6 +132,9 @@ pub(crate) struct WindowPress {
 pub(crate) struct Input {
     /// A press on a draggable background, waiting to be a click or a drag.
     window_press: RefCell<Option<WindowPress>>,
+    /// The latest event of the primary press that is down: what the app
+    /// begins a drag of the window from ([`begin_window_drag`]).
+    primary_press: RefCell<Option<Retained<NSEvent>>>,
     /// A non-activating panel following the pointer
     /// ([`crate::chrome::drag_window`]), until the release.
     pub(crate) panel_drag: RefCell<Option<crate::chrome::PanelDrag>>,
@@ -328,6 +331,7 @@ pub(crate) fn reset(surface: &Surface) {
     crate::file_drop::reset(surface);
     let input = &surface.input;
     input.window_press.borrow_mut().take();
+    input.primary_press.borrow_mut().take();
     input.panel_drag.borrow_mut().take();
     input.window_root.borrow_mut().take();
     input.window_control.borrow_mut().take();
@@ -1307,6 +1311,7 @@ pub(crate) fn event(surface: &Rc<Surface>, event: &NSEvent) {
             crate::window::became_key(surface, &window);
         }
     }
+    keep_primary_press(input, event, ty);
     match ty {
         // Control-click is the secondary click on macOS.
         NSEventType::LeftMouseDown
@@ -2826,6 +2831,83 @@ fn window_press_up(surface: &Rc<Surface>, x: f32, y: f32, time: f64) {
         down(surface, p.x, p.y, p.time, 1, p.modifiers);
         up(surface, p.x, p.y, time);
     }
+}
+
+/// Keeps `event` while it is one of a primary press that is down
+/// ([`Input::primary_press`]); a Control-click is a secondary one.
+fn keep_primary_press(input: &Input, event: &NSEvent, ty: NSEventType) {
+    let mut press = input.primary_press.borrow_mut();
+    match ty {
+        NSEventType::LeftMouseDown => {
+            *press = (!event
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Control))
+            .then(|| event.retain());
+        }
+        NSEventType::LeftMouseDragged if press.is_some() => *press = Some(event.retain()),
+        NSEventType::LeftMouseUp => *press = None,
+        _ => {}
+    }
+}
+
+/// `beginMove()` (no `edge`) or `beginResize(edge)` of window `id`: the drag
+/// a press on a `windowDrag` or `windowResize` view starts, from the primary
+/// press that is down in it.
+///
+/// It starts from the run loop, not in the batch that asked for it or a
+/// block of the main queue: a resize tracks the mouse in a loop of its own,
+/// which must leave the mounter and the queue the app's batches come
+/// through free.
+pub(crate) fn begin_window_drag(surface: &Surface, id: NodeId, edge: Option<ResizeEdge>) {
+    let key = surface.key();
+    let block = block2::RcBlock::new(move || {
+        if let Some(surface) = Surface::with_key(key) {
+            start_window_drag(&surface, id, edge);
+        }
+    });
+    // SAFETY: the common modes' name is a constant of Foundation's.
+    let modes =
+        objc2_foundation::NSArray::from_slice(&[unsafe { objc2_foundation::NSRunLoopCommonModes }]);
+    // SAFETY: the block runs on the main thread, where it was made.
+    unsafe { objc2_foundation::NSRunLoop::mainRunLoop().performInModes_block(&modes, &block) };
+}
+
+/// Starts the drag [`begin_window_drag`] asked for, when the primary button
+/// pressed in the window is still down and the window may be dragged so.
+fn start_window_drag(surface: &Rc<Surface>, id: NodeId, edge: Option<ResizeEdge>) {
+    let Some(window) = crate::window::window_of(surface, id) else {
+        return;
+    };
+    let allowed = !crate::chrome::full_screen(&window)
+        && match edge {
+            None => window.isMovable(),
+            Some(_) => window.styleMask().contains(NSWindowStyleMask::Resizable),
+        };
+    let pressed = |event: &Retained<NSEvent>| {
+        NSEvent::pressedMouseButtons() & 1 != 0
+            && event.window(surface.mtm).as_deref() == Some(&*window)
+    };
+    if !allowed {
+        return;
+    }
+    let input = &surface.input;
+    let Some(event) = input.primary_press.borrow_mut().take_if(|e| pressed(e)) else {
+        return;
+    };
+    input.window_press.borrow_mut().take();
+    input.window_control.borrow_mut().take();
+    let hosted = input.hosted_left_down.get();
+    cancel_pointer(surface);
+    let Some(edge) = edge else {
+        crate::chrome::drag_window(surface, &window, &event);
+        if input.panel_drag.borrow().is_some() {
+            // The panel follows the drags the press sends, which come
+            // through the event monitor when it was on a hosted view.
+            input.hosted_left_down.set(hosted);
+        }
+        return;
+    };
+    resize_window(&window, edge);
 }
 
 /// What part of its window a view the app drew stands for.

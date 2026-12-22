@@ -5682,7 +5682,7 @@ impl WindowStateReport {
 
 /// Whether `next` differs from `shown` by where the window is or its size
 /// alone (a move or a resize, which settles before it is reported), not by
-/// its mode, display, focus, scale or being minimized or visible.
+/// its mode, display, focus, scale or being minimized, visible or occluded.
 fn moved_only(
     shown: &nsh_core::desktop::WindowState,
     next: &nsh_core::desktop::WindowState,
@@ -5691,6 +5691,7 @@ fn moved_only(
         && shown.placement.mode == next.placement.mode
         && shown.minimized == next.minimized
         && shown.visible == next.visible
+        && shown.occluded == next.occluded
         && shown.focused == next.focused
         && shown.display == next.display
         && shown.scale_factor == next.scale_factor
@@ -6710,6 +6711,9 @@ mod tests {
         let mut hidden = a;
         hidden.visible = false;
         assert!(!super::moved_only(&a, &hidden));
+        let mut occluded = a;
+        occluded.occluded = true;
+        assert!(!super::moved_only(&a, &occluded));
         let mut elsewhere = a;
         elsewhere.display = Some(DisplayId(2));
         assert!(!super::moved_only(&a, &elsewhere));

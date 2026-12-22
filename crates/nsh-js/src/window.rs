@@ -23,8 +23,8 @@ use std::{
 use nsh_core::{
     Command, EventKind, NodeId, Op, ROOT_ID, Tag,
     desktop::{
-        DesktopCommand, OpenWindow, WindowAttributes, WindowCloseCause, WindowEvent, WindowFrame,
-        WindowMode, WindowOptions, WindowPlacement, WindowRequest, WindowState,
+        DesktopCommand, OpenWindow, ResizeEdge, WindowAttributes, WindowCloseCause, WindowEvent,
+        WindowFrame, WindowMode, WindowOptions, WindowPlacement, WindowRequest, WindowState,
     },
     element::{JsError, JsOwned, codes},
     geometry::{Edges, Points},
@@ -56,6 +56,7 @@ enum Event {
     Close,
     FocusChange,
     ModeChange,
+    OcclusionChange,
     BoundsChange,
     DisplayChange,
 }
@@ -67,6 +68,7 @@ impl Event {
             "close" => Event::Close,
             "focusChange" => Event::FocusChange,
             "modeChange" => Event::ModeChange,
+            "occlusionChange" => Event::OcclusionChange,
             "boundsChange" => Event::BoundsChange,
             "displayChange" => Event::DisplayChange,
             _ => return None,
@@ -446,6 +448,8 @@ const METHODS: &[(&CStr, c_int)] = &[
     (c"setBounds", 1),
     (c"setPlacement", 1),
     (c"center", 1),
+    (c"beginMove", 0),
+    (c"beginResize", 1),
     (c"requestAttention", 1),
     (c"on", 2),
 ];
@@ -563,6 +567,11 @@ unsafe extern "C" fn ref_call(
                 Err(e) => type_error(cx, &format!("WindowRef.center: {e}")),
             }
         }
+        "beginMove" => request(WindowRequest::BeginMove),
+        "beginResize" => match decode::<ResizeEdge>(cx, a0) {
+            Ok(edge) => request(WindowRequest::BeginResize(edge)),
+            Err(e) => type_error(cx, &format!("WindowRef.beginResize: {e}")),
+        },
         "requestAttention" => {
             let critical = get(cx, a0, c"critical");
             let critical = truthy(cx, critical);
@@ -665,7 +674,7 @@ fn on(cx: *mut JsContext, window: NodeId, event: JsValue, f: JsValue) -> JsValue
     let Some(event) = name.as_deref().and_then(Event::parse) else {
         return type_error(
             cx,
-            "WindowRef.on: the event is \"closePress\", \"close\", \"focusChange\", \"modeChange\", \"boundsChange\" or \"displayChange\"",
+            "WindowRef.on: the event is \"closePress\", \"close\", \"focusChange\", \"modeChange\", \"occlusionChange\", \"boundsChange\" or \"displayChange\"",
         );
     };
     // SAFETY: an inline check.
@@ -756,6 +765,11 @@ fn state_changed(
         set(cx, o, c"mode", encode(cx, &new.mode));
         set(cx, o, c"minimized", boolean(new.minimized));
         fire(cx, window, Event::ModeChange, o);
+    }
+    if old.occluded != new.occluded {
+        let o = new_object(cx);
+        set(cx, o, c"occluded", boolean(new.occluded));
+        fire(cx, window, Event::OcclusionChange, o);
     }
     if old.bounds != new.bounds {
         let o = new_object(cx);
@@ -1409,6 +1423,7 @@ unsafe extern "C" fn window_run(
             for (prop, event) in [
                 (c"onFocusChange", Event::FocusChange),
                 (c"onModeChange", Event::ModeChange),
+                (c"onOcclusionChange", Event::OcclusionChange),
                 (c"onBoundsChange", Event::BoundsChange),
                 (c"onDisplayChange", Event::DisplayChange),
                 (c"onClosePress", Event::ClosePress),
@@ -1751,7 +1766,8 @@ mod tests {
     use nsh_core::{
         Command, EventKind, EventPayload, Op, Prop, ROOT_ID,
         desktop::{
-            DesktopCommand, WindowCloseCause, WindowEvent, WindowMode, WindowPlacement, WindowState,
+            DesktopCommand, ResizeEdge, WindowCloseCause, WindowEvent, WindowMode, WindowPlacement,
+            WindowRequest, WindowState,
         },
         geometry::{Bounds, Edges, Points, point, size},
         platform::{Environment, Idiom, Os},
@@ -1906,6 +1922,79 @@ mod tests {
         )
         .unwrap();
         assert_eq!(keymap_size(&host), 0);
+    }
+
+    #[test]
+    fn window_refs_begin_drags_and_hear_occlusion() {
+        let host = desktop_host();
+        host.eval_source(
+            r#"
+            import { mount } from "nsh";
+            import { Window } from "nsh/desktop";
+            import { element } from "nsh:rt";
+            globalThis.__heard = [];
+            mount(() => element("view"));
+            const win = Window.open(() => element("view"), { id: "player" });
+            win.on("occlusionChange", ({ occluded }) => __heard.push([occluded, win.state().occluded]));
+            "#,
+        )
+        .unwrap();
+        let id = opened_window_id(&host, "player");
+        host.eval_source(
+            r#"
+            import { Window } from "nsh/desktop";
+            const win = Window.get("player");
+            win.beginMove();
+            win.beginResize("bottomRight");
+            let wrong = "none";
+            try {
+                win.beginResize("middle");
+            } catch (error) {
+                wrong = error.name;
+            }
+            if (wrong !== "TypeError") throw Error(`a wrong edge: ${wrong}`);
+            "#,
+        )
+        .unwrap();
+        let mut ops = Vec::new();
+        host.take_ops(&mut ops);
+        let requests: Vec<WindowRequest> = ops
+            .into_iter()
+            .filter_map(|op| match op {
+                Op::Command {
+                    id: window,
+                    command: Command::Desktop(command),
+                } if window == id => match *command {
+                    DesktopCommand::Request(request) => Some(request),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            requests,
+            [
+                WindowRequest::BeginMove,
+                WindowRequest::BeginResize(ResizeEdge::BottomRight)
+            ]
+        );
+
+        let mut state = sample_state(400.0);
+        for occluded in [false, true, false] {
+            state.occluded = occluded;
+            host.dispatch_event(
+                id,
+                EventKind::Window,
+                &EventPayload::Window(Box::new(WindowEvent::State(Box::new(state)))),
+            );
+        }
+        host.eval_source(
+            r#"
+            const heard = JSON.stringify(__heard);
+            if (heard !== "[[true,true],[false,false]]") throw Error(heard);
+            "#,
+        )
+        .unwrap();
     }
 
     #[test]

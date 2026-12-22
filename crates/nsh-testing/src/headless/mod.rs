@@ -1869,6 +1869,24 @@ impl Headless {
         self.done()
     }
 
+    /// The step `window(<id>).setOccluded(<occluded>)`: the system says the
+    /// user can no longer see the app's window `id`, or sees it again; then
+    /// waits until the app is quiet.
+    pub fn set_window_occluded(&mut self, id: &str, occluded: bool) -> Result<(), String> {
+        self.step(format!("window({id}).setOccluded({occluded})"));
+        self.catch_up();
+        let root = self
+            .screen
+            .window_root(id)
+            .ok_or_else(|| format!("no window {id:?} is open"))?;
+        let windows = self.windows.as_mut().ok_or_else(no_windows)?;
+        windows
+            .set_occluded(root, occluded)
+            .map_err(|e| format!("cannot change what the user sees of window {id:?}: {e}"))?;
+        self.report_windows();
+        self.done()
+    }
+
     fn report_finished(&mut self) {
         let finished = self.animator.take_finished();
         if !finished.is_empty() {

@@ -461,8 +461,20 @@ impl Windows {
                     s.content_bounds = bounds;
                 });
             }
+            // The driver's pointer is not the system's, which drags windows.
+            WindowRequest::BeginMove | WindowRequest::BeginResize(_) => {}
             WindowRequest::RequestAttention { .. } => {}
         }
+    }
+
+    /// The user can no longer see window `root` (`occluded`), or sees it
+    /// again. An error when it is not on screen.
+    pub(crate) fn set_occluded(&mut self, root: NodeId, occluded: bool) -> Result<(), String> {
+        if !self.state(root).is_some_and(|s| s.visible) {
+            return Err("the window is not on screen".into());
+        }
+        self.change(root, |s| s.occluded = occluded);
+        Ok(())
     }
 
     /// A press in window `root`: the platform activates it first.
@@ -612,6 +624,7 @@ impl Windows {
         };
         let before = *state;
         f(state);
+        state.occluded &= state.visible;
         if *state != before {
             self.report(root);
         }
@@ -886,6 +899,18 @@ mod tests {
         );
         // The focus goes back to the main window.
         assert!(w.main().focused);
+    }
+
+    #[test]
+    fn only_a_window_on_screen_is_occluded() {
+        let mut w = windows();
+        open(&mut w, NOTES, "notes", WindowKind::Normal);
+        w.set_occluded(NOTES, true).unwrap();
+        assert!(w.state(NOTES).unwrap().occluded);
+        assert!(!w.main().occluded);
+        request(&mut w, NOTES, WindowRequest::Minimize);
+        assert!(!w.state(NOTES).unwrap().occluded);
+        assert!(w.set_occluded(NOTES, true).is_err());
     }
 
     #[test]

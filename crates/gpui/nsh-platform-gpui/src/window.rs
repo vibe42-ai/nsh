@@ -1121,6 +1121,9 @@ fn request(
                 native::set_origin(window, Some(x), Some(y));
             }
         }
+        WindowRequest::BeginMove | WindowRequest::BeginResize(_) => {
+            nsh_core::platform::warn_unsupported("gpui", &r)
+        }
         WindowRequest::RequestAttention { critical } => native::request_attention(window, critical),
     }
 }

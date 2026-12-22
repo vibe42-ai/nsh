@@ -588,25 +588,22 @@ pub(crate) fn press(surface: &Surface, event: &gdk::Event, x: f32, y: f32) -> bo
     false
 }
 
-/// Starts native movement once a draggable background press crosses GTK's threshold.
-pub(crate) fn begin_move(surface: &Surface, event: &gdk::Event) {
-    let Some(window) = crate::input::event_window(surface) else {
-        return;
-    };
+/// Starts native movement of `window` from the press `event`: once one on a
+/// draggable background crosses GTK's threshold, or when the app asks.
+/// Whether the window manager was asked to.
+pub(crate) fn begin_move(surface: &Surface, window: &gtk::Window, event: &gdk::Event) -> bool {
     surface.chrome.last_press.set(None);
-    if !crate::window::allowed(surface, &window).movable {
-        return;
+    if !crate::window::allowed(surface, window).movable {
+        return false;
     }
     let Some(toplevel) = window.surface().and_downcast::<gdk::Toplevel>() else {
-        return;
+        return false;
     };
-    let Some((sx, sy)) = event.position() else {
-        return;
+    let (Some((sx, sy)), Some(device)) = (event.position(), event.device()) else {
+        return false;
     };
-    surface.chrome.last_press.set(None);
-    if let Some(device) = event.device() {
-        toplevel.begin_move(&device, gdk::BUTTON_PRIMARY as i32, sx, sy, event.time());
-    }
+    toplevel.begin_move(&device, gdk::BUTTON_PRIMARY as i32, sx, sy, event.time());
+    true
 }
 
 // --- Menus ------------------------------------------------------------------------------

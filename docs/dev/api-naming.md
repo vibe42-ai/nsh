@@ -443,6 +443,8 @@ them yet (`compatibility.md`). The frozen RN-shaped modules keep their names. A 
 | `Window.setFrame(frame)` | `WindowRef.setBounds({ origin?, size?, animated? })` | Where names come from | It moves and sizes the window's bounds |
 | `Window.setBounds(bounds)` | `WindowRef.setPlacement(placement)` | Where names come from | It restores a saved placement (Win32's `WINDOWPLACEMENT`) |
 | `WindowBounds { mode: "windowed" \| "maximized" \| "fullscreen", bounds }`, `WindowState.windowBounds` | `WindowPlacement { mode: WindowMode, bounds }`, `WindowState.placement`; `WindowMode` `"normal" \| "maximized" \| "fullScreen"` | Where names come from | `WindowState.hidden` became `visible` |
+| GDK's `gdk_toplevel_begin_move` / `begin_resize`, GPUI's `start_window_move` / `start_window_resize`, Tauri's `startDragging` / `startResizeDragging` | `WindowRef.beginMove()`, `beginResize(edge)`; Rust `begin_move()`, `begin_resize(ResizeEdge)` | Where names come from | 2026-12-22: GDK's names; the edge is `windowResize`'s, and the calls take no pointer, which the platform knows |
+| AppKit's `NSWindow.occlusionState`, GDK's `GDK_TOPLEVEL_STATE_SUSPENDED` | `WindowState.occluded`, `onOcclusionChange({ occluded })` | States | 2026-12-22: a boolean apart from `visible`, which keeps meaning shown and not minimized |
 | `Window.setSkipTaskbar(true)` | `set({ taskbar: false })` | States | An attribute named after what it shows |
 | `Window.orderFront()` | `WindowRef.focus()` | Where names come from | The DOM's and GPUI's verb |
 | `Window.setMenuBar(mode)` | `Menu.setMenuBar(mode)` | Where names come from | The menu bar is the menus' |

@@ -44,6 +44,7 @@ function App() {
         onClosePress={({ reason }) => events.set(`closePress ${reason}`)}
         onFocusChange={({ focused }) => events.set(`focus ${focused}`)}
         onModeChange={({ mode, minimized }) => events.set(`mode ${mode} ${minimized}`)}
+        onOcclusionChange={({ occluded }) => events.set(`occluded ${occluded}`)}
         onBoundsChange={({ bounds }) => events.set(`bounds ${bounds.size.width}`)}
         onDisplayChange={({ display }) => events.set(`display ${display.id}`)}
         defaultSize={{ width: 280, height: 400 }}

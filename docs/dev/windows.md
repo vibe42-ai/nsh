@@ -714,14 +714,23 @@ Every window, the main one and the app's own, is a top-level Win32 window with
 a `Shell` (`shell.rs`) that holds its attributes and turns them into window
 styles, DWM attributes and taskbar calls; `window_state.rs` reads and sets
 modes, bounds and placements in points across the monitors' scales and reports
-`WindowEvent::State` once a move or resize settles. The window procedure answers
+`WindowEvent::State` once a move or resize settles. `occluded` is what
+`presence.rs` hears of from the system: the shell cloaks the window (another
+virtual desktop), the session is locked or without a display, the display is
+off. Windows notifies no app of its window being covered by others, and
+nothing is polled for it. The window procedure answers
 the close, Escape and blur policies on the spot from the attributes already
 mounted: a close the user asks for reports `ClosePress` first and, with
 `closeOnPress`, closes the window once the engine has run the app's handlers.
 `windowDrag`, `windowControl` and `windowResize` views take part in
 `WM_NCHITTEST`, so the system moves, snaps and resizes the window; while no
 view of the surface is marked so (`input::props_changed` keeps the set), it
-answers each mouse move without a hit test of the views. A window of
+answers each mouse move without a hit test of the views. `beginMove()` and
+`beginResize(edge)` post `WM_NSH_DRAG`, since the system's move and size loop
+must not run while a batch is applied; its handler checks that the primary
+button pressed in the window is still down, releases the capture (which cancels
+the press for the views) and sends `SC_MOVE | HTCAPTION` or `SC_SIZE` with the
+edge (`chrome::start_drag`). A window of
 the app's own opens hidden and shows after its first frame is drawn. Each window
 carries its own content: a UI Automation tree of its own views on
 `WM_GETOBJECT`, its popups and dialogs inside its root, its web views in its own
