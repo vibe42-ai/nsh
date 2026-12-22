@@ -92,6 +92,8 @@ final class WebBox extends WidgetBox {
     // The last props, to set up a WebView made after a renderer ended.
     private boolean javaScriptEnabled, incognito, zoomable;
     private boolean disposed, processGone;
+    /** The view's opaque background ({@link #setPageBackground}); 0: WebView's own white. */
+    private int pageBackground;
     /** The page's full screen: what covers the window, and how the page hears it end. Null outside it. */
     private android.widget.FrameLayout fullScreen;
     private WebChromeClient.CustomViewCallback fullScreenExit;
@@ -124,6 +126,7 @@ final class WebBox extends WidgetBox {
 
     private void attach(WebView web) {
         if (captureLayers > 0) web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        if (pageBackground != 0) web.setBackgroundColor(pageBackground);
         web.getSettings().setDomStorageEnabled(true);
         web.addJavascriptInterface(new Bridge(), "nsh");
         web.setWebViewClient(new Client());
@@ -137,6 +140,24 @@ final class WebBox extends WidgetBox {
             // scrolling ({@link #NO_SCROLL}): its own drag handlers still hear the moves.
             return false;
         });
+    }
+
+    /** {@code ref.focus()}: hands the page the hardware keyboard, whose keys go to what the page itself focused. */
+    void focusPage() {
+        if (!disposed && !processGone && !web.hasFocus()) web.requestFocus();
+    }
+
+    /**
+     * The view's background is {@code color}: an opaque one shows until the page paints (and behind pages without
+     * one of their own), as on iOS, Windows and Linux.
+     */
+    void setPageBackground(int color) {
+        int opaque = android.graphics.Color.alpha(color) == 0xFF ? color : 0;
+        if (opaque == pageBackground) return;
+        pageBackground = opaque;
+        if (!disposed && !processGone) {
+            web.setBackgroundColor(opaque != 0 ? opaque : android.graphics.Color.WHITE);
+        }
     }
 
     @Override

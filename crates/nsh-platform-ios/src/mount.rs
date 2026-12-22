@@ -2575,6 +2575,8 @@ impl Mounter {
             (Command::Blur, Native::Input(input)) => {
                 input.editor_view().resignFirstResponder();
             }
+            (Command::Focus, Native::Web(web)) => web.focus(),
+            (Command::Blur, Native::Web(web)) => web.blur(),
             // `ref.focus()` / `ref.blur()` on a view that is not an input:
             // the keyboard focus moves to it as Tab does, if it is a stop.
             (Command::Focus, native) if id != nsh_core::ROOT_ID => {
@@ -7975,6 +7977,9 @@ fn apply_dynamic(slot: &mut Slot, animator: &Animator, force: bool) -> (bool, bo
         if force || slot.applied.background != Some(bg) {
             slot.applied.background = Some(bg);
             slot.decor.set_background(view, bg);
+            if let Native::Web(web) = &slot.native {
+                web.set_background(bg);
+            }
             changed = true;
         }
     }
