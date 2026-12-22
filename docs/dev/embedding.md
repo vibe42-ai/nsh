@@ -455,7 +455,9 @@
   `cargo xtask ios-embed --runtime <crate>` and `cargo xtask android-embed --runtime <crate>` build that crate as the
   Rust part instead of `nsh-platform-ios` / `nsh-platform-android` and pack it with everything else unchanged (the
   Swift module, the exported C ABI, the Java runtime, the manifest and R8 rules, the ELF checks), with this checkout's
-  release profiles and Cargo configuration, into `<the crate's target directory>/nsh/embed/{ios,android}`. The crate:
+  release profiles and Cargo configuration, into `<the crate's target directory>/nsh/embed/{ios,android}`. A crate that
+  carries most of the app builds with its own workspace's profiles under `android-embed --own-profiles`: this
+  checkout's fat LTO over one codegen unit takes minutes and gigabytes to link it. The crate:
   - depends on this checkout's platform crates and `nsh-base`, by path or by git at the checkout's commit, with the
     platform crate's default features as the official runtime has them (the tasks add `embed` and `dev`). The tasks
     refuse any other source among what the crate builds with (the rest of its workspace does not count), and with

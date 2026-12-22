@@ -635,6 +635,12 @@ pub(crate) struct EmbedOptions {
     /// cdylib. The archives go to `<its target directory>/nsh/embed/android`.
     #[arg(long, value_name = "CRATE")]
     pub(crate) runtime: Option<PathBuf>,
+    /// Build `--runtime` with the Cargo profiles of its own workspace, not
+    /// this checkout's: for a crate that carries most of an app, whose link
+    /// this checkout's fat LTO over one codegen unit would make slow and
+    /// large.
+    #[arg(long, requires = "runtime")]
+    pub(crate) own_profiles: bool,
 }
 
 /// `cargo xtask android-embed`: the Android libraries into
@@ -654,6 +660,7 @@ pub(crate) fn embed(options: EmbedOptions) -> anyhow::Result<PathBuf> {
             "nsh-platform-android",
             triple(&abis[0])?,
             &["crates/nsh-platform-android/java"],
+            options.own_profiles,
         )?),
         None => None,
     };

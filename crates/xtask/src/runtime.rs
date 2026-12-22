@@ -9,7 +9,9 @@
 //! ([`RuntimeCrate::resolve`] refuses anything else). Cargo reads profiles
 //! only from the root of the workspace it builds, so the crate is built with
 //! this workspace's profiles and Cargo configuration passed as `--config`
-//! files ([`profiles`]), as the official runtime is built.
+//! files ([`profiles`]), as the official runtime is built. A crate that ships
+//! as the whole of an app, not as a runtime beside it, can keep the profiles
+//! of its own workspace instead (`--own-profiles` of `android-embed`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,7 +36,7 @@ pub(crate) struct RuntimeCrate {
     /// The target directory of its workspace, where its builds go.
     pub(crate) target_dir: PathBuf,
     /// The `--config` files its builds get: this checkout's Cargo
-    /// configuration and profiles.
+    /// configuration and, unless it keeps its own, profiles.
     config: Vec<PathBuf>,
 }
 
@@ -44,11 +46,13 @@ impl RuntimeCrate {
     /// crate of this workspace from this checkout. `packing`: the checkout's
     /// files (relative to its root) the tasks pack with the crate's build,
     /// which must be the commit's when the crate takes NSH from git.
+    /// `own_profiles`: build with the profiles of the crate's workspace.
     pub(crate) fn resolve(
         path: &Path,
         platform: &str,
         triple: &str,
         packing: &[&str],
+        own_profiles: bool,
     ) -> anyhow::Result<RuntimeCrate> {
         let manifest = if path.is_dir() {
             path.join("Cargo.toml")
@@ -116,15 +120,17 @@ impl RuntimeCrate {
         );
         let work = target_dir.join("nsh");
         fs::create_dir_all(&work)?;
-        let profiles_file = work.join("nsh-profiles.toml");
-        let text = fs::read_to_string(root().join("Cargo.toml"))?;
-        fs::write(&profiles_file, profiles(&text))?;
         let mut config = Vec::new();
         let checkout_config = root().join(".cargo/config.toml");
         if checkout_config.exists() {
             config.push(checkout_config.canonicalize()?);
         }
-        config.push(profiles_file);
+        if !own_profiles {
+            let profiles_file = work.join("nsh-profiles.toml");
+            let text = fs::read_to_string(root().join("Cargo.toml"))?;
+            fs::write(&profiles_file, profiles(&text))?;
+            config.push(profiles_file);
+        }
         Ok(RuntimeCrate {
             manifest,
             lib,
