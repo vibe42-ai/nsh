@@ -170,6 +170,8 @@ pub(crate) struct Input {
     mouse_tracked: RefCell<FxHashSet<NodeId>>,
     /// Views that are hovered now.
     hovered: RefCell<Vec<NshView>>,
+    /// The views that heard the mouse's last move with `onMouseMove`.
+    move_heard: RefCell<Vec<NodeId>>,
     /// The link of a text the mouse is over, with its text view
     /// ([`hover_link`]).
     link_hovered: RefCell<Option<(NshView, nsh_core::TextLink)>>,
@@ -3612,10 +3614,22 @@ fn mouse_moved(surface: &Surface, x: f32, y: f32, state: gdk::ModifierType) {
     if surface.input.mouse_tracked.borrow().is_empty() {
         return;
     }
-    let hovered = surface.input.hovered.borrow().clone();
-    for view in &hovered {
+    let listeners = move_listeners(surface);
+    {
+        let mut heard = surface.input.move_heard.borrow_mut();
+        heard.clear();
+        heard.extend(listeners.iter().map(|view| view.state().id));
+    }
+    for view in &listeners {
         mouse_event(surface, view, EventKind::MouseMove, x, y, state);
     }
+}
+
+/// The hovered views listening to `onMouseMove`.
+fn move_listeners(surface: &Surface) -> Vec<NshView> {
+    let hovered = surface.input.hovered.borrow();
+    let listening = |view: &&NshView| view.state().events.contains(EventKind::MouseMove);
+    hovered.iter().filter(listening).cloned().collect()
 }
 
 /// `onMouseUp` of the views under the mouse at `(x, y)` (root coordinates)
@@ -3736,9 +3750,11 @@ fn aux_click_up(
 }
 
 /// A modifier key pressed or released while the mouse rests with no
-/// button down: the views under it that listen hear `onMouseMove` again
-/// where it is, with the modifiers as they are now (an editor underlines
-/// a definition while Control is held), as they would on the next move.
+/// button down: the views under it that heard its last move with
+/// `onMouseMove` hear it again where it is, with the modifiers as they are
+/// now (an editor underlines a definition while Control is held), as they
+/// would on the next move. A view that came under the resting mouse since (a
+/// palette a shortcut opened) has not been moved over.
 fn modifiers_changed(surface: &Surface, event: &gdk::Event, pressed: bool) {
     let Some(key) = event.downcast_ref::<gdk::KeyEvent>() else {
         return;
@@ -3759,8 +3775,14 @@ fn modifiers_changed(surface: &Surface, event: &gdk::Event, pressed: bool) {
     let Some((x, y)) = surface.input.last.get() else {
         return;
     };
-    if pressed_button(surface, state).is_none() {
-        mouse_moved(surface, x, y, state);
+    if pressed_button(surface, state).is_some() {
+        return;
+    }
+    let heard = surface.input.move_heard.borrow().clone();
+    for view in move_listeners(surface) {
+        if heard.contains(&view.state().id) {
+            mouse_event(surface, &view, EventKind::MouseMove, x, y, state);
+        }
     }
 }
 

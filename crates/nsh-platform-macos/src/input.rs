@@ -181,6 +181,8 @@ pub(crate) struct Input {
     /// Views that are hovered now (innermost first). Those listening hear
     /// `onMouseMove`: a move needs no hit test past the hover's.
     hovered: RefCell<Vec<NshView>>,
+    /// The views that heard the mouse's last move with `onMouseMove`.
+    move_heard: RefCell<Vec<NodeId>>,
     /// The innermost view the pointer hit when [`Self::hovered`] was set.
     /// Kept separately so scroll steps can verify the actual hit target (for
     /// example, a non-hoverable child inside a `BoxNone` hover wrapper).
@@ -3959,19 +3961,15 @@ fn set_hovered(surface: &Surface, views: Vec<NshView>, x: f32, y: f32, mouse: Mo
 
 /// `onMouseMove` of the hovered views that listen (the views under the
 /// mouse and the views they are inside, inside out), with the mouse at
-/// `(x, y)` (root coordinates) in each. Only for the mouse's own moves and
-/// modifier changes: content moving under it (a repick) moves nothing.
+/// `(x, y)` (root coordinates) in each. Only for the mouse's own moves:
+/// content moving under it (a repick) moves nothing.
 fn mouse_moved(surface: &Surface, x: f32, y: f32, mouse: Mouse) {
-    // Collected so no borrow is held while the events go out; empty (no
-    // allocation) when none listens, as on most moves.
-    let listeners: Vec<NshView> = surface
-        .input
-        .hovered
-        .borrow()
-        .iter()
-        .filter(|v| v.state().events.contains(EventKind::MouseMove))
-        .cloned()
-        .collect();
+    let listeners = move_listeners(surface);
+    {
+        let mut heard = surface.input.move_heard.borrow_mut();
+        heard.clear();
+        heard.extend(listeners.iter().map(|v| v.id()));
+    }
     if listeners.is_empty() {
         return;
     }
@@ -3979,6 +3977,15 @@ fn mouse_moved(surface: &Surface, x: f32, y: f32, mouse: Mouse) {
     for v in &listeners {
         mouse_event(surface, v, EventKind::MouseMove, x, y, mouse);
     }
+}
+
+/// The hovered views listening to `onMouseMove`. Collected so no borrow is
+/// held while the events go out; empty (no allocation) when none listens,
+/// as on most moves.
+fn move_listeners(surface: &Surface) -> Vec<NshView> {
+    let hovered = surface.input.hovered.borrow();
+    let listening = |v: &&NshView| v.state().events.contains(EventKind::MouseMove);
+    hovered.iter().filter(listening).cloned().collect()
 }
 
 /// `onMouseUp` of the views under the mouse at `(x, y)` (root coordinates)
@@ -4277,9 +4284,11 @@ fn watch_flags(surface: &Surface) {
 
 /// The modifier keys changed (`event`, a `flagsChanged`): while the mouse
 /// rests over the surface's window with no button down, the hovered views
-/// that listen hear `onMouseMove` again where it is, with the modifiers as
-/// they are now (an editor underlines a definition while Command is held),
-/// as they would on the next move.
+/// that heard its last move with `onMouseMove` hear it again where it is,
+/// with the modifiers as they are now (an editor underlines a definition
+/// while Command is held), as they would on the next move. A view that came
+/// under the resting mouse since (a palette a shortcut opened) has not been
+/// moved over.
 fn modifiers_changed(surface: &Surface, event: &NSEvent) {
     let input = &surface.input;
     if input.pointer.borrow().is_some() || held_button().is_some() {
@@ -4298,7 +4307,19 @@ fn modifiers_changed(surface: &Surface, event: &NSEvent) {
         modifiers: modifiers(event.modifierFlags()),
         pressed: None,
     };
-    mouse_moved(surface, position.x, position.y, mouse);
+    let heard = input.move_heard.borrow().clone();
+    for v in move_listeners(surface) {
+        if heard.contains(&v.id()) {
+            mouse_event(
+                surface,
+                &v,
+                EventKind::MouseMove,
+                position.x,
+                position.y,
+                mouse,
+            );
+        }
+    }
 }
 
 /// `onMouseEnter`, `onMouseMove` or `onMouseLeave` of `view`, if it
