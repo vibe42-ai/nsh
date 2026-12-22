@@ -326,6 +326,21 @@ public class NshView extends FrameLayout {
         Native.setContentCulling(handle, enabled);
     }
 
+    /**
+     * Whether this view is the whole app, in an activity of its own, not a module embedded in another app: the apps
+     * it loads from now on run without limits ({@link #setLimits}), and the activity's system bars are the app's,
+     * their icons contrasting with the appearance the app shows (light or dark), not only the system's. Off by
+     * default. Call it before loading the app, on the UI thread.
+     *
+     * @param standalone true for an app on its own
+     */
+    public void setStandalone(boolean standalone) {
+        if (standalone) useStandaloneLimits();
+        else setLimits(0, 0, 0, 0, 0);
+        mounter.ownsSystemBars = standalone;
+        if (standalone) mounter.applySystemBars();
+    }
+
     /** Runs the apps loaded from now on as apps on their own, without limits (nsh's own activities). */
     void useStandaloneLimits() {
         Native.setStandaloneLimits(handle);
@@ -1090,6 +1105,8 @@ public class NshView extends FrameLayout {
         // Out of a window ({@link #enterActivity} before its window comes) the view has no insets: they and the rest
         // of the environment go out as the window applies them.
         if (isAttachedToWindow()) publishEnvironment(getRootWindowInsets());
+        // Following the system's appearance, the bars' icons change with it.
+        if (mounter.ownsSystemBars) mounter.applySystemBars();
         int w = getWidth(), h = getHeight();
         if (rescaled && handle != 0 && w > 0 && h > 0) Native.resize(handle, w / density, h / density);
     }
