@@ -333,9 +333,9 @@ enum Host {
     /// A web view; `None` until its first props make it.
     #[cfg(feature = "webview")]
     Web(Option<web::WebHost>),
-    /// A web view's placeholder (kept by the view).
-    #[cfg(not(feature = "webview"))]
-    Web,
+    /// A web view's placeholder (kept by the view): nsh is built without
+    /// WebKitGTK, or it does not start here.
+    WebPlaceholder,
     /// A registered component; `None` until named, or when unknown.
     Component(Option<Box<dyn NativeComponent>>),
 }
@@ -355,25 +355,28 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
                     "WebView is not available: nsh is built without WebKitGTK (feature `webview` of nsh-platform-linux); it shows a placeholder"
                 );
             }
-            // Gray reads on light and dark apps alike.
-            let label = gtk::Label::new(None);
-            label.set_markup(
-                "<span foreground=\"#8c8c8c\">WebView is not available on Linux</span>",
-            );
-            label.set_wrap(true);
-            // Small boxes clip the text rather than overflow.
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_lines(3);
-            label.set_justify(gtk::Justification::Center);
-            label.set_halign(gtk::Align::Center);
-            label.set_valign(gtk::Align::Center);
-            label.set_can_target(false);
-            fill(view, label.upcast_ref());
-            Host::Web
+            web_placeholder(view)
         }
         _ => Host::Component(None),
     };
     surface.native.hosts.borrow_mut().insert(view.id(), host);
+}
+
+/// Fills a web view that shows no pages here with a note saying so.
+fn web_placeholder(view: &NshView) -> Host {
+    // Gray reads on light and dark apps alike.
+    let label = gtk::Label::new(None);
+    label.set_markup("<span foreground=\"#8c8c8c\">WebView is not available on Linux</span>");
+    label.set_wrap(true);
+    // Small boxes clip the text rather than overflow.
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.set_lines(3);
+    label.set_justify(gtk::Justification::Center);
+    label.set_halign(gtk::Align::Center);
+    label.set_valign(gtk::Align::Center);
+    label.set_can_target(false);
+    fill(view, label.upcast_ref());
+    Host::WebPlaceholder
 }
 
 /// A view was deleted: its control stops (a removal animation may keep
@@ -409,7 +412,25 @@ pub(crate) fn props(surface: &Rc<Surface>, view: &NshView, props: &NativeProps) 
                         *slot = Some(web);
                     }
                 }
-                Err(err) => log::error!(target: "js", "web view: {err}"),
+                Err(err) => {
+                    log::error!(target: "js", "web view: {err}");
+                    let host = web_placeholder(view);
+                    surface.native.hosts.borrow_mut().insert(view.id(), host);
+                    surface.event(
+                        view.id(),
+                        EventKind::Error,
+                        EventPayload::Map(vec![
+                            (
+                                "message",
+                                PayloadValue::Str(format!("WebView is not available: {err}")),
+                            ),
+                            (
+                                "code",
+                                PayloadValue::Str(nsh_core::element::codes::UNAVAILABLE.into()),
+                            ),
+                        ]),
+                    );
+                }
             }
         }
     }
@@ -422,8 +443,7 @@ pub(crate) fn props(surface: &Rc<Surface>, view: &NshView, props: &NativeProps) 
         #[cfg(feature = "webview")]
         (Some(Host::Web(Some(web))), NativeProps::WebView(p)) => web.set(view, p),
         // Nothing to configure on the placeholder.
-        #[cfg(not(feature = "webview"))]
-        (Some(Host::Web), NativeProps::WebView(_)) => {}
+        (Some(Host::WebPlaceholder), NativeProps::WebView(_)) => {}
         _ => log::debug!("native: props for a view of another kind"),
     }
 }
