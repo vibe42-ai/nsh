@@ -711,6 +711,8 @@ mod imp {
         /// Last integer size given to `size_allocate`, to detect direct GTK
         /// resizes that invalidate culled descendants.
         pub(crate) last_size: Cell<(i32, i32)>,
+        /// What it keeps of being composited offscreen.
+        pub(crate) composited: crate::composite::Composited,
         /// Cached screen-order children for `AccessibleImpl` traversal.
         pub(crate) reading_order: RefCell<Option<ReadingOrderCache>>,
     }
@@ -724,6 +726,7 @@ mod imp {
                 reader_focus: Default::default(),
                 culled_descendants: RefCell::new(Vec::new()),
                 last_size: Cell::new((0, 0)),
+                composited: Default::default(),
                 reading_order: RefCell::new(None),
             }
         }
@@ -831,6 +834,9 @@ mod imp {
                 snapshot.push_rounded_clip(&rounded(rect, radii.to_array().map(|r| r.0)));
             }
             let filters = crate::decor::push_filters(snapshot, &state);
+            if faded.is_some() || masked || filters > 0 {
+                crate::composite::drawn(&obj);
+            }
             let (phase, changed) = self.damage.get();
             let phase = phase ^ changed;
             if !crate::shader::tracing() {
@@ -1185,6 +1191,11 @@ impl NshView {
         self.state().uses_draw_extra(self.first_child().is_some())
     }
 
+    /// What it keeps of being composited offscreen.
+    pub(crate) fn composited(&self) -> &crate::composite::Composited {
+        &self.imp().composited
+    }
+
     /// Invalidates descendant containers that culled offscreen children
     /// against this view's clip or placement so they re-snapshot at the new
     /// viewport instead of reusing stale cached render nodes.
@@ -1379,6 +1390,9 @@ impl NshView {
             crate::scroll::content_fade(&state)
                 .map(|fade| (fade, (state.frame.size.width.0, state.frame.size.height.0)))
         };
+        if fade.is_some() {
+            crate::composite::drawn(self);
+        }
         // Whether the fade's mask is open: around each run of content,
         // closed before chrome pinned over the viewport so it draws in
         // order, unfaded.
