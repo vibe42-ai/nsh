@@ -3324,6 +3324,11 @@ impl ModalHost {
         Some(self.gone())
     }
 
+    /// Whether its dismissal waits for the system UI over it to close.
+    pub(crate) fn held(&self) -> bool {
+        self.controller.ivars().held.get()
+    }
+
     /// Out of the presentation (dismissed, or never presented).
     pub(crate) fn gone(&self) -> bool {
         self.controller.presentingViewController().is_none()

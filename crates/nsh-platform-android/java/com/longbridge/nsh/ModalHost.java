@@ -39,6 +39,8 @@ final class ModalHost {
     /** The content reaches under the status bar (else it starts below). */
     private boolean translucent;
     private boolean closing;
+    /** What waits for the dialog closing now to be gone ({@link #whenGone}). */
+    private final java.util.ArrayList<Runnable> whenGone = new java.util.ArrayList<>();
     /** Predictive back: how far the running gesture has taken the content. */
     private final ModalBackPreview backPreview = new ModalBackPreview();
     /** A cancelled or completed gesture settling the content back to rest, while it runs. */
@@ -621,6 +623,8 @@ final class ModalHost {
             if (dialog == d) dialog = null;
             closing = false;
             mounter.event(id, Native.DISMISS);
+            for (Runnable r : whenGone) r.run();
+            whenGone.clear();
         };
         Window window = d.getWindow();
         NavTransition t = throughShader() && window != null
@@ -639,6 +643,18 @@ final class ModalHost {
             return;
         }
         animateOut(done);
+    }
+
+    /** Runs {@code then} once the closing dialog {@code v} is in has gone, at once when it is in none. */
+    static void whenGone(View v, Runnable then) {
+        for (android.view.ViewParent p = v.getParent(); p != null; p = p.getParent()) {
+            if (!(p instanceof Container)) continue;
+            ModalHost modal = ((Container) p).modal();
+            if (!modal.closing) break;
+            modal.whenGone.add(then);
+            return;
+        }
+        then.run();
     }
 
     /** The dialog goes with its own animation, then `done`. */

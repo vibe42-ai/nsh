@@ -883,6 +883,8 @@ pub(crate) struct Mounter {
     /// modal presented there waits for even before their transition
     /// starts.
     dismissed_now: Vec<NodeId>,
+    /// The views the batch deletes: one inside another leaves with it.
+    deleting: rustc_hash::FxHashSet<NodeId>,
     /// Modals taken along by a dismissal under them, then hidden or
     /// deleted by the app: reported closed once that dismissal ends. With
     /// their controllers, which outlive a deleted modal's slot.
@@ -1064,6 +1066,7 @@ impl Mounter {
             tree_changed: false,
             waiting_modals: Vec::new(),
             dismissed_now: Vec::new(),
+            deleting: Default::default(),
             closing_taken: Vec::new(),
             asset_base: asset_base.clone(),
             sticky: Default::default(),
@@ -1123,6 +1126,12 @@ impl Mounter {
 
     fn apply_batch(&mut self, batch: MountBatch) {
         let initial_inputs = initial_input_layouts(&batch.items);
+        self.deleting.clear();
+        self.deleting
+            .extend(batch.items.iter().filter_map(|item| match item {
+                MountItem::Delete { id } => Some(*id),
+                _ => None,
+            }));
         let mut animation_changed = false;
         let mut backdrop_changed = false;
         for item in batch.items {
@@ -1679,7 +1688,7 @@ impl Mounter {
                     }
                     Some((self.root_view_of(view)?, view.window()?))
                 });
-                self.remove_hosted(id);
+                let hosted = self.remove_hosted(id);
                 self.tree_changed = true;
                 if let Some(prev) = self.sticky.remove(&id) {
                     self.unlink_sticky_anim_nodes(id, &prev);
@@ -1699,6 +1708,10 @@ impl Mounter {
                     // The scroll view edge it named, or its own named edges,
                     // go back to their automatic style.
                     self.edges_deleted(id, s.edge_named);
+                    // Inside a view the batch deletes too, it leaves with
+                    // that one: a dialog goes with its content still in it.
+                    let mut inside =
+                        !hosted && s.parent.is_some_and(|p| self.deleting.contains(&p));
                     // A modal deleted while presented (the app closed it and
                     // released it, or released its subtree without a
                     // remove) goes away too, as on Android: through its
@@ -1740,12 +1753,16 @@ impl Mounter {
                             control.dispatch_event(id, EventKind::Dismiss, EventPayload::None);
                             Self::present_waiting(&shared);
                         });
+                        // Not under system UI, which keeps it presented.
+                        inside = changes && !modal.held();
                     }
                     if s.events.contains(EventKind::Touch) {
                         self.touch_listener_changed(false);
                     }
                     self.touch_trackers.retain(|(root, _)| *root != id);
-                    s.native.view().removeFromSuperview();
+                    if !inside {
+                        s.native.view().removeFromSuperview();
+                    }
                     for key in [&s.image_key, &s.placeholder_key].into_iter().flatten() {
                         self.images.cancel(id, key);
                     }

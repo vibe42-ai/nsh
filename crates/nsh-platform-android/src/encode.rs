@@ -79,6 +79,7 @@ const SHADER_INPUT: i32 = 37;
 const NAV_SHADER: i32 = 38;
 const GPU_VIEW: i32 = 39;
 const FRAME_CONTENT: i32 = 40;
+const DELETING: i32 = 41;
 
 /// An entry of the object table.
 pub(crate) enum Obj {
@@ -142,6 +143,19 @@ pub(crate) fn encode(
         bytes: Vec::with_capacity(batch.items.len() * 16),
         ..Encoded::default()
     };
+    // Views released together leave as one: Java keeps each in its parent.
+    let deleting = |item: &MountItem| match item {
+        MountItem::Delete { id } => Some(*id),
+        _ => None,
+    };
+    let count = batch.items.iter().filter_map(deleting).count();
+    if count > 1 {
+        e.int(DELETING);
+        e.int(count as i32);
+        for id in batch.items.iter().filter_map(deleting) {
+            e.int(id as i32);
+        }
+    }
     for item in batch.items {
         match item {
             MountItem::TreeOrder(_) | MountItem::ProjectStates { .. } => {}
