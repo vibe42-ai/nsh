@@ -135,10 +135,15 @@ export function createNavigation(reactive, dom, environment, animation) {
       if (props[flag] === false || closedByUser) return;
       batch(() => { props.onOpenChange?.({ open: false, reason }); closedByUser = true; tick.update(n => n + 1); });
     };
-    return computed(() => {
+    const shown = computed(() => {
       tick();
-      if (props.open === false) { closedByUser = false; return null; }
-      if (closedByUser) return null;
+      if (props.open === false) closedByUser = false;
+      return props.open !== false && !closedByUser;
+    });
+    // Made again only when it opens (not when what `open` reads changes and
+    // it stays open): a new layer comes in again and loses what was typed.
+    return computed(() => {
+      if (!shown()) return null;
       return untracked(() => {
         const node = rt.element("modal");
         rt.spread(node, except(props, ["children", "style", "class", "role", "backdropStyle", "backdropClass", "backdropTestID", "backdropMacos", "open", "animation", "onOpen", "onClose", "onCancel", "onOpenChange"]));

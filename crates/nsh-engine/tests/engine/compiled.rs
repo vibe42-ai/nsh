@@ -572,6 +572,46 @@ fn removed_modal_hears_its_dismissal() {
     assert!(text_id(&batch, "dismissed").is_some());
 }
 
+const MODAL_FROM_DATA: &str = r#"import { mount, signal, Text, View } from "nsh";
+import { Dialog } from "nsh/base";
+
+const item = signal<{ name: string } | null>({ name: "first" });
+
+mount(() => (
+  <View style={{ flex: 1 }}>
+    <Text onPress={() => item.set({ name: "second" })}>refresh</Text>
+    <Dialog open={item() !== null}>
+      <Text>{item()?.name}</Text>
+    </Dialog>
+  </View>
+));
+"#;
+
+/// New data under `open` that leaves it open updates the dialog in place:
+/// it is not made (and does not come in) again.
+#[test]
+fn a_dialog_stays_while_what_open_reads_changes() {
+    let (engine, rx) = start_app(MODAL_FROM_DATA);
+    let first = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first frame");
+    let refresh = text_id(&first, "refresh").expect("the button");
+    engine
+        .control()
+        .dispatch_event(refresh, EventKind::Press, EventPayload::None);
+    let batch = next(&rx, |b| text_id(b, "second").is_some());
+    assert!(
+        !batch.items.iter().any(|i| matches!(
+            i,
+            MountItem::Create {
+                kind: nsh_core::ViewKind::Modal,
+                ..
+            } | MountItem::Remove { .. }
+        )),
+        "the dialog was made again"
+    );
+}
+
 const REPLACED_WITH_OPEN_DIALOG: &str = r#"import { mount, signal, Text, View } from "nsh";
 import { createNavStack, Dialog, NavPage, NavStack } from "nsh/base";
 

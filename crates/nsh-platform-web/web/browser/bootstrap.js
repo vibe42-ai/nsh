@@ -5723,13 +5723,13 @@
 					tick.update((n) => n + 1);
 				});
 			};
-			return computed(() => {
+			const shown = computed(() => {
 				tick();
-				if (props.open === false) {
-					closedByUser = false;
-					return null;
-				}
-				if (closedByUser) return null;
+				if (props.open === false) closedByUser = false;
+				return props.open !== false && !closedByUser;
+			});
+			return computed(() => {
+				if (!shown()) return null;
 				return untracked(() => {
 					const node = rt.element("modal");
 					rt.spread(node, except(props, [
