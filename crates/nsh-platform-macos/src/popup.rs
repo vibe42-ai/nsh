@@ -415,24 +415,32 @@ fn is_panel(panel: &NSPanel, window: &NSWindow) -> bool {
 
 /// The room around overlay `view`'s frame its panel has on each axis: what
 /// it and its views draw past that frame (their shadows and outlines: a
-/// menu's card, inside the overlay, draws the shadow), and room for motion.
+/// menu's card, inside the overlay, draws the shadow), and room for motion,
+/// or more when a transform moves them further (a drag preview centred on
+/// the pointer is half its width out).
 fn margin(view: &NshView) -> (f64, f64) {
     let (w, h) = {
         let s = view.state();
         (s.frame.size.width.0, s.frame.size.height.0)
     };
-    let [left, top, right, bottom] = drawn(view);
-    let x = (-left).max(right - w).max(0.0);
-    let y = (-top).max(bottom - h).max(0.0);
+    let reach = |moved: bool| {
+        let [left, top, right, bottom] = drawn(view, moved);
+        (
+            (-left).max(right - w).max(0.0) as f64,
+            (-top).max(bottom - h).max(0.0) as f64,
+        )
+    };
+    let (rest, moved) = (reach(false), reach(true));
     (
-        (x as f64 + MOTION_ROOM).ceil(),
-        (y as f64 + MOTION_ROOM).ceil(),
+        (rest.0 + MOTION_ROOM).max(moved.0).ceil(),
+        (rest.1 + MOTION_ROOM).max(moved.1).ceil(),
     )
 }
 
 /// What `view` and its shown views draw, `[left, top, right, bottom]` in
-/// its own coordinates: their frames, out by their shadows and outlines.
-fn drawn(view: &NshView) -> [f32; 4] {
+/// its own coordinates: their frames, out by their shadows and outlines,
+/// where the transforms of the views in it put them when `moved`.
+fn drawn(view: &NshView, moved: bool) -> [f32; 4] {
     let (mut area, clips) = {
         let s = view.state();
         let (w, h) = (s.frame.size.width.0, s.frame.size.height.0);
@@ -464,14 +472,18 @@ fn drawn(view: &NshView) -> [f32; 4] {
         return area;
     }
     for child in view.child_views() {
-        let origin = {
+        let (origin, transform) = {
             let s = child.state();
             if s.style().hidden {
                 continue;
             }
-            s.frame.origin
+            (s.frame.origin, moved.then(|| s.transform()).flatten())
         };
-        let [l, t, r, b] = drawn(&child);
+        let mut inner = drawn(&child, moved);
+        if let Some(m) = transform {
+            inner = mapped(&m, inner);
+        }
+        let [l, t, r, b] = inner;
         let (x, y) = (origin.x.0, origin.y.0);
         area = [
             area[0].min(x + l),
@@ -481,6 +493,28 @@ fn drawn(view: &NshView) -> [f32; 4] {
         ];
     }
     area
+}
+
+/// The bounds of `area` through `m` (row vectors); `area` as it is through
+/// a perspective.
+fn mapped(m: &nsh_core::Matrix, area: [f32; 4]) -> [f32; 4] {
+    let m = &m.0;
+    if m[3] != 0.0 || m[7] != 0.0 {
+        return area;
+    }
+    let [left, top, right, bottom] = area.map(f64::from);
+    let mut out = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+        let to_x = (x * m[0] + y * m[4] + m[12]) as f32;
+        let to_y = (x * m[1] + y * m[5] + m[13]) as f32;
+        out = [
+            out[0].min(to_x),
+            out[1].min(to_y),
+            out[2].max(to_x),
+            out[3].max(to_y),
+        ];
+    }
+    out
 }
 
 /// Whether `view` was moved into a panel: its logical parent (the root
@@ -1164,6 +1198,13 @@ mod tests {
             rect(0.0, 0.0, 1512.0, 982.0),
             rect(0.0, 70.0, 1512.0, 888.0),
         )
+    }
+
+    #[test]
+    fn a_view_centred_on_the_pointer_reaches_half_its_size_out() {
+        let m = crate::view::translation(-60.0, -14.0, 0.0);
+        let area = mapped(&m, [-4.0, -4.0, 124.0, 32.0]);
+        assert_eq!(area, [-64.0, -18.0, 64.0, 18.0]);
     }
 
     #[test]
