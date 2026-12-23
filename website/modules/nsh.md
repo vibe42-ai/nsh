@@ -2075,7 +2075,8 @@ readFiles(): Promise<string[]>;
 
 Resolves with the `file:` URLs of the files and folders copied in a file manager (Finder, Explorer, Files), in their
 order, or `[]`: the same URLs a [file drop](../elements/view.md#desktop-file-drops) gives. Rust: `clipboard_files()`.
-Parse a URL to get its path.
+Parse a URL to get its path. On iOS and Android, which put a file's contents on the clipboard rather than its path, the
+URLs are of copies in the app's temporary or cache directory.
 
 ```tsx tabs
 const files = await Clipboard.readFiles();
