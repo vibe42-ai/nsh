@@ -407,6 +407,81 @@ fn the_preview_shows_at_the_pointer_only_while_it_drags() {
 }
 
 #[test]
+fn a_source_a_finger_holds_up_shows_its_preview_before_it_moves() {
+    use StyleValue::Number;
+    let clock = crate::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let _clock = clock.enter();
+    let mut c = board();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::Ios,
+        idiom: crate::platform::Idiom::Phone,
+        ..crate::element::Environment::default()
+    });
+    use PointerType::Touch;
+    add(&mut c, 10, Tag::View, ROOT_ID, &[("height", Number(20.0))]);
+    apply(
+        &mut c,
+        vec![
+            Op::Remove {
+                parent: ROOT_ID,
+                child: 10,
+            },
+            Op::SetProp {
+                id: 2,
+                prop: Prop::DragPreview(Some(10)),
+            },
+        ],
+    );
+    // A context menu around the source tells it as the hold comes due.
+    let hold = |c: &mut Core<FakeEngine>| {
+        send(c, TouchPhase::Start, Touch, 10.0);
+        let press = c.components.executor.drag_press.get().expect("on a source");
+        let lifted = crate::element::task::DragPress {
+            lifted: true,
+            ..press
+        };
+        c.components.executor.drag_press.set(Some(lifted));
+        c.drag_lift(press.finger);
+        c.commit();
+    };
+    hold(&mut c);
+    assert_eq!(data(&c, 2), ["dragging"]);
+    assert!(c.drag_preview_shown(2));
+    assert_eq!(c.measure(10).unwrap().page, point(px(10.0), px(10.0)));
+    // It is under the finger before the drag starts.
+    send(&mut c, TouchPhase::Move, Touch, 13.0);
+    c.commit();
+    assert_eq!(c.measure(10).unwrap().page, point(px(10.0), px(13.0)));
+    // Lifted in place, it goes back.
+    send(&mut c, TouchPhase::End, Touch, 13.0);
+    c.commit();
+    assert!(data(&c, 2).is_empty());
+    assert!(!c.drag_preview_shown(2));
+    // Moved, it drags on as it is.
+    hold(&mut c);
+    send(&mut c, TouchPhase::Move, Touch, 60.0);
+    c.commit();
+    assert_eq!(data(&c, 2), ["dragging"]);
+    assert!(c.drag_preview_shown(2));
+    send(&mut c, TouchPhase::End, Touch, 60.0);
+    c.commit();
+    assert!(data(&c, 2).is_empty());
+    assert!(!c.drag_preview_shown(2));
+    // One that is no source any more goes back too.
+    hold(&mut c);
+    apply(
+        &mut c,
+        vec![Op::SetProp {
+            id: 2,
+            prop: Prop::DragValue(None),
+        }],
+    );
+    c.commit();
+    assert!(data(&c, 2).is_empty());
+    assert!(!c.drag_preview_shown(2));
+}
+
+#[test]
 fn a_held_drag_steps_the_scroll_view_near_whose_edge_it_is() {
     // A scroll view (2) 300 high over 1000 of content (4), holding a
     // source (6) at 20.

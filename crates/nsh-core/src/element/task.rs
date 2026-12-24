@@ -64,6 +64,9 @@ impl Wake for TaskWaker {
 pub(crate) enum Action {
     /// About a frame of a drag and drop (its session): `core/drag.rs`.
     DragTick(u64),
+    /// The hold of a finger on a drag source came due
+    /// ([`super::ElementRef::lift_drag`]).
+    DragLift(u32),
     /// A drop destination's JS `canDrop` answered for a drag (its
     /// session): whether it takes the value.
     DropAnswer {

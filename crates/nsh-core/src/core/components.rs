@@ -8822,6 +8822,7 @@ impl<M: TextEngine> Core<M> {
             Action::ReportViewable(list) => self.report_viewable(list),
             Action::Hint(overlay) => self.hint_due(overlay),
             Action::DragTick(session) => self.drag_tick(session),
+            Action::DragLift(finger) => self.drag_lift(finger),
             Action::DropAnswer {
                 session,
                 target,

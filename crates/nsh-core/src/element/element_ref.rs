@@ -531,7 +531,8 @@ impl ElementRef {
     }
 
     /// The hold of `finger` came due: on a drag source it picks the source
-    /// up, so moving it drags from now on, and `true` is returned.
+    /// up, which shows as dragged and drags once the finger moves, and
+    /// `true` is returned.
     #[doc(hidden)]
     pub fn lift_drag(&self, finger: u32) -> bool {
         let lifts = self.drag_waits(finger);
@@ -541,6 +542,7 @@ impl ElementRef {
                     finger,
                     lifted: true,
                 }));
+                executor.act(Action::DragLift(finger));
             });
         }
         lifts

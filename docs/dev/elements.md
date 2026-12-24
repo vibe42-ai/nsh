@@ -74,7 +74,7 @@ source is its JSON (`HostInput::json`), carried in `EventPayload::Drag`. `dragPr
 inside the source, as for `tooltip`, hidden until the drag (`OverlayProp::DragPreview`, which Rust's `drag_preview`
 sets on its own overlay). A finger held on a source that is, or is in, a `ContextMenu`'s trigger is asked for by both: the
 hold picks the source up, moving the finger drags it, and lifting it in place opens the menu (`ElementRef::drag_waits` /
-`lift_drag`). Destinations are hit tested from the last layout on every move and every ~16 ms tick, which
+`lift_drag`). The preview and `data-dragging:` show from the hold on (`Action::DragLift`), before the finger moves. Destinations are hit tested from the last layout on every move and every ~16 ms tick, which
 also steps the scroll view or list near whose edge the pointer is.
 
 ## WebView downloads
