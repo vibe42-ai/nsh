@@ -58,10 +58,16 @@ final class TextLayouts {
         if (android.os.Build.VERSION.SDK_INT < 28) return null;
         Bitmap pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8);
         pixel.eraseColor(0xff000000);
-        Shader color = new BitmapShader(pixel, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-        // In a composition of nothing else: with it alone, a screen of text takes a third longer to draw.
-        Shader shader = new ComposeShader(color, color, PorterDuff.Mode.SRC);
-        // Its native object is made on first use, which early versions do not guard: here, before any other thread.
+        BitmapShader color = new BitmapShader(pixel, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        // Every paint on every thread shares the shader, so its native object must stay. Since Android 12 a shader that
+        // leaves the filter to the paint is made anew when the filter changes, and a composition asks its parts for
+        // both filters each time a paint uses it: one thread then freed the object another had just taken.
+        if (android.os.Build.VERSION.SDK_INT >= 33) color.setFilterMode(BitmapShader.FILTER_MODE_NEAREST);
+        // In a composition of nothing else: with it alone, a screen of text takes a third longer to draw. Android 12
+        // has no filter mode to set; there it goes alone, and all text paints filter.
+        boolean alone = android.os.Build.VERSION.SDK_INT == 31 || android.os.Build.VERSION.SDK_INT == 32;
+        Shader shader = alone ? color : new ComposeShader(color, color, PorterDuff.Mode.SRC);
+        // The object is made on first use, which early versions do not guard: here, before any other thread.
         Paint first = new Paint();
         first.setShader(shader);
         first.getFontMetrics();
@@ -74,7 +80,8 @@ final class TextLayouts {
      * hinting are needed: with fewer, some sizes still round the advances or the size itself to whole pixels.
      */
     static <P extends Paint> P textPaint(P paint) {
-        paint.setFlags(paint.getFlags() | Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+        paint.setFlags(paint.getFlags() | Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG
+                | Paint.FILTER_BITMAP_FLAG);
         paint.setHinting(Paint.HINTING_OFF);
         if (PLAIN != null) paint.setShader(PLAIN);
         return paint;

@@ -6,11 +6,11 @@ import android.text.Layout;
 
 /**
  * How text is drawn, whatever its font: sizes and advances in fractions of a pixel, a stroke as thick in white as in
- * black, and a glyph raise that moves the glyphs alone.
+ * black, a glyph raise that moves the glyphs alone, and a shader all threads can share.
  *
  * <p>An instrumentation on a device or emulator, built and run as {@link SelectionGeometryTest} (package
- * {@code com.longbridge.nsh.renderingtest}). It prints {@code PASS} or {@code FAIL} per check and {@code ok} when all
- * pass.
+ * {@code com.longbridge.nsh.renderingtest}, run with {@code am instrument --no-hidden-api-checks}). It prints
+ * {@code PASS} or {@code FAIL} per check and {@code ok} when all pass.
  */
 public final class TextRenderingTest extends android.app.Instrumentation {
     /** The scale of a 420 dpi phone: most sizes in points are fractions of a pixel. */
@@ -33,6 +33,7 @@ public final class TextRenderingTest extends android.app.Instrumentation {
         failed += run("a text's width is its size times the font's advances", TextRenderingTest::advances);
         failed += run("a raise moves the glyphs and not the line", TextRenderingTest::raise);
         failed += run("glyphs cover as much in every color", TextRenderingTest::coverage);
+        failed += run("the shader all paints share keeps its native object", TextRenderingTest::shared);
         report.append(failed == 0 ? "ok" : failed + " failed").append('\n');
         android.os.Bundle result = new android.os.Bundle();
         result.putString(android.app.Instrumentation.REPORT_KEY_STREAMRESULT, report.toString());
@@ -121,5 +122,20 @@ public final class TextRenderingTest extends android.app.Instrumentation {
         float black = ink(layout(14, 21, 0, 0xff000000), 0xffffffff)[2];
         float white = ink(layout(14, 21, 0, 0xffffffff), 0xff000000)[2];
         return Math.abs(white / black - 1) < 0.01f ? null : "white covers " + white + " px, black " + black;
+    }
+
+    /** Made anew while another thread is about to draw with it, it would end the process there. */
+    private static String shared() throws ReflectiveOperationException {
+        android.graphics.Shader shader = TextLayouts.textPaint(new android.graphics.Paint()).getShader();
+        if (shader == null) return null;
+        java.lang.reflect.Field object = android.graphics.Shader.class.getDeclaredField("mNativeInstance");
+        object.setAccessible(true);
+        Canvas canvas = new Canvas(Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888));
+        long before = object.getLong(shader);
+        for (int i = 0; i < 10; i++) {
+            canvas.drawText("a", 10, 30, TextLayouts.textPaint(new android.graphics.Paint()));
+            if (object.getLong(shader) != before) return "another after " + (i + 1) + " draws";
+        }
+        return null;
     }
 }
