@@ -878,7 +878,7 @@ impl<'a> Replay<'a> {
         let c = self.cx();
         let s = &self.state;
         let style = s.font.with_numeric(s.numeric).text_style();
-        let font = crate::text::make_font(&style);
+        let font = crate::text::make_font(&style, None);
         let string =
             CFMutableAttributedString::new(None, 0).expect("CFAttributedStringCreateMutable");
         let whole = CFRange {

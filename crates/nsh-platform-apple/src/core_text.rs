@@ -1,21 +1,22 @@
 use std::{ptr::NonNull, sync::OnceLock};
 
 use nsh_core::{
-    FamilyName, ResolvedTextStyle, TextAlign, TextCoverage,
-    script::{is_cjk, is_cjk_form_punctuation},
+    FamilyName, FontFace, ResolvedTextStyle, TextAlign, TextCoverage, TextFace,
+    platform::Locale,
+    script::{cjk_sample, is_cjk, is_cjk_form_punctuation},
 };
 use objc2_core_foundation::{
-    CFAttributedString, CFDictionary, CFIndex, CFMutableAttributedString, CFNumber, CFRange,
-    CFRetained, CFString, CFType, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize,
+    CFArray, CFAttributedString, CFDictionary, CFIndex, CFMutableAttributedString, CFNumber,
+    CFRange, CFRetained, CFString, CFType, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColor, CGContext, CGImageAlphaInfo, CGLineCap, CGPath,
 };
 use objc2_core_text::{
-    CTFont, CTFontSymbolicTraits, CTFrame, CTFramesetter, CTLine, CTLineBoundsOptions,
-    CTParagraphStyle, CTParagraphStyleSetting, CTParagraphStyleSpecifier, CTRun,
-    kCTBaselineOffsetAttributeName, kCTFontAttributeName, kCTParagraphStyleAttributeName,
-    kCTRunDelegateAttributeName,
+    CTFont, CTFontDescriptor, CTFontSymbolicTraits, CTFrame, CTFramesetter, CTLine,
+    CTLineBoundsOptions, CTParagraphStyle, CTParagraphStyleSetting, CTParagraphStyleSpecifier,
+    CTRun, kCTBaselineOffsetAttributeName, kCTFontAttributeName, kCTFontCascadeListAttribute,
+    kCTFontURLAttribute, kCTParagraphStyleAttributeName, kCTRunDelegateAttributeName,
 };
 
 struct CFStringKey(CFRetained<CFString>);
@@ -191,6 +192,160 @@ pub unsafe fn line_coverage(line: &CTLine, scale: CGFloat) -> Option<TextCoverag
         scale: scale as f32,
         alpha,
     })
+}
+
+/// The fonts `line` is drawn in, for `TextEngine::faces`.
+///
+/// # Safety
+///
+/// `line` is a valid line.
+pub unsafe fn line_faces(line: &CTLine) -> Vec<TextFace> {
+    let mut faces = Vec::new();
+    // SAFETY: the line's own run array (of CTRuns) and their attribute
+    // dictionaries, keyed by strings.
+    unsafe {
+        let runs = line.glyph_runs();
+        for i in 0..runs.count() {
+            let run = &*runs.value_at_index(i).cast::<CTRun>();
+            let attributes = run.attributes();
+            let attributes: &CFDictionary<CFString, CFType> = attributes.cast_unchecked();
+            let range = run.string_range();
+            let (Some(face), Ok(start), Ok(length)) = (
+                attributes
+                    .get(kCTFontAttributeName)
+                    .and_then(|f| f.downcast::<CTFont>().ok())
+                    .and_then(|font| font_face(&font)),
+                u32::try_from(range.location),
+                u32::try_from(range.length),
+            ) else {
+                continue;
+            };
+            faces.push(TextFace {
+                start,
+                end: start.saturating_add(length),
+                face,
+            });
+        }
+    }
+    // Runs are in the order they are drawn in.
+    faces.sort_by_key(|face| face.start);
+    faces
+}
+
+/// Which font `font` is, whatever its size: its PostScript name, its file
+/// (two registered fonts may share a name), its axes and the shear of a
+/// synthesized italic. `None` for the font of characters no font has.
+fn font_face(font: &CTFont) -> Option<FontFace> {
+    use std::fmt::Write as _;
+
+    use objc2_core_foundation::CFURL;
+    // SAFETY: a valid font; an immutable CoreText constant, whose value is a
+    // URL; variations are numbers keyed by numbers.
+    unsafe {
+        let mut name = font.post_script_name().to_string();
+        if name == "LastResort" {
+            return None;
+        }
+        if let Some(file) = font
+            .attribute(kCTFontURLAttribute)
+            .and_then(|url| url.downcast::<CFURL>().ok())
+            .and_then(|url| url.last_path_component())
+        {
+            let _ = write!(name, " {file}");
+        }
+        if let Some(axes) = font.variation() {
+            let axes: &CFDictionary<CFNumber, CFNumber> = axes.cast_unchecked();
+            let (axes, values) = axes.to_vecs();
+            let mut axes: Vec<_> = axes
+                .iter()
+                .zip(&values)
+                .filter_map(|(axis, value)| Some((axis.as_i64()?, value.as_f64()?)))
+                .collect();
+            axes.sort_unstable_by_key(|(axis, _)| *axis);
+            for (axis, value) in axes {
+                let _ = write!(name, " {axis:x}={value}");
+            }
+        }
+        if font.matrix().c != 0.0 {
+            name.push_str(" oblique");
+        }
+        Some(FontFace::new(&name))
+    }
+}
+
+/// The language of a text and then the user's, most preferred first: the
+/// order the system picks the forms of an ideograph by.
+fn languages(language: Option<Locale>) -> Vec<Locale> {
+    language
+        .into_iter()
+        .chain(
+            objc2_foundation::NSLocale::preferredLanguages()
+                .iter()
+                .filter_map(|language| Locale::parse(&language.to_string())),
+        )
+        .collect()
+}
+
+/// `font` with `fallbacks` as its cascade list
+/// (`kCTFontCascadeListAttribute`): a character `font` lacks is taken from
+/// the first of them that has it, then from the fonts the system has beside
+/// `system` for text in `language` (`None`: the user's languages). Without
+/// those, CoreText falls back by the user's languages alone from a font that
+/// is not the system's, whatever `kCTLanguageAttributeName` says: Japanese
+/// in a Chinese font, at another weight than the system's text.
+pub fn with_cascade(
+    font: CFRetained<CTFont>,
+    fallbacks: &[CFRetained<CTFont>],
+    system: &CTFont,
+    language: Option<Locale>,
+) -> CFRetained<CTFont> {
+    // SAFETY: valid fonts and an array of strings; the cascade list is an
+    // array of font descriptors, as the attribute takes; size 0 and a null
+    // matrix keep the font's.
+    unsafe {
+        let mut list: Vec<CFRetained<CTFontDescriptor>> =
+            fallbacks.iter().map(|f| f.font_descriptor()).collect();
+        let languages: Vec<CFRetained<CFString>> = languages(language)
+            .iter()
+            .map(|language| CFString::from_str(language.as_str()))
+            .collect();
+        let languages = CFArray::from_retained_objects(&languages);
+        if let Some(cascade) =
+            system.default_cascade_list_for_languages(Some(languages.as_opaque()))
+        {
+            let cascade: &CFArray<CTFontDescriptor> = cascade.cast_unchecked();
+            list.extend(cascade.iter());
+        }
+        if list.is_empty() {
+            return font;
+        }
+        let list = CFArray::from_retained_objects(&list);
+        let attributes = CFDictionary::<CFString, CFType>::from_slices(
+            &[kCTFontCascadeListAttribute],
+            &[list.as_ref()],
+        );
+        let descriptor = CTFontDescriptor::with_attributes(attributes.as_opaque());
+        font.copy_with_attributes(0.0, std::ptr::null(), Some(&descriptor))
+    }
+}
+
+/// The font the system sets Chinese, Japanese or Korean text in `language`
+/// (another one, or `None`: the first of the user's that is written so) in
+/// beside `system`, its own: at `system`'s size and weight, in the face it
+/// has for small text or for large.
+pub fn cjk_font(system: &CTFont, language: Option<Locale>) -> CFRetained<CTFont> {
+    let language = languages(language)
+        .into_iter()
+        .find(|language| matches!(language.language(), "zh" | "ja" | "ko"));
+    let sample = cjk_sample(language.unwrap_or_default());
+    let text = CFString::from_str(sample.encode_utf8(&mut [0; 4]));
+    let range = CFRange {
+        location: 0,
+        length: text.length(),
+    };
+    let language = language.map(|language| CFString::from_str(language.as_str()));
+    // SAFETY: a valid font and a range of the string.
+    unsafe { system.for_string_with_language(&text, range, language.as_deref()) }
 }
 
 /// Whether `run` is an inline attachment's placeholder delegate run.
