@@ -853,6 +853,11 @@ fn locale_settings() -> LocaleSettings {
     preferences
 }
 
+/// The user's preferred languages.
+pub(crate) fn languages() -> Languages {
+    LANGUAGES.with(|l| *l)
+}
+
 /// Follows GNOME's time format (Settings > System > Date & Time), where
 /// its schema is installed (looking it up first: `gio::Settings` aborts on
 /// a schema it does not find).

@@ -153,7 +153,7 @@ impl Drop for Outlines {
 }
 
 /// Whether Fontconfig makes `font` a bold of a lighter face.
-fn emboldened(font: &pango::Font) -> bool {
+pub(super) fn emboldened(font: &pango::Font) -> bool {
     let mut embolden = 0;
     // SAFETY: the pattern of the live `font`; the out pointer is a local.
     fc_pattern(font).is_some_and(|pattern| unsafe {
