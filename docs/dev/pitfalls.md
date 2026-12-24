@@ -742,6 +742,11 @@ Things that were found the hard way. Read the section of the area you change bef
   push) would otherwise cover the revealed one. A push or replace keeps the new top in front. The views' order does
   not matter to a `transitionShader`, which draws both pages itself. `tests/stack-pop-order/run.py` checks push, pop,
   a `setRoutes` two pages shorter, a pop during a push and the back button on a device or emulator.
+- **Android, a page deleted while it slides off**: the app lets go of a popped page at once, so its `Delete`s land in the
+  batch that pops it or, after the back button, in the first ones of the slide. Taking the views out as they are deleted
+  left only the revealed page moving. `Mounter.leavingPage` finds the page a deleted view goes with: the view stays in it
+  and keeps its texture, web page, video, component and images until `StackBox.takeOff`, when the slide ends or the next
+  change cuts it short. The same run checks it.
 - **Android, animations out of sight**: HWUI draws the window again for any view whose properties change, seen or
   not. Native loops keep running on cards scrolled away (the gallery's Animations page: the hero's orbits, Aurora's
   drifting lights), and a still screen above them drew 120 frames a second on a Pixel 10 Pro (~4.5 ms of
