@@ -10,10 +10,11 @@ use nsh_core::{
 use nsh_platform_apple::{
     core_text::{
         TruncationGrowthCache, background_key, decoration_key, ellipsis_key,
-        ellipsis_reaching_past, ellipsis_token, fixed_line_tops, is_near_natural_line_height,
-        line_ends_paragraph, measure_last_line_deficit, paragraph_is_rtl, placed_line_ascent,
-        reaches_past, slant_fallbacks, starts_rtl, strikethrough_key, styled_face,
-        truncated_line_growth, truncated_line_x, underline_key,
+        ellipsis_reaching_past, ellipsis_token, fixed_line_tops, has_shifted_run,
+        is_near_natural_line_height, line_ends_paragraph, measure_last_line_deficit,
+        paragraph_is_rtl, placed_line_ascent, reaches_past, slant_fallbacks, starts_rtl,
+        strikethrough_key, strut_ascent, styled_face, truncated_line_growth, truncated_line_x,
+        underline_key,
     },
     generations::Generations,
 };
@@ -755,10 +756,37 @@ unsafe impl Send for CoreTextLayout {}
 // SAFETY: see `Send`.
 unsafe impl Sync for CoreTextLayout {}
 
+/// Where lines have their baseline by their paragraph's font and fixed line
+/// height ([`strut_ascent`]).
+#[derive(Default)]
+struct Struts {
+    ascents: RefCell<Generations<(FontKey, u64), Option<CGFloat>, 64>>,
+}
+
+impl Struts {
+    fn get(
+        &self,
+        style: &ResolvedTextStyle,
+        font: &CTFont,
+        line_height: CGFloat,
+    ) -> Option<CGFloat> {
+        self.ascents
+            .borrow_mut()
+            .get_or_insert_with((FontCache::key(style), line_height.to_bits()), || {
+                strut_ascent(font, line_height)
+            })
+    }
+
+    fn clear(&self) {
+        self.ascents.borrow_mut().clear();
+    }
+}
+
 /// [`TextEngine`] backed by CoreText.
 #[derive(Default)]
 pub struct CoreTextEngine {
     fonts: FontCache,
+    struts: Struts,
 }
 
 const WHOLE: CFRange = CFRange {
@@ -1257,6 +1285,7 @@ fn paragraph_style(
         ));
     }
     let max_line_height = line_height.max(tallest);
+    let no_gap: CGFloat = 0.0;
     if line_height > 0.0 {
         settings.push(setting(
             CTParagraphStyleSpecifier::MinimumLineHeight,
@@ -1266,6 +1295,13 @@ fn paragraph_style(
         settings.push(setting(
             CTParagraphStyleSpecifier::MaximumLineHeight,
             (&raw const max_line_height).cast(),
+            size_of::<CGFloat>(),
+        ));
+        // The line gap of a run's font (half an em in Hiragino Sans) would
+        // come on top of the fixed height, between the lines.
+        settings.push(setting(
+            CTParagraphStyleSpecifier::MaximumLineSpacing,
+            (&raw const no_gap).cast(),
             size_of::<CGFloat>(),
         ));
     }
@@ -1495,25 +1531,14 @@ fn prepare_options(
     let strut_style = text.paragraph_strut_or_first();
     let (strut_up, may_undermeasure_last_line) = if lh > 0.0 {
         let strut_font = engine.fonts.get(&strut_style);
-        // SAFETY: a valid font.
-        let (ascent, descent, leading) = unsafe {
-            (
-                strut_font.ascent(),
-                strut_font.descent(),
-                strut_font.leading(),
-            )
-        };
-        // CoreText reports fixed-height line ascents in whole
-        // points; quantize the strut the same way so a line of only
-        // smaller spans lands exactly on a root-font line's baseline.
-        let up = (ascent + (lh - (ascent + descent + leading)) / 2.0).round();
+        let up = engine.struts.get(&strut_style, &strut_font, lh);
         let near = !text.text.is_empty()
             && (is_near_natural_line_height(&strut_font, lh)
                 || text
                     .spans
                     .iter()
                     .any(|span| is_near_natural_line_height(&engine.fonts.get(&span.style), lh)));
-        (Some(up), near)
+        (up, near)
     } else {
         (None, false)
     };
@@ -1761,6 +1786,8 @@ impl TextEngine for CoreTextEngine {
         if prepared.max_lines > 0 {
             lines.truncate(prepared.max_lines as usize);
         }
+        // Whether the last line moved down to hold its ellipsis.
+        let mut grown = false;
         // Text left over (cut by `numberOfLines` or the box): ellipsize the
         // last line.
         if let Some(last) = lines.last_mut() {
@@ -1799,16 +1826,19 @@ impl TextEngine for CoreTextEngine {
                         )
                     };
                     last.origin.y -= up;
+                    grown = up != 0.0;
                 }
                 last.line = truncated;
                 last.caret_end = prepared.length;
                 last.truncated = true;
             }
         }
-        // A line made only of smaller inline spans still contains the root
-        // strut. CoreText centers the line's own extent in the fixed height,
-        // so move such a line down to the strut's baseline; a taller span or
-        // attachment already reaches at least that far and is left as laid out.
+        // A line has its baseline where a line of the paragraph's own font
+        // does, whatever fonts its characters are in: CoreText centers what
+        // the line holds in the fixed height, so smaller spans alone would sit
+        // higher and a font with other proportions (CJK beside Latin) a point
+        // off. A larger span or an attachment leaves its line as laid out,
+        // and so does a raised span, which the line grew to hold.
         if let Some(strut_up) = prepared.strut_up {
             let align_line = |line: &mut LaidLine, (ascent, descent, leading), line_top| {
                 let unexpanded = ascent + descent + leading < prepared.line_height - 0.01;
@@ -1820,11 +1850,14 @@ impl TextEngine for CoreTextEngine {
                     line.origin.y,
                     prepared.line_height,
                 );
-                if placed_ascent < strut_up
-                    && !line.truncated
+                let off = placed_ascent - strut_up;
+                // SAFETY: a valid line of the prepared string.
+                if off != 0.0
+                    && !(line.truncated && grown)
                     && !reaches_past_strut(&line.line, prepared.strut_size)
+                    && (off < 0.0 || !unsafe { has_shifted_run(&line.line) })
                 {
-                    line.origin.y -= strut_up - placed_ascent;
+                    line.origin.y += off;
                     line.strut_ascent = Some(strut_up);
                 } else if unexpanded {
                     // CoreText took its natural-line-height fast path and left
@@ -1999,6 +2032,7 @@ impl TextEngine for CoreTextEngine {
         };
         // Fonts resolve differently now (a family may have been missing).
         self.fonts.clear();
+        self.struts.clear();
         if ok {
             return Ok(());
         }

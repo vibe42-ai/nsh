@@ -21,10 +21,10 @@ use nsh_platform_apple::{
     core_text::{
         TruncationGrowthCache, background_key, decoration_key, ellipsis_key,
         ellipsis_reaching_past, ellipsis_token, ends_paragraph, fixed_line_tops, flush_factor,
-        is_near_natural_line_height, line_ends_paragraph, line_underlines,
+        has_shifted_run, is_near_natural_line_height, line_ends_paragraph, line_underlines,
         measure_last_line_deficit, placed_line_ascent, reaches_past, run_visual_span,
-        slant_fallbacks, starts_rtl, strikethrough_key, stroke_decoration, stroke_underline, styled_face,
-        truncated_line_growth, underline_key,
+        slant_fallbacks, starts_rtl, strikethrough_key, stroke_decoration, stroke_underline,
+        strut_ascent, styled_face, truncated_line_growth, underline_key,
     },
     generations::Generations,
 };
@@ -558,15 +558,46 @@ unsafe impl Send for CoreTextLayout {}
 // SAFETY: see `Send`.
 unsafe impl Sync for CoreTextLayout {}
 
+/// Where lines have their baseline by their paragraph's font and fixed line
+/// height ([`strut_ascent`]). Behind a lock like [`FontCache`].
+#[derive(Default)]
+struct Struts {
+    ascents: Mutex<Generations<(FontKey, u64), Option<CGFloat>, 64>>,
+}
+
+impl Struts {
+    fn get(
+        &self,
+        style: &ResolvedTextStyle,
+        font: &CTFont,
+        line_height: CGFloat,
+    ) -> Option<CGFloat> {
+        self.ascents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with((FontCache::key(style), line_height.to_bits()), || {
+                strut_ascent(font, line_height)
+            })
+    }
+
+    fn clear(&self) {
+        self.ascents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+}
+
 /// [`TextEngine`] backed by CoreText.
 #[derive(Default)]
 pub struct CoreTextEngine {
     fonts: FontCache,
+    struts: Struts,
     paragraphs: ParagraphStyles,
 }
 
-// SAFETY: both caches are behind `Mutex`es, and what they hold (fonts and
-// paragraph styles) are immutable CoreText objects, which CoreText allows
+// SAFETY: the caches are behind `Mutex`es, and what they hold (fonts,
+// paragraph styles and numbers) are immutable CoreText objects, which CoreText allows
 // any thread to use. That is what lets `prepare_batch` share the engine
 // between its threads, each of which only reads it through those locks.
 unsafe impl Sync for CoreTextEngine {}
@@ -1056,6 +1087,7 @@ fn paragraph_style(key: ParagraphKey) -> CFRetained<CTParagraphStyle> {
             size_of::<CTWritingDirection>(),
         ),
     ];
+    let no_gap: CGFloat = 0.0;
     if line_height > 0.0 {
         settings.push(setting(
             CTParagraphStyleSpecifier::MinimumLineHeight,
@@ -1065,6 +1097,13 @@ fn paragraph_style(key: ParagraphKey) -> CFRetained<CTParagraphStyle> {
         settings.push(setting(
             CTParagraphStyleSpecifier::MaximumLineHeight,
             (&raw const max_line_height).cast(),
+            size_of::<CGFloat>(),
+        ));
+        // The line gap of a run's font (half an em in Hiragino Sans) would
+        // come on top of the fixed height, between the lines.
+        settings.push(setting(
+            CTParagraphStyleSpecifier::MaximumLineSpacing,
+            (&raw const no_gap).cast(),
             size_of::<CGFloat>(),
         ));
     }
@@ -1420,25 +1459,14 @@ fn prepare_options(
     let strut_style = text.paragraph_strut_or_first();
     let (strut_up, may_undermeasure_last_line) = if lh > 0.0 {
         let strut_font = engine.fonts.get(&strut_style);
-        // SAFETY: a valid font.
-        let (ascent, descent, leading) = unsafe {
-            (
-                strut_font.ascent(),
-                strut_font.descent(),
-                strut_font.leading(),
-            )
-        };
-        // CoreText reports fixed-height line ascents in whole
-        // points; quantize the strut the same way so a line of only
-        // smaller spans lands exactly on a root-font line's baseline.
-        let up = (ascent + (lh - (ascent + descent + leading)) / 2.0).round();
+        let up = engine.struts.get(&strut_style, &strut_font, lh);
         let near = !text.text.is_empty()
             && (is_near_natural_line_height(&strut_font, lh)
                 || text
                     .spans
                     .iter()
                     .any(|span| is_near_natural_line_height(&engine.fonts.get(&span.style), lh)));
-        (Some(up), near)
+        (up, near)
     } else {
         (None, false)
     };
@@ -1832,6 +1860,7 @@ impl TextEngine for CoreTextEngine {
         };
         // Fonts resolve differently now (a family may have been missing).
         self.fonts.clear();
+        self.struts.clear();
         FONTS_REGISTERED.fetch_add(1, Ordering::Relaxed);
         if ok {
             return Ok(());
@@ -2017,6 +2046,8 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
     if prepared.max_lines > 0 {
         lines.truncate(prepared.max_lines as usize);
     }
+    // Whether the last line moved down to hold its ellipsis.
+    let mut grown = false;
     // Text left over (cut by `numberOfLines` or the box): ellipsize the
     // last line.
     if let Some(last) = lines.last_mut() {
@@ -2054,16 +2085,19 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
                     )
                 };
                 last.origin.y -= up;
+                grown = up != 0.0;
             }
             last.line = truncated;
             last.hit_end = prepared.length;
             last.break_len = 0;
         }
     }
-    // A line made only of smaller inline spans still contains the root
-    // strut. CoreText centers the line's own extent in the fixed height, so
-    // move such a line down to the strut's baseline; a taller span or
-    // attachment already reaches at least that far and is left as laid out.
+    // A line has its baseline where a line of the paragraph's own font
+    // does, whatever fonts its characters are in: CoreText centers what
+    // the line holds in the fixed height, so smaller spans alone would sit
+    // higher and a font with other proportions (CJK beside Latin) a point
+    // off. A larger span or an attachment leaves its line as laid out,
+    // and so does a raised span, which the line grew to hold.
     if let Some(strut_up) = prepared.strut_up {
         let align_line = |line: &mut LaidLine, (ascent, descent, leading), line_top| {
             let unexpanded = ascent + descent + leading < prepared.line_height - 0.01;
@@ -2076,11 +2110,14 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
                 prepared.line_height,
             );
             let truncated = line.hit_end > line.range.location + line.range.length;
-            if placed_ascent < strut_up
-                && !truncated
+            let off = placed_ascent - strut_up;
+            // SAFETY: a valid line of the prepared string.
+            if off != 0.0
+                && !(truncated && grown)
                 && !reaches_past_strut(&line.line, prepared.strut_size)
+                && (off < 0.0 || !unsafe { has_shifted_run(&line.line) })
             {
-                line.origin.y -= strut_up - placed_ascent;
+                line.origin.y += off;
                 line.strut_ascent = Some(strut_up);
             } else if unexpanded {
                 // CoreText took its natural-line-height fast path and left
@@ -5426,7 +5463,10 @@ mod tests {
             let last = (0..rows[0].len()).rfind(|&x| inked(x)).expect("inked");
             let gaps = (first..=last).filter(|&x| !inked(x)).count();
             assert!(gaps > 0, "{size}: the line breaks at the descenders");
-            assert!(gaps < (last - first) / 2, "{size}: {gaps} of {first}..{last}");
+            assert!(
+                gaps < (last - first) / 2,
+                "{size}: {gaps} of {first}..{last}"
+            );
         }
     }
 
@@ -9246,5 +9286,55 @@ mod selection_layer_tests {
             "selection path max_x ({}) must cover hanging trailing space past {box_width}",
             bbox.origin.x + bbox.size.width
         );
+    }
+}
+
+#[cfg(test)]
+mod cjk_beside_latin {
+    use super::*;
+
+    fn style(family: &'static str, size: f32, line_height: f32) -> ResolvedTextStyle {
+        ResolvedTextStyle {
+            font_size: Points(size),
+            line_height: Points(line_height),
+            font_family: Some(nsh_core::FontFamily::new(family)),
+            ..Default::default()
+        }
+    }
+
+    /// Hiragino Sans has a line gap of half an em, which CoreText adds
+    /// between lines of a fixed height unless told not to.
+    #[test]
+    fn a_fixed_line_height_holds_fonts_with_a_line_gap() {
+        let engine = CoreTextEngine::default();
+        for root in ["system-ui", "Avenir Next", "Menlo", "Helvetica"] {
+            for (size, line_height) in [(12.0, 18.0), (13.0, 20.0), (14.0, 21.0), (20.0, 26.0)] {
+                let lines = |line: &str, family| {
+                    let mut text = AttributedText {
+                        paragraph_strut: Some(style(root, size, line_height)),
+                        ..Default::default()
+                    };
+                    text.push(&[line; 3].join("\n"), style(family, size, line_height));
+                    let prepared = engine.prepare(&text);
+                    let size = engine.measure(&prepared, None);
+                    assert_eq!(size.height, Points(line_height * 3.0), "{line} {family}");
+                    let layout = engine.layout(&prepared, size);
+                    let lines = engine.lines(&layout);
+                    lines
+                        .iter()
+                        .map(|line| (line.y + line.ascender).0)
+                        .collect::<Vec<f32>>()
+                };
+                let latin = lines("Ag", root);
+                assert_eq!(latin[2] - latin[0], line_height * 2.0);
+                for family in ["Hiragino Sans", "PingFang SC", "Apple SD Gothic Neo"] {
+                    assert_eq!(
+                        lines("永国", family),
+                        latin,
+                        "{root} {size}/{line_height} {family}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -10,8 +10,9 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{CGColor, CGContext, CGLineCap, CGPath};
 use objc2_core_text::{
-    CTFont, CTFontSymbolicTraits, CTFrame, CTFramesetter, CTLine, CTRun, kCTFontAttributeName,
-    kCTRunDelegateAttributeName,
+    CTFont, CTFontSymbolicTraits, CTFrame, CTFramesetter, CTLine, CTParagraphStyle,
+    CTParagraphStyleSetting, CTParagraphStyleSpecifier, CTRun, kCTBaselineOffsetAttributeName,
+    kCTFontAttributeName, kCTParagraphStyleAttributeName, kCTRunDelegateAttributeName,
 };
 
 struct CFStringKey(CFRetained<CFString>);
@@ -1680,6 +1681,88 @@ pub fn fixed_line_tops(
         }
     }
     tops
+}
+
+/// Distance from a line's top to the baseline CoreText gives a line of
+/// `font` alone under a fixed `line_height`: where every line of a paragraph
+/// in that font has its baseline, whatever fonts its characters fall back
+/// to. Laid out, as CoreText does not place it by the font's metrics alone
+/// (Helvetica's lines sit lower).
+pub fn strut_ascent(font: &CTFont, line_height: CGFloat) -> Option<CGFloat> {
+    const HEIGHT: CGFloat = 1.0e5;
+    let settings = [
+        CTParagraphStyleSpecifier::MinimumLineHeight,
+        CTParagraphStyleSpecifier::MaximumLineHeight,
+    ]
+    .map(|spec| CTParagraphStyleSetting {
+        spec,
+        valueSize: size_of::<CGFloat>(),
+        value: NonNull::from(&line_height).cast(),
+    });
+    // SAFETY: the settings point at `line_height`, of their size; the
+    // attributes have the types of their keys; the frame's own line and one
+    // origin into a one-point buffer.
+    unsafe {
+        let paragraph = CTParagraphStyle::new(settings.as_ptr(), settings.len());
+        let attributes = CFDictionary::<CFString, CFType>::from_slices(
+            &[kCTFontAttributeName, kCTParagraphStyleAttributeName],
+            &[font.as_ref(), paragraph.as_ref()],
+        );
+        let string = CFAttributedString::new(
+            None,
+            Some(&CFString::from_static_str("x")),
+            Some(attributes.as_opaque()),
+        )?;
+        let whole = CFRange {
+            location: 0,
+            length: 0,
+        };
+        let rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(HEIGHT, HEIGHT));
+        let path = CGPath::with_rect(rect, std::ptr::null());
+        let frame = CTFramesetter::with_attributed_string(&string).frame(whole, &path, None);
+        let lines = frame.lines();
+        if lines.count() == 0 {
+            return None;
+        }
+        let line = &*lines.value_at_index(0).cast::<CTLine>();
+        let mut origin = CGPoint::new(0.0, 0.0);
+        frame.line_origins(
+            CFRange {
+                location: 0,
+                length: 1,
+            },
+            NonNull::from(&mut origin),
+        );
+        let (mut ascent, mut descent, mut leading) = (0.0, 0.0, 0.0);
+        line.typographic_bounds(&mut ascent, &mut descent, &mut leading);
+        Some(placed_line_ascent(
+            ascent,
+            descent,
+            leading,
+            HEIGHT,
+            origin.y,
+            line_height,
+        ))
+    }
+}
+
+/// Whether `line` has a run moved off its baseline (`verticalAlign` on a
+/// span), which its line grew to hold.
+///
+/// # Safety
+///
+/// `line` is a valid line of a string keyed by strings.
+pub unsafe fn has_shifted_run(line: &CTLine) -> bool {
+    // SAFETY: the line's own run array (of CTRuns) and their attribute
+    // dictionaries.
+    unsafe {
+        let runs = line.glyph_runs();
+        (0..runs.count()).any(|i| {
+            let run = &*runs.value_at_index(i).cast::<CTRun>();
+            let key: *const CFString = kCTBaselineOffsetAttributeName;
+            run.attributes().contains_ptr_key(key.cast())
+        })
+    }
 }
 
 /// Distance from a line's top to CoreText's placed baseline under a fixed
