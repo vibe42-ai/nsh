@@ -529,6 +529,10 @@ pub struct Environment {
     pub ctrl_for_command: bool,
     /// The user's locale (number and date formats: `Intl`'s default).
     pub locale: Locale,
+    /// The language the app ([`crate::i18n::set_locale`]) or the app
+    /// embedding it asked to show in; `None` when neither did and the
+    /// user's languages decide ([`Self::locale_settings`]).
+    pub language: Option<Locale>,
     /// The user's locale settings: the preferred languages, the time zone
     /// and the regional preferences.
     pub locale_settings: LocaleSettings,
@@ -727,6 +731,7 @@ impl Default for Environment {
             apple_keyboard: false,
             ctrl_for_command: false,
             locale: Locale::EN_US,
+            language: None,
             locale_settings: LocaleSettings::EN_US,
             host: false,
             lifecycle: Lifecycle::Active,
@@ -776,6 +781,7 @@ impl HostEnvironment {
     pub fn apply(&self, env: &mut Environment) {
         if let Some(locale) = self.locale {
             env.locale = locale;
+            env.language = Some(locale);
             env.locale_settings.languages = env.locale_settings.languages.preferring(locale);
         }
         if let Some(scale) = self.font_scale.filter(|s| s.is_finite() && *s > 0.0) {

@@ -79,6 +79,11 @@
   has. The engines' own rounding stays: static Latin families go through it too, where 560 is nearer to 600, and a
   variable family takes the exact weight through its `wght` axis. A text in a family of its own, an input's text (one
   font for all of it, as with the CJK font tokens) and a `Canvas`'s keep the engine's rule.
+- **The language of text**: `i18n::font_language`. The language system decides (`set_locale`, or the locale the
+  embedding app gives: `Environment::language`), translated or not; without it the user's language the translations
+  show in, with the user's own region; an app that says nothing of its language has the first of the system's. The
+  region format is not a language and takes no part. An ideograph in text of a language that is not written with any
+  takes the form of the first of the user's languages that is, in every engine.
 - **Shared and batched preparation**: a block's typesetting state (`TextEngine::Prepared`) is an `Rc` that blocks with the
   same text share for the rest of the commit (`SharedPrepared` in `MeasureCache`, keyed by the block's layout hash and
   checked against the text: equal, or equal but for colors when the engine draws them from the text). The states go when
