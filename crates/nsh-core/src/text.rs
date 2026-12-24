@@ -18,9 +18,15 @@ use crate::{
     },
 };
 
+mod fonts;
 pub mod script;
 mod ui_scale;
 pub mod woff;
+pub(crate) use fonts::{AppFonts, EngineFonts, ScriptFonts};
+pub use fonts::{
+    BlockFonts, BlockFontsSource, FontFace, FontProbe, RunFont, TextBlock, TextFace, TextRun,
+    TextScript,
+};
 pub(crate) use ui_scale::UiScaled;
 
 /// Fully resolved character style of a text run.
@@ -78,10 +84,10 @@ pub struct ResolvedTextStyle {
     /// content, as CSS grows a line box for a shifted inline box.
     pub baseline_shift: Points,
     /// How far above its baseline this run's glyphs are drawn, in points
-    /// (negative: below it), as the nearest whole device pixels. Drawing
-    /// only: the line's height and baseline, the run's decorations and
-    /// background, the caret and the selection stay where they are without
-    /// it.
+    /// (negative: below it), as the nearest whole device pixels
+    /// ([`RunFont::raise`]). Drawing only: the line's height and baseline,
+    /// the run's decorations and background, the caret and the selection
+    /// stay where they are without it.
     pub glyph_raise: Points,
 }
 
@@ -1490,24 +1496,24 @@ impl AttributedText {
     /// style is identical. Italic text keeps its color emoji upright, in
     /// runs of their own.
     pub fn push(&mut self, s: &str, style: ResolvedTextStyle) {
-        self.push_with_cjk(s, style, None);
+        self.push_with_fonts(s, style, ScriptFonts::default());
     }
 
     /// [`push`](Self::push), the clusters of Chinese and Japanese text
-    /// ([`script::is_chinese_or_japanese`]) in runs of their own set as
-    /// `cjk` says.
-    pub(crate) fn push_with_cjk(
+    /// ([`script::is_chinese_or_japanese`]) and of Hangul in runs of their
+    /// own, each set as `fonts` says.
+    pub(crate) fn push_with_fonts(
         &mut self,
         s: &str,
         style: ResolvedTextStyle,
-        cjk: Option<&CjkFont>,
+        fonts: ScriptFonts<'_>,
     ) {
         if s.is_empty() {
             return;
         }
         let s = &*style.transform.apply(s);
         if !style.italic || s.is_ascii() {
-            self.push_scripts(s, style, cjk);
+            self.push_scripts(s, style, fonts);
             return;
         }
         // Emoji fonts have no italic face: Chrome and Android slant them,
@@ -1520,17 +1526,17 @@ impl AttributedText {
         while at < s.len() {
             let end = crate::text_edit::next_cluster(s, at);
             if is_emoji_presentation(&s[at..end]) {
-                self.push_scripts(&s[run..at], style, cjk);
+                self.push_scripts(&s[run..at], style, fonts);
                 self.push_run(&s[at..end], upright);
                 run = end;
             }
             at = end;
         }
-        self.push_scripts(&s[run..], style, cjk);
+        self.push_scripts(&s[run..], style, fonts);
     }
 
     /// Appends `s` with `style`, its clusters of Chinese and Japanese text
-    /// in `cjk`'s font and size: a cluster goes with its first character,
+    /// in the font and size of `fonts`: a cluster goes with its first character,
     /// so marks and variation selectors stay with what they modify, and the
     /// CJK symbols an emoji selector makes emoji stay out of it. The
     /// quotes, dashes and ellipses a CJK font draws in its own forms
@@ -1541,15 +1547,30 @@ impl AttributedText {
     /// closing `”` or `’` goes with the `“` or `‘` it closes, so the two
     /// quotes of a pair take one font and size: `“config.json”` in Chinese
     /// text is quoted in the CJK font on both sides. Hangul stays with the
-    /// text around it but for `cjk`'s weight ([`Self::push_hangul`]).
-    fn push_scripts(&mut self, s: &str, style: ResolvedTextStyle, cjk: Option<&CjkFont>) {
-        let Some(cjk) = cjk.filter(|_| !s.is_ascii()) else {
+    /// text around it but for what `fonts` says of it ([`Self::push_hangul`]).
+    fn push_scripts(&mut self, s: &str, style: ResolvedTextStyle, fonts: ScriptFonts<'_>) {
+        if fonts.is_none() {
             self.push_run(s, style);
             return;
-        };
-        let set = cjk.style(style);
-        let hangul = cjk.hangul_style(style);
-        if set == style {
+        }
+        let asked = style;
+        let style = fonts.style(TextScript::Other, asked);
+        if s.is_ascii() {
+            self.push_run(s, style);
+            return;
+        }
+        // Only the scripts it has are asked for: an app may measure a font
+        // for its answer.
+        let hangul = s
+            .contains(script::is_hangul)
+            .then(|| fonts.style(TextScript::Hangul, asked))
+            .filter(|hangul| fonts.app.is_some() || *hangul != style);
+        if !s.contains(script::is_chinese_or_japanese) {
+            self.push_hangul(s, style, hangul, fonts);
+            return;
+        }
+        let set = fonts.style(TextScript::ChineseJapanese, asked);
+        if set == style && hangul.is_none() && fonts.app.is_none() {
             self.push_run(s, style);
             return;
         }
@@ -1564,11 +1585,11 @@ impl AttributedText {
             if let Some(quote_cjk) = closed {
                 if quote_cjk && !in_cjk {
                     let start = punct.take().unwrap_or(at);
-                    self.push_hangul(&s[run..start], style, hangul);
+                    self.push_hangul(&s[run..start], style, hangul, fonts);
                     (run, in_cjk) = (start, true);
                     quotes.in_cjk_from(start);
                 } else if !quote_cjk && in_cjk {
-                    self.push_run(&s[run..at], set);
+                    self.push_faces(TextScript::ChineseJapanese, &s[run..at], set, fonts);
                     (run, in_cjk) = (at, false);
                 } else if !quote_cjk {
                     punct = None;
@@ -1582,7 +1603,7 @@ impl AttributedText {
             }) {
                 if !in_cjk {
                     let start = punct.take().unwrap_or(at);
-                    self.push_hangul(&s[run..start], style, hangul);
+                    self.push_hangul(&s[run..start], style, hangul, fonts);
                     (run, in_cjk) = (start, true);
                     quotes.in_cjk_from(start);
                 }
@@ -1594,7 +1615,7 @@ impl AttributedText {
                     punct.get_or_insert(at);
                 }
             } else if in_cjk {
-                self.push_run(&s[run..at], set);
+                self.push_faces(TextScript::ChineseJapanese, &s[run..at], set, fonts);
                 (run, in_cjk) = (at, false);
             } else {
                 punct = None;
@@ -1602,9 +1623,9 @@ impl AttributedText {
             at = end;
         }
         if in_cjk {
-            self.push_run(&s[run..], set);
+            self.push_faces(TextScript::ChineseJapanese, &s[run..], set, fonts);
         } else {
-            self.push_hangul(&s[run..], style, hangul);
+            self.push_hangul(&s[run..], style, hangul, fonts);
         }
     }
 
@@ -1616,10 +1637,18 @@ impl AttributedText {
         s: &str,
         style: ResolvedTextStyle,
         hangul: Option<ResolvedTextStyle>,
+        fonts: ScriptFonts<'_>,
     ) {
         let Some(hangul) = hangul.filter(|_| !s.is_ascii()) else {
             self.push_run(s, style);
             return;
+        };
+        let mut push = |s: &str, in_hangul: bool| {
+            if in_hangul {
+                self.push_faces(TextScript::Hangul, s, hangul, fonts);
+            } else {
+                self.push_run(s, style);
+            }
         };
         let (mut run, mut at, mut in_hangul) = (0, 0, false);
         while at < s.len() {
@@ -1628,12 +1657,24 @@ impl AttributedText {
             let is_hangul =
                 first.is_some_and(|c| script::is_hangul(c) || in_hangul && c.is_whitespace());
             if is_hangul != in_hangul {
-                self.push_run(&s[run..at], if in_hangul { hangul } else { style });
+                push(&s[run..at], in_hangul);
                 (run, in_hangul) = (at, is_hangul);
             }
             at = end;
         }
-        self.push_run(&s[run..], if in_hangul { hangul } else { style });
+        push(&s[run..], in_hangul);
+    }
+
+    /// Appends `s`, characters of `script` set in `style`, each at the height
+    /// `fonts` gives the font it is drawn in.
+    fn push_faces(
+        &mut self,
+        script: TextScript,
+        s: &str,
+        style: ResolvedTextStyle,
+        fonts: ScriptFonts<'_>,
+    ) {
+        fonts.raised(script, s, style, |s, style| self.push_run(s, style));
     }
 
     fn push_run(&mut self, s: &str, style: ResolvedTextStyle) {
@@ -2104,13 +2145,25 @@ pub trait TextEngine {
         estimate::range_rects(&self.lines(layout), range, out);
     }
 
-    /// Draws `text`, one line in one style, as glyphs on nothing, to look
-    /// at a font's shapes: in the font, weight and language a laid out text
-    /// has them in, antialiased, none of them cut off at the edges. `None`
-    /// when the engine cannot.
+    /// Draws `text`, one line in one style, as glyphs on nothing, for
+    /// [`BlockFonts`] to look at: in the font, weight and language a laid
+    /// out text has them in, antialiased, none of them cut off at the edges.
+    /// Small text is drawn in as many pixels as large, 96 or more to an em:
+    /// strokes thinner than a pixel have no edges to measure, and the size
+    /// has to stay the text's own, as a font may draw small text in other
+    /// shapes. `None` when the engine cannot.
     fn rasterize(&self, text: &AttributedText) -> Option<TextCoverage> {
         let _ = text;
         None
+    }
+
+    /// The fonts `text`, one line, is drawn in: after its families' and the
+    /// system's fallbacks, at its weight and size and in its language, in
+    /// the order of its characters. Characters no font has are in none of
+    /// them. Empty when the engine cannot tell.
+    fn faces(&self, text: &AttributedText) -> Vec<TextFace> {
+        let _ = text;
+        Vec::new()
     }
 
     /// Makes the font in `data` (TrueType / OpenType) available by its
@@ -2206,6 +2259,10 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
 
     fn rasterize(&self, text: &AttributedText) -> Option<TextCoverage> {
         (**self).rasterize(text)
+    }
+
+    fn faces(&self, text: &AttributedText) -> Vec<TextFace> {
+        (**self).faces(text)
     }
 
     fn register_font(&self, data: &[u8]) -> Result<(), String> {
@@ -3333,6 +3390,13 @@ fn font_name(font: &skrifa::FontRef<'_>, id: skrifa::raw::types::NameId) -> Opti
 mod tests {
     use super::*;
 
+    fn theme(cjk: &CjkFont) -> ScriptFonts<'_> {
+        ScriptFonts {
+            theme: Some(cjk),
+            app: None,
+        }
+    }
+
     #[test]
     fn a_kept_layout_overwritten_in_a_full_generation_keeps_the_older_ones() {
         let mut cache = MeasureCache::<()>::default();
@@ -3623,7 +3687,7 @@ mod tests {
             ..Default::default()
         };
         let mut t = AttributedText::default();
-        t.push_with_cjk("e\u{301}葛\u{E0100}😀「x」", style, Some(&cjk));
+        t.push_with_fonts("e\u{301}葛\u{E0100}😀「x」", style, theme(&cjk));
         let runs: Vec<_> = t
             .spans
             .iter()
@@ -3641,10 +3705,10 @@ mod tests {
             ]
         );
         let mut t = AttributedText::default();
-        t.push_with_cjk(
+        t.push_with_fonts(
             "\u{201C}好\u{201D}\u{2026}x\u{2019}s\u{2014}",
             ResolvedTextStyle::default(),
-            Some(&cjk),
+            theme(&cjk),
         );
         let runs: Vec<_> = t
             .spans
@@ -3653,10 +3717,10 @@ mod tests {
             .collect();
         assert_eq!(runs, [(0..4, 7.0), (4..8, 14.0)]);
         let mut t = AttributedText::default();
-        t.push_with_cjk(
+        t.push_with_fonts(
             "\u{303D}\u{FE0F}\u{303D}好",
             ResolvedTextStyle::default(),
-            Some(&cjk),
+            theme(&cjk),
         );
         let runs: Vec<_> = t
             .spans
@@ -3665,10 +3729,10 @@ mod tests {
             .collect();
         assert_eq!(runs, [(0..2, 14.0), (2..4, 7.0)]);
         let mut t = AttributedText::default();
-        t.push_with_cjk(
+        t.push_with_fonts(
             "\u{3200}\u{3260}\u{AC00}\u{302E}好",
             ResolvedTextStyle::default(),
-            Some(&cjk),
+            theme(&cjk),
         );
         let runs: Vec<_> = t
             .spans
@@ -3709,7 +3773,7 @@ mod tests {
                 font_weight,
                 ..Default::default()
             };
-            t.push_with_cjk("Ab汉字 한국 어x", style, Some(&cjk));
+            t.push_with_fonts("Ab汉字 한국 어x", style, theme(&cjk));
             t.spans
                 .iter()
                 .map(|s| (s.start..s.end, s.style.font_weight))
@@ -3740,7 +3804,7 @@ mod tests {
         };
         let runs = |s: &str| {
             let mut t = AttributedText::default();
-            t.push_with_cjk(s, ResolvedTextStyle::default(), Some(&cjk));
+            t.push_with_fonts(s, ResolvedTextStyle::default(), theme(&cjk));
             t.spans
                 .iter()
                 .map(|s| (s.start..s.end, s.style.font_size.0))
@@ -3784,7 +3848,7 @@ mod tests {
         };
         let runs = |s: &str| {
             let mut t = AttributedText::default();
-            t.push_with_cjk(s, ResolvedTextStyle::default(), Some(&cjk));
+            t.push_with_fonts(s, ResolvedTextStyle::default(), theme(&cjk));
             t.spans
                 .iter()
                 .map(|s| (s.start..s.end, s.style.font_size.0))
@@ -3825,7 +3889,7 @@ mod tests {
         for text in texts {
             QUOTES_SEARCHED.with(|c| c.set(0));
             let mut t = AttributedText::default();
-            t.push_with_cjk(&text, ResolvedTextStyle::default(), Some(&cjk));
+            t.push_with_fonts(&text, ResolvedTextStyle::default(), theme(&cjk));
             let searched = QUOTES_SEARCHED.with(std::cell::Cell::get);
             assert!(searched <= n + 1, "{searched} open quotes looked at");
         }

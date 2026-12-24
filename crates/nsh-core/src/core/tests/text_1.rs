@@ -3930,6 +3930,167 @@ fn chinese_and_japanese_text_takes_the_tokens_cjk_font_and_size() {
     );
 }
 
+/// An app's fonts by script: Japanese where a block has kana, Hangul and
+/// ideographs raised by the font they are drawn in, and lighter text beside
+/// them.
+#[derive(Default)]
+struct TestFonts {
+    fonts_changed: bool,
+}
+
+impl crate::BlockFonts for TestFonts {
+    fn language(&mut self, block: &crate::TextBlock<'_>) -> crate::platform::Locale {
+        if block.text.contains('の') {
+            return crate::platform::Locale::parse("ja").unwrap();
+        }
+        block.language
+    }
+
+    fn font(
+        &mut self,
+        run: &crate::TextRun,
+        font: crate::RunFont,
+        probe: crate::FontProbe<'_>,
+    ) -> crate::RunFont {
+        let mut sample = AttributedText::default();
+        sample.push("永国", crate::ResolvedTextStyle::default());
+        let drawn = probe.draw(&sample).expect("the platform's engine draws it");
+        assert_eq!(drawn.width, 2);
+        match run.script {
+            crate::TextScript::ChineseJapanese => crate::RunFont {
+                family: Some(crate::style::FontFamily::new("ui-cjk")),
+                ..font
+            },
+            crate::TextScript::Hangul => font,
+            _ => crate::RunFont {
+                weight: font.weight - if self.fonts_changed { 30 } else { 15 },
+                ..font
+            },
+        }
+    }
+
+    fn raise(
+        &mut self,
+        _: &crate::TextRun,
+        _: crate::RunFont,
+        face: Option<crate::FontFace>,
+        _: &str,
+        _: crate::FontProbe<'_>,
+    ) -> f32 {
+        match &*face.expect("the platform's engine tells them").name() {
+            "ui-cjk ja" => 0.01,
+            "ui-cjk en-US" => 0.02,
+            "Rare" => 0.03,
+            _ => 0.05,
+        }
+    }
+
+    fn fonts_changed(&mut self) {
+        self.fonts_changed = true;
+    }
+}
+
+/// A UI set's [`crate::BlockFonts`] choose each block's language by all of
+/// its text, each run's font by its script and how high it sits by the font
+/// the engine draws it in; lines keep their height.
+#[test]
+fn an_app_chooses_the_fonts_of_a_block_by_its_language_and_scripts() {
+    let mut c = core();
+    let mut registry = crate::element::Registry::default();
+    registry.block_fonts_from(|| Box::<TestFonts>::default());
+    c.set_components(registry);
+    let raw = |id, text: &str| Op::CreateText {
+        id,
+        text: text.into(),
+    };
+    let insert = |parent, child| Op::Insert {
+        parent,
+        child,
+        before: None,
+    };
+    let span = |id| Op::Create { id, tag: Tag::Text };
+    apply(
+        &mut c,
+        vec![
+            span(2),
+            raw(3, "Ab漢𠮷字한"),
+            insert(2, 3),
+            span(4),
+            raw(5, "の"),
+            insert(4, 5),
+            insert(2, 4),
+            insert(ROOT_ID, 2),
+            Op::Create {
+                id: 6,
+                tag: Tag::Input,
+            },
+            insert(ROOT_ID, 6),
+        ],
+    );
+    let batch = c.commit().unwrap();
+    let text = text_item(&batch).unwrap();
+    assert_eq!(text.locale, crate::platform::Locale::parse("ja"));
+    let runs = |text: &AttributedText| -> Vec<_> {
+        let family = |s: &crate::TextSpan| s.style.font_family.map(|f| f.name().to_string());
+        let spans = text.spans.iter();
+        spans
+            .map(|s| {
+                (
+                    s.start..s.end,
+                    family(s),
+                    s.style.font_weight,
+                    s.style.glyph_raise.0,
+                )
+            })
+            .collect()
+    };
+    let cjk = Some("ui-cjk".to_string());
+    assert_eq!(
+        runs(&text),
+        [
+            (0..2, None, 385, 0.0),
+            (2..3, cjk.clone(), 400, 14.0 * 0.01),
+            // The one character this font lacks, in the font that has it.
+            (3..5, cjk.clone(), 400, 14.0 * 0.03),
+            (5..6, cjk.clone(), 400, 14.0 * 0.01),
+            (6..7, None, 400, 14.0 * 0.05),
+            (7..8, cjk, 400, 14.0 * 0.01),
+        ]
+    );
+    let strut = text.paragraph_strut.unwrap();
+    assert!(
+        text.spans
+            .iter()
+            .all(|s| s.style.line_height == strut.line_height)
+    );
+    let input = |batch: &MountBatch| {
+        batch.items.iter().find_map(|item| match item {
+            MountItem::Input { config, .. } => Some(config.style.font_weight),
+            _ => None,
+        })
+    };
+    assert_eq!(input(&batch), Some(385));
+
+    // Its text decides the language again as it changes, and the engine is
+    // asked about the characters it has not said the font of alone.
+    c.text_engine.faces_asked.borrow_mut().clear();
+    c.apply(Op::SetText {
+        id: 5,
+        text: "的".into(),
+    })
+    .unwrap();
+    let text = text_item(&c.commit().unwrap()).unwrap();
+    assert_eq!(runs(&text)[1].3, 14.0 * 0.02);
+    let asked = c.text_engine.faces_asked.take();
+    assert_eq!(asked, ["漢𠮷字", "한", "的"]);
+
+    // A font registered: every block is asked for again.
+    c.fonts_changed();
+    let batch = c.commit().unwrap();
+    assert_eq!(runs(&text_item(&batch).unwrap())[0].2, 370);
+    assert_eq!(input(&batch), Some(370));
+}
+
 #[test]
 fn headless_text_frames_respect_inherited_and_updated_line_heights() {
     for nested in [false, true] {

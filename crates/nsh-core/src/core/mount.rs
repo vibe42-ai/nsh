@@ -808,10 +808,7 @@ impl<M: TextEngine> Core<M> {
                         .caret_color
                         .or(node.text_style.caret_color)
                         .or(class.and_then(|c| c.caret_color));
-                    config.style = scaled(
-                        self.inherited_text_style(key).inherit(&node.text_style),
-                        node.rare().paragraph.font_multiplier(self.font_scale),
-                    );
+                    config.style = self.input_style(key);
                     config.align = directed_align(
                         node.text_style.text_align.unwrap_or_default(),
                         node.rtl && !node.text_style.text_align_physical,

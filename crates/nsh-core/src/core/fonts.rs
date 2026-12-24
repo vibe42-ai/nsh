@@ -109,6 +109,7 @@ impl<M: TextEngine> Core<M> {
         self.zero_advances.clear();
         self.ch_changed(self.root);
         self.measure_cache.clear();
+        self.block_fonts_changed();
         let blocks: Vec<Key> = self
             .nodes
             .iter()
@@ -201,5 +202,59 @@ impl<M: TextEngine> Core<M> {
             }
         }
         self.needs_layout = true;
+    }
+
+    /// Takes the [`BlockFonts`](crate::BlockFonts) `registry` brings, if the
+    /// app has none yet.
+    pub(super) fn set_block_fonts(&mut self, registry: &crate::element::Registry) {
+        if self.block_fonts.is_none()
+            && let Some(source) = registry.block_fonts_source()
+        {
+            self.block_fonts = Some(crate::text::EngineFonts::new(source()));
+            self.relayout_text();
+        }
+    }
+
+    /// The engine may draw the same request in another font now.
+    pub(super) fn block_fonts_changed(&mut self) {
+        if let Some(fonts) = &self.block_fonts {
+            fonts.changed();
+            self.relayout_text();
+        }
+    }
+
+    /// The language the text block `key` is set in, the app's own without
+    /// [`BlockFonts`](crate::BlockFonts); `None`: an input's.
+    pub(super) fn block_language(&self, key: Option<Key>) -> crate::platform::Locale {
+        let language = self.components.shaping_locale;
+        let Some(fonts) = &self.block_fonts else {
+            return language;
+        };
+        let mut text = String::new();
+        if let Some(key) = key {
+            self.block_text(key, &mut text);
+        }
+        fonts.language(&crate::TextBlock {
+            text: &text,
+            language,
+            languages: self.components.environment.locale_settings.languages,
+        })
+    }
+
+    /// The text of `key`'s children and of the spans in it, as
+    /// [`Core::collect_text`] gathers it, into `out`.
+    fn block_text(&self, key: Key, out: &mut String) {
+        if let Some(text) = self.folded_text(key) {
+            out.push_str(text);
+        }
+        for &c in &self.nodes[key as usize].children {
+            let child = &self.nodes[c as usize];
+            match child.kind {
+                _ if child.is_overlay() => {}
+                Kind::RawText => out.push_str(&child.text),
+                Kind::Text => self.block_text(c, out),
+                _ => {}
+            }
+        }
     }
 }

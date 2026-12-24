@@ -69,8 +69,8 @@
   (`LaidText`), retaining fitted font sizes. They preserve prepared state and measurement caches and raise no
   `onTextLayout`.
 - **CJK weights**: the CJK families systems ship are static, with few faces, and between two of them each engine picks
-  by a rule of its own. The Apple engines (`font_weight` in their `text.rs`) and Pango's `weight` round to the nearest
-  hundred, so PingFang SC goes from Medium to Semibold at 550; DirectWrite and Android match the weight as it is; a
+  by a rule of its own. The Apple engines (`font_weight` in their `text.rs`) round to the nearest hundred, so PingFang
+  SC goes from Medium to Semibold at 550; DirectWrite, Android and Fontconfig match the weight as it is; a
   browser looks for a heavier face first above 500 (CSS Fonts' matching), so 520 is Semibold there. The theme's
   `cjk-weight-<100 to 900>` tokens (`CJK_WEIGHT`) say it once for all of them, as the `font-weight` ranges of
   `@font-face` rules do: `cjk-weight-500: 450` and `cjk-weight-600: 600` draw the CJK characters of text from 450 to
@@ -84,6 +84,39 @@
   show in, with the user's own region; an app that says nothing of its language has the first of the system's. The
   region format is not a language and takes no part. An ideograph in text of a language that is not written with any
   takes the form of the first of the user's languages that is, in every engine.
+- **Fonts by script and language** (`text/fonts.rs`): a UI set may choose the font of each run itself
+  (`Registry::block_fonts_from`, a `BlockFonts` made once for each engine). As the core gathers a block's text it asks
+  `BlockFonts::language` once with the whole text, its nested spans' included, the app's language and the user's
+  preferred ones; the answer is the block's `AttributedText::locale`, which every engine shapes, breaks and falls back
+  by and keys its caches with. Each run is then split as for the CJK font tokens (Chinese and Japanese, Hangul,
+  everything else) and `BlockFonts::font` answers with a family, a weight and a raise for the scripts the run has. It
+  runs after the theme's tokens (`ScriptFonts`), so a set sees what they decided. An input has one font for all of its
+  text: it is asked with an empty text and for the "everything else" script alone.
+  A run's size and line height are not in the answer. The line grid stays the style's whatever font a character lands
+  in, and `RunFont::raise` moves glyphs only: `ResolvedTextStyle::glyph_raise` takes part in no measurement, and the
+  engines draw the run that much higher, rounded to device pixels so horizontal stems stay sharp. A baseline shift
+  would have grown the line in most engines. Selection, carets, decorations and hit tests stay with the line.
+- **The fonts text is drawn in**: which font a character falls back to depends on the device, the language, the weight
+  and the size, and only the engine knows. `TextEngine::faces` says it for a line, from the runs the engine typeset, as
+  `FontFace`s: interned names of a file, its axes and synthesized styles, never of a size, which mean the same in the
+  whole process. The core asks for the characters of a request (family, weight, size, italic, language) it has not seen
+  (`EngineFonts`), cuts CJK runs where the font changes and asks `BlockFonts::raise` for each. A set measures a face with
+  the same `FontProbe`: `draw` is `TextEngine::rasterize`, a `TextCoverage` of alpha with its baseline and scale, not
+  hinted, not smoothed, at the size asked for (a font may have other shapes for small text) in at least 96 pixels to an
+  em. What it finds is true of the face for good; `fonts_changed` says that a request may land on another face now, as a
+  font was registered or the UI scale changed, and the core gathers every text again.
+- **`ui-cjk`** (`FamilyName::Cjk`) is the font the system itself sets Chinese, Japanese or Korean in for the text's
+  language: engines ask the system with a character of the language (`script::cjk_sample`) and take the font it answers
+  with, not one of that name. First in a list it draws the punctuation both scripts have (quotes, dashes, the ellipsis)
+  too, which a Latin font before it would keep. An engine that cannot ask passes over it.
+- **Fallback after an app's font** is by the text's language as after the system's own. CoreText does not do that by
+  itself: a font with a cascade list of its own falls back by the user's languages whatever the language attribute
+  says, so the list ends in the system font's own for the text's language (`core_text::with_cascade`).
+- **Glyph placement**: text is set as CoreText sets it. Advances are fractional and not hinted, glyphs are drawn at
+  fractional positions along the line, the baseline sits on a device pixel, and the font's own kerning is on. A
+  `letterSpacing` adds to the kerning and does not replace it; only `"kern" 0` turns it off. A line has the height its
+  style gives it: the primary font places the baseline, and a fallback font with a taller box neither moves it nor
+  makes the line taller, nor cuts glyphs off (they may draw past the line, as an accent does).
 - **Shared and batched preparation**: a block's typesetting state (`TextEngine::Prepared`) is an `Rc` that blocks with the
   same text share for the rest of the commit (`SharedPrepared` in `MeasureCache`, keyed by the block's layout hash and
   checked against the text: equal, or equal but for colors when the engine draws them from the text). The states go when

@@ -277,9 +277,9 @@ pub(crate) fn draw_text(
     spacing: f32,
     text: &str,
 ) -> Option<nsh_core::TextCoverage> {
-    let mut metrics = [0.0f32; 3];
+    let mut metrics = [0.0f32; 4];
     // SAFETY: the strings are valid for the call, which reads them and
-    // writes three floats into `metrics`.
+    // writes four floats into `metrics`.
     let len = unsafe {
         js_draw_text(
             font.as_ptr(),
@@ -297,12 +297,12 @@ pub(crate) fn draw_text(
     let mut alpha = vec![0u8; len];
     // SAFETY: JS writes at most `len` bytes into `alpha`.
     unsafe { js_drawn_text(alpha.as_mut_ptr(), len) };
-    let [width, height, baseline] = metrics;
+    let [width, height, baseline, scale] = metrics;
     Some(nsh_core::TextCoverage {
         width: width as usize,
         height: height as usize,
         baseline,
-        scale: 1.0,
+        scale,
         alpha,
     })
 }

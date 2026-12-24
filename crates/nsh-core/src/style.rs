@@ -202,6 +202,11 @@ pub enum FamilyName<'a> {
     Monospace,
     /// The system's rounded font (`ui-rounded`), where it has one.
     Rounded,
+    /// The system's Chinese, Japanese or Korean font (`ui-cjk`), whichever
+    /// it falls back to for the language of the text
+    /// ([`cjk_sample`](crate::script::cjk_sample)). An engine that cannot
+    /// tell skips it, for the next family of the list.
+    Cjk,
     /// A family installed on the device or registered by the app.
     Named(&'a str),
 }
@@ -296,6 +301,7 @@ pub fn font_families(value: &str) -> impl Iterator<Item = FamilyName<'_>> {
                     "serif" | "ui-serif" => FamilyName::Serif,
                     "monospace" | "ui-monospace" => FamilyName::Monospace,
                     "ui-rounded" => FamilyName::Rounded,
+                    "ui-cjk" => FamilyName::Cjk,
                     name => FamilyName::Named(name),
                 });
             }
@@ -341,6 +347,7 @@ pub fn for_each_font_family(value: &str, mut resolve: impl FnMut(FamilyName<'_>)
                 "serif" | "ui-serif" => FamilyName::Serif,
                 "monospace" | "ui-monospace" => FamilyName::Monospace,
                 "ui-rounded" => FamilyName::Rounded,
+                "ui-cjk" => FamilyName::Cjk,
                 name => FamilyName::Named(name),
             });
         }
@@ -392,7 +399,7 @@ fn resolve_escaped_family<'a>(
 /// Whether `name` is a CSS generic family (CSS Fonts 4) or system font keyword
 /// that stays bare unless originally quoted.
 pub(crate) fn is_css_generic_keyword(name: &str) -> bool {
-    const KEYWORDS: [&str; 15] = [
+    const KEYWORDS: [&str; 16] = [
         "serif",
         "sans-serif",
         "monospace",
@@ -403,6 +410,7 @@ pub(crate) fn is_css_generic_keyword(name: &str) -> bool {
         "ui-sans-serif",
         "ui-monospace",
         "ui-rounded",
+        "ui-cjk",
         "math",
         "emoji",
         "fangsong",

@@ -66,6 +66,7 @@ impl<M: TextEngine> Core<M> {
         }
         self.ui_scale = scale;
         self.text_engine.set_scale(scale);
+        self.block_fonts_changed();
         self.mount
             .push(MountItem::Animation(AnimationOp::SetInputScale { scale }));
         if let Some(node) = self.ui_scaled.node {

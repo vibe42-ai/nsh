@@ -131,7 +131,7 @@
   (`ClassTokens::replaces`), and `font-sans` is the default font of every text (Tailwind's `--font-sans`, a page's
   preflight). `font-cjk`, `cjk-size-adjust` and `cjk-size-adjust-min` give the Chinese and Japanese clusters of text in
   the system font, `font-sans` or `font-mono` runs of their own as the core builds the text (`CjkFont`,
-  `AttributedText::push_with_cjk`), so every engine draws them alike; `cjk-weight-<100 to 900>` gives those runs, and
+  `AttributedText::push_with_fonts`), so every engine draws them alike; `cjk-weight-<100 to 900>` gives those runs, and
   Hangul's, their weights ([Text](text.md)). `font-smoothing` (`auto` or `antialiased`, a keyword:
   `Tokens::font_smoothing`, which no class or `token()` names) is the `fontSmoothing` the root's text style starts
   from (`Core::base_text_style`), as `-webkit-font-smoothing` on a page's `html`: every window, popup, overlay and

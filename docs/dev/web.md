@@ -802,9 +802,10 @@ still grows it.
 
 Raised glyphs (`glyph_raise`) are in a box of no height in their run (`.nsh-raise`, `vertical-align`), by whole device
 pixels: the run's box, baseline, underline and selection stay. The amount is a variable of the run's class.
-`TextEngine::rasterize` (`drawText`) draws on a canvas in the measuring box, where Safari takes a canvas's `lang`. The
-canvas has its own font smoothing off: Safari and Firefox thicken strokes on macOS otherwise. It has nothing to give while
-the font loads, and in a browser that keeps pages from reading a canvas back.
+`TextEngine::rasterize` (`drawText`) draws on a canvas in the measuring box, where Safari takes a canvas's `lang`. A
+browser says nowhere which font it fell back to, so there are no `TextEngine::faces`, and `ui-cjk` is a name it does not
+know and passes over. The canvas has its own font smoothing off: Safari and Firefox thicken strokes on macOS otherwise.
+It has nothing to give while the font loads, and in a browser that keeps pages from reading a canvas back.
 
 Each run is a span placed at its position. The characters a line broke at (the space a soft break ate, a hard
 break's newline: a run's `after`) stand between the spans as text nodes (`Player.lineBreaks`), so a text's

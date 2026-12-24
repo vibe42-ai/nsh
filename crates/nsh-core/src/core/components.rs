@@ -2020,6 +2020,7 @@ impl<M: TextEngine> Core<M> {
             let _entered = self.components.runtime.enter();
             registry.run_setups();
         }
+        self.set_block_fonts(&registry);
         self.components.registry = registry;
     }
 
@@ -2033,6 +2034,7 @@ impl<M: TextEngine> Core<M> {
             let _entered = self.components.runtime.enter();
             registry.run_setups_not_in(&self.components.registry);
         }
+        self.set_block_fonts(&registry);
         self.components.registry = registry;
         self.make_by_name();
     }
@@ -2507,7 +2509,10 @@ impl<M: TextEngine> Core<M> {
             self.update_shaping_locale();
             // The user's languages choose the font of an ideograph in a
             // text of another language, whatever language that is set in.
-            self.relayout_text();
+            match &self.block_fonts {
+                Some(_) => self.block_fonts_changed(),
+                None => self.relayout_text(),
+            }
         }
         // A main window that keeps its placement saves it as it changes.
         if let Some(state) = environment.window_state {

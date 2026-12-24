@@ -17,6 +17,7 @@ group: ui
 | `"serif"`、`"ui-serif"` | 系统衬线字体（iOS 上是 New York，Android 上是 Noto Serif） |
 | `"monospace"`、`"ui-monospace"` | 系统等宽字体（iOS 上是 SF Mono） |
 | `"ui-rounded"` | 系统圆体（SF Pro Rounded），仅限 iOS |
+| `"ui-cjk"` | 系统为这段文字的语言提供的中文、日文或韩文字体（iOS 上是苹方或 Hiragino Sans）。排在列表最前面时，引号和破折号也用这种语言的字形；浏览器和 Android 12 之前会跳过它 |
 
 系统字体支持 100 到 900 的所有字重。Tailwind 的 `font-sans`、`font-serif` 和 `font-mono` 分别对应前三行；主题设置了字体时，`font-sans` 和 `font-mono` 对应主题的字体（[应用的默认字体](#应用的默认字体)）。
 
@@ -230,6 +231,82 @@ pub fn Root() -> impl IntoElement {
         .content(view().flex_1().font_family(INTER.family).child(app()))
 }
 ```
+
+## 按语言和文字种类选择字体
+
+用 Rust 编写的 UI 集合可以自己决定每一段文字的字体，做到上面的令牌做不到的事：每个段落按自己的语言使用系统的 CJK 字体，让旁边的拉丁字母字重与它相配，或者让文字与旁边的字母上下居中。给它的 registry 一个 `BlockFonts`：
+
+```rust
+use std::collections::HashMap;
+
+use nsh_core::{
+    AttributedText, BlockFonts, FontFace, FontFamily, FontProbe, ResolvedTextStyle, RunFont, TextBlock, TextRun,
+    TextScript, platform::Locale, prelude::*,
+};
+
+#[derive(Default)]
+struct Fonts {
+    /// 每款字体上移多少，只算一次。
+    raises: HashMap<FontFace, f32>,
+}
+
+impl BlockFonts for Fonts {
+    /// 有假名的文字块是日文，与应用的界面语言无关。
+    fn language(&mut self, block: &TextBlock<'_>) -> Locale {
+        if block.text.contains(|c| matches!(c, '\u{3041}'..='\u{30FF}')) {
+            return Locale::parse("ja").unwrap_or(block.language);
+        }
+        block.language
+    }
+
+    /// 把系统为这种语言选的字体排在最前面，旁边的引号、破折号也用它的字形。
+    fn font(&mut self, run: &TextRun, font: RunFont, _probe: FontProbe<'_>) -> RunFont {
+        match run.script {
+            TextScript::ChineseJapanese => RunFont {
+                family: Some(FontFamily::new("ui-cjk, Inter, sans-serif")),
+                ..font
+            },
+            _ => font,
+        }
+    }
+
+    /// 让文字的中线与 0.7em 高的大写字母对齐。
+    fn raise(&mut self, run: &TextRun, font: RunFont, face: Option<FontFace>, text: &str, probe: FontProbe<'_>) -> f32 {
+        let Some(face) = face else { return 0.0 };
+        *self
+            .raises
+            .entry(face)
+            .or_insert_with(|| 0.35 - middle(run, font, text, probe).unwrap_or(0.35))
+    }
+}
+
+/// `text` 的中线在基线上方多少 em。
+fn middle(run: &TextRun, font: RunFont, text: &str, probe: FontProbe<'_>) -> Option<f32> {
+    let mut line = AttributedText { locale: Some(run.language), ..Default::default() };
+    line.push(text, ResolvedTextStyle {
+        font_family: font.family,
+        font_weight: font.weight,
+        font_size: run.size,
+        ..Default::default()
+    });
+    let drawn = probe.draw(&line)?;
+    let mut rows = drawn.alpha.chunks(drawn.width.max(1)).map(|row| row.iter().any(|alpha| *alpha > 127));
+    let (top, bottom) = (rows.clone().position(|inked| inked)?, rows.rposition(|inked| inked)? + 1);
+    Some((drawn.baseline - (top + bottom) as f32 / 2.0) / drawn.scale / run.size.0)
+}
+
+#[native_module("acme/ui")]
+fn native(registry: &mut Registry) {
+    registry.block_fonts_from(|| Box::<Fonts>::default());
+}
+```
+
+- `language` 对每个文字块只问一次，给出整块文字、[应用显示的语言](./i18n.md#应用显示的语言)和用户的首选语言列表。字形、断行和系统回退字体都按它返回的语言来。
+- `font` 对一段文字里出现的每种文字（`ChineseJapanese`、`Hangul`、`Other`）各问一次，给出样式和主题已经选好的字体；返回字体族、字重，以及字形上移多少（单位 em）。
+- `raise` 对中日韩文字再问一次，这时已经知道它们实际由哪款字体绘制：`FontFace` 是某个字体文件在某一字重下的一款字体。这款字体缺少的字由另一款字体绘制，会单独再问。平台不提供这一信息时（浏览器、Android 12 之前），`face` 是 `None`。
+- 返回值里没有字号和行高：行高始终由样式决定，上移的字形不会推动周围的行。
+- `FontProbe` 用来测量设备上的字体：`draw` 用任意字体画出一行文字，`faces` 给出这行文字实际使用的字体。两者都需要时间，所以要按 `FontFace` 保存测量结果，它在应用运行期间一直有效；注册了新字体时会调用 `fonts_changed`，表示同样的要求现在可能由另一款字体绘制。
+- 输入框的全部文字共用一个字体，所以只问一次，文字为空，种类是 `Other`。
 
 ## 字体特性
 

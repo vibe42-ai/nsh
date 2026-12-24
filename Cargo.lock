@@ -861,6 +861,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "compat-block-fonts"
+version = "0.10.0"
+dependencies = [
+ "nsh-core",
+]
+
+[[package]]
 name = "compat-generic-maps"
 version = "0.10.0"
 dependencies = [
