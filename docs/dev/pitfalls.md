@@ -641,6 +641,11 @@ Things that were found the hard way. Read the section of the area you change bef
   return early on an unchanged value, `setCameraDistance` does not: it invalidates the view on every call. Animated
   values and transitions write a view's whole transform each frame, so `Mounter.setPerspective` sets it only when it
   moves (it was a fifth of the UI thread's time on the gallery's Animations demo).
+- **Android, a style that arrives during a transition**: `Mounter.transition`'s frames write the look they were heading
+  for, so `Mounter.style` ends the running one before it applies any style, one without a transition included: a row
+  moved back while its transition class goes away would end where that transition led and stay there. The next one
+  starts from the running one's last frame (`transitionLooks`), not from the style before it, which the view never
+  reached. `tests/transition-cut.test.tsx` checks the first.
 - **Android, transforms animated every frame and accessibility**: View's transform setters report a subtree change to
   accessibility whenever the value moves, so a transform set every frame keeps a screen reader receiving content
   changes (and `uiautomator dump` never finds the window idle) for as long as a spinner turns. The platform's own
