@@ -3787,6 +3787,9 @@ impl Mounter {
         s.style = style;
         s.styled = true;
         view.setHidden(s.style.hidden);
+        if let Native::Screen(screen) = &s.native {
+            screen.set_background(s.style.background_color);
+        }
         match transition {
             Some(t) => {
                 // Sublayers animate implicitly in the transaction; the

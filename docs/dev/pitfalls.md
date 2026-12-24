@@ -404,6 +404,9 @@ Things that were found the hard way. Read the section of the area you change bef
   controller's own white, and a terminal's or a canvas' content went first. `mount.rs` leaves the views of a page that
   is leaving where they are (`Mounter::left`), forgets their ids, and drops them after `didShow`
   (`release_left`).
+- **A page is smaller than its controller's view for a moment**: UIKit gives that view its size at once (a stack that
+  grows as the keyboard goes away), the core gives the page its own at the next layout. The strip between shows the
+  controller's background, so an opaque `backgroundColor` of the page is that view's too (`ScreenHost::set_background`).
 - **The edge swipe back and a horizontal pan inside the page start on the same movement**: the pan's
   `activeOffsetX` can be shorter than UIKit's own slop, so whichever recognizes first wins. `StackDelegate` makes the
   pan wait for the edge recognizer (`gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:`), and `PanGate`
