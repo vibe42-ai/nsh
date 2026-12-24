@@ -658,6 +658,7 @@ impl InputState {
             s.font_family.map(|f| f.name()).as_deref(),
             s.font_weight,
             s.italic,
+            config.locale,
         );
         let locale_name = config
             .locale
@@ -688,7 +689,7 @@ impl InputState {
             let _ = unsafe { format1.SetFontFallback(fallback) };
         }
         if config.multiline {
-            let (height, baseline) = line_of(s, true);
+            let (height, baseline) = line_of(s, true, config.locale);
             // SAFETY: a COM call on the new format.
             let _ = unsafe {
                 format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, height, baseline)
@@ -726,7 +727,7 @@ impl InputState {
     /// (points), where Text of the same style has it: one line is centered.
     fn baseline(&self) -> f32 {
         let config = self.config.borrow();
-        let (height, baseline) = line_of(&config.style, config.multiline);
+        let (height, baseline) = line_of(&config.style, config.multiline, config.locale);
         if config.multiline {
             baseline
         } else {
@@ -740,17 +741,18 @@ impl InputState {
         if let Some((l, baseline)) = &*self.placeholder.borrow() {
             return Some((l.clone(), *baseline));
         }
-        let (text, align, multiline, style) = {
+        let (text, align, multiline, style, locale) = {
             let c = self.config.borrow();
             if c.placeholder.is_empty() {
                 return None;
             }
             let text: Vec<u16> = c.placeholder.encode_utf16().collect();
-            (text, dwrite_align(&c), c.multiline, c.style)
+            (text, dwrite_align(&c), c.multiline, c.style, c.locale)
         };
         let layout = self.make_layout(&text, align, multiline)?;
         let (format, variable) = self.format()?;
         crate::text::style_layout(&layout, &text, &style, variable.as_ref());
+        crate::text::set_user_ideographs(&layout, &text, locale);
         let family = style.font_family.map(|f| f.name());
         crate::text::apply_variation_selectors_for_family(
             &layout,
@@ -758,6 +760,7 @@ impl InputState {
             family.as_deref(),
             style.font_weight,
             style.italic,
+            locale,
         );
         if !multiline {
             let width = self.size.get().0.max(1.0);
@@ -815,7 +818,8 @@ impl InputState {
             }
             None if multiline => (0, height),
             None => {
-                let line = line_of(&self.config.borrow().style, false).0;
+                let config = self.config.borrow();
+                let line = line_of(&config.style, false, config.locale).0;
                 (((h - line) / 2.0 * s).round() as i32, height)
             }
         };
@@ -992,6 +996,7 @@ impl InputState {
             style.font_family.map(|f| f.name()).as_deref(),
             style.font_weight,
             style.italic,
+            config.locale,
         );
         (generation, resolved)
     }
@@ -1036,10 +1041,7 @@ impl InputState {
             resolved,
             style.font_weight,
             style.italic,
-            &config
-                .locale
-                .map(|locale| locale.as_str().to_owned())
-                .unwrap_or_default(),
+            config.locale,
         ));
         e.update(
             |p| {
@@ -1097,7 +1099,7 @@ impl InputState {
                 // own is taller for some fonts (Maple Mono NF CN), which put
                 // the text and the caret below the center, cut off at the
                 // bottom, while the placeholder drawn here stayed centered.
-                let (line, _) = line_of(style, config.multiline);
+                let (line, _) = line_of(style, config.multiline, config.locale);
                 pf.bLineSpacingRule = 4;
                 pf.dyLineSpacing = (line * s * twips).round() as i32;
                 p.bits = bits;
@@ -1695,7 +1697,7 @@ fn copy_face_name(dst: &mut [u16; 32], face: &str) {
 /// The resolved face name of a `fontFamily` list at regular weight.
 #[cfg(test)]
 fn family(name: Option<&str>) -> String {
-    crate::text::resolve_family(name, 400, false)
+    crate::text::resolve_family(name, 400, false, None)
         .name
         .to_string_lossy()
 }
@@ -1734,10 +1736,15 @@ fn indicator_thumb(
     ))
 }
 
-/// The height of a line of a field in `style`, and how far down it the
-/// baseline is, as Text has them ([`crate::text::DWriteTextEngine::line_of`]).
-/// One line has its font's own height: a line height does not apply to it.
-fn line_of(style: &nsh_core::ResolvedTextStyle, multiline: bool) -> (f32, f32) {
+/// The height of a line of a field in `style` and `locale`, and how far down
+/// it the baseline is, as Text has them
+/// ([`crate::text::DWriteTextEngine::line_of`]). One line has its font's own
+/// height: a line height does not apply to it.
+fn line_of(
+    style: &nsh_core::ResolvedTextStyle,
+    multiline: bool,
+    locale: Option<nsh_core::platform::Locale>,
+) -> (f32, f32) {
     thread_local! {
         static ENGINE: crate::text::DWriteTextEngine = crate::text::DWriteTextEngine::default();
     }
@@ -1745,7 +1752,7 @@ fn line_of(style: &nsh_core::ResolvedTextStyle, multiline: bool) -> (f32, f32) {
     if !multiline {
         style.line_height = Points::ZERO;
     }
-    ENGINE.with(|engine| engine.line_of(&style))
+    ENGINE.with(|engine| engine.line_of(&style, locale))
 }
 
 fn scroll_flags(config: &InputConfig) -> u32 {
@@ -5186,7 +5193,7 @@ mod tests {
         // Before registration: falls back to Consolas and caches DirectWrite format.
         assert_eq!(face_name(&input), "Consolas");
         assert_eq!(format_family(&input), "Consolas");
-        let line_height_before = line_of(&cfg.style, false).0;
+        let line_height_before = line_of(&cfg.style, false, cfg.locale).0;
         let _ = input.placeholder_layout();
         let (pixels_before, ink_before) = render_input(&input);
         assert!(ink_before.is_some());
@@ -5203,7 +5210,7 @@ mod tests {
         assert_eq!(input.text(), "gpMM");
         assert_eq!(face_name(&input), "PacifInp");
         assert_eq!(format_family(&input), "PacifInp");
-        let line_height_after = line_of(&cfg.style, false).0;
+        let line_height_after = line_of(&cfg.style, false, cfg.locale).0;
         // Pacifico is over 1.5 ems tall (at 24 pt, > 36 pt), much taller than Consolas.
         assert!(
             line_height_after > 36.0 && line_height_after > line_height_before + 4.0,
