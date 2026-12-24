@@ -327,13 +327,15 @@
   `grayscale`, `hue-rotate`, `invert`, `saturate`, `sepia`, `opacity`, `blur`, `drop-shadow`; color filters are composed into one
   matrix), `backdropFilter` (blur; iOS chooses its system material through the
   `ios={{ backdropMaterial }}` prop: `ultraThin` by default, then `thin`, `regular`, `thick`, `chrome`;
-  the radius approximates strength as a fraction of the material, rather than a Gaussian radius; macOS takes
+  the radius approximates strength as a fraction of the material, rather than a Gaussian radius, and the light or dark
+  variant follows the view's own background, so a faint white scrim over a dark app takes the light one: `plain` is the
+  blur alone, by its exact radius and untinted (`PlainBlur`); macOS takes
   an explicit `macos={{ backdrop }}` instead (below), and blurs with `NSVisualEffectView` otherwise), `glassEffect`
   (Apple's Liquid Glass, drawn in the `backdropFilter`'s place on iOS 26 and macOS 26 and later (`UIGlassEffect`, `NSGlassEffectView`, both looked up at run time), and on Android 13 and later
   by NSH's own material (`Glass.java`, [below](#android-glass)); elsewhere the blur, so give a glass
   view a blur to fall back to), `glassTintColor` (the tint of the glass on iOS 26, macOS 26 and Android 13;
   `null` restores its native default, an explicit transparent color remains a tint, and the earlier-system blur fallback is unchanged), `maskImage` (a gradient whose alpha decides how much of the view is drawn, its backdrop
-  filter included; iOS, macOS, Android, Linux, Windows and web, the topmost layer of several. A masked `backdropFilter` blurs by its exact radius on iOS and macOS, without the material's tint (`PlainBlur` in their `visual.rs`), so layers of them stack into a progressive blur; `Gradient::lerp` transitions it stop by stop between gradients of the same kind and stop count, through the shared `transition.rs` on macOS and Linux, while iOS, Android and web still change it at once), `clipPath` (CSS's `inset()` shape only, a rounded rectangle and no arbitrary
+  filter included; iOS, macOS, Android, Linux, Windows and web, the topmost layer of several. A masked `backdropFilter` blurs by its exact radius on iOS and macOS, without the material's tint (`PlainBlur` in their `visual.rs`, as the `plain` material does unmasked), so layers of them stack into a progressive blur; `Gradient::lerp` transitions it stop by stop between gradients of the same kind and stop count, through the shared `transition.rs` on macOS and Linux, while iOS, Android and web still change it at once), `clipPath` (CSS's `inset()` shape only, a rounded rectangle and no arbitrary
   path: `ClipInset` in `effects.rs` resolves it against the view's size and is what every backend clips drawing and hit
   testing to, `HitArea::clipped` for the desktops; it transitions between two insets and changes at once to or from
   `none`), `mixBlendMode`, `outline*`, `visibility`, `cursor`, `transition*` (CSS: property groups,

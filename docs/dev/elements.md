@@ -44,7 +44,7 @@ element declares (the root's, the runtime's own) is listed in `INTERNAL_EVENTS`;
 in one of them.
 
 The iOS host prop `backdropMaterial` selects the system material of a `backdropFilter` blur:
-`ultraThin` (default), `thin`, `regular`, `thick`, or `chrome`. Rust uses
+`ultraThin` (default), `thin`, `regular`, `thick`, `chrome`, or `plain`, the blur alone at its own radius. Rust uses
 `.backdrop_material(BackdropMaterial::Regular)`. The core keeps the prop separately from the style and
 projects it into `ViewStyle::backdrop_material` when mounting, as it does Android elevation.
 

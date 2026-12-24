@@ -567,7 +567,7 @@ fn edit_note(routes: Signal<Vec<Route>>) -> NavPage {
 
 ## 对话框
 
-对话框（Rust 中是 `nsh_base` 的 `dialog()`，TSX 中是 `Dialog`）在其他所有内容之上呈现内容，处于独立的原生窗口层：iOS 上是被 present 的视图控制器，Android 上是一个对话框窗口，桌面和 Web 上是覆盖整个窗口的一层。它的外观由你决定。在 Rust 中，对话框在视图中时（放在 `when` 里）就会呈现，它的子元素铺满它：把背景（backdrop）和弹出层（popup）画成视图。在 TSX 中，`class` 和 `style` 设置容纳子元素的弹出层，`backdropClass` 或 `backdropStyle` 在它后面加一层背景（`backdropMacos` 给这层背景传 `macos` 属性：`{ backdrop: { material: "plain" } }` 按它的 `backdrop-blur` 半径模糊后面的内容，不着色），用 `open` 控制它：
+对话框（Rust 中是 `nsh_base` 的 `dialog()`，TSX 中是 `Dialog`）在其他所有内容之上呈现内容，处于独立的原生窗口层：iOS 上是被 present 的视图控制器，Android 上是一个对话框窗口，桌面和 Web 上是覆盖整个窗口的一层。它的外观由你决定。在 Rust 中，对话框在视图中时（放在 `when` 里）就会呈现，它的子元素铺满它：把背景（backdrop）和弹出层（popup）画成视图。在 TSX 中，`class` 和 `style` 设置容纳子元素的弹出层，`backdropClass` 或 `backdropStyle` 在它后面加一层背景（`backdropIos` 和 `backdropMacos` 给这层背景传 `ios` 和 `macos` 属性：`{ backdropMaterial: "plain" }` 和 `{ backdrop: { material: "plain" } }` 按它的 `backdrop-blur` 半径模糊后面的内容，不着色），用 `open` 控制它：
 
 ```tsx tabs
 import { signal, Text, View } from "nsh";

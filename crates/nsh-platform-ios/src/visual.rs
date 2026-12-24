@@ -113,7 +113,8 @@ struct BackdropSpec {
     /// Interactive glass that holds the view's children
     /// ([`hosts_glass`]).
     interactive: bool,
-    /// The view is masked: a [`PlainBlur`].
+    /// The blur alone, a [`PlainBlur`]: the view is masked, or its material
+    /// is [`BackdropMaterial::Plain`].
     plain: bool,
 }
 
@@ -186,11 +187,16 @@ impl Drop for Backdrop {
     }
 }
 
-/// The `UIBlurEffectStyle` of a material, in the light or dark variant.
+/// The `UIBlurEffectStyle` of a material, in the light or dark variant: for
+/// [`BackdropMaterial::Plain`], the one a [`PlainBlur`] takes its blur from.
 fn blur_style(material: BackdropMaterial, dark: bool) -> UIBlurEffectStyle {
     match (material, dark) {
-        (BackdropMaterial::UltraThin, false) => UIBlurEffectStyle::SystemUltraThinMaterialLight,
-        (BackdropMaterial::UltraThin, true) => UIBlurEffectStyle::SystemUltraThinMaterialDark,
+        (BackdropMaterial::UltraThin | BackdropMaterial::Plain, false) => {
+            UIBlurEffectStyle::SystemUltraThinMaterialLight
+        }
+        (BackdropMaterial::UltraThin | BackdropMaterial::Plain, true) => {
+            UIBlurEffectStyle::SystemUltraThinMaterialDark
+        }
         (BackdropMaterial::Thin, false) => UIBlurEffectStyle::SystemThinMaterialLight,
         (BackdropMaterial::Thin, true) => UIBlurEffectStyle::SystemThinMaterialDark,
         (BackdropMaterial::Regular, false) => UIBlurEffectStyle::SystemMaterialLight,
@@ -343,10 +349,11 @@ fn set_glass_corners(view: &UIVisualEffectView, key: GlassCornerKey) -> bool {
 }
 
 define_class!(
-    /// A masked `backdropFilter`: what a progressive blur stacks. UIKit's
-    /// materials tint, and layers of them held at a fraction add those tints
-    /// up; this view's backdrop layer blurs by the view's radius and draws
-    /// nothing else, as CSS.
+    /// A `backdropFilter` that is masked, what a progressive blur stacks, or
+    /// asks for no material (`backdropMaterial: "plain"`). UIKit's materials
+    /// tint, and layers of them held at a fraction add those tints up; this
+    /// view's backdrop layer blurs by the view's radius and draws nothing
+    /// else, as CSS.
     ///
     /// UIKit gives no way to say that, so it edits the layers the material
     /// is made of, each time UIKit may have made them again, through public
@@ -593,7 +600,8 @@ impl Visual {
             glass: style.glass_effect,
             tint: style.glass_tint_color,
             interactive: glass.is_some(),
-            plain: effects.is_some_and(|e| !e.mask_images.is_empty()),
+            plain: style.backdrop_material == BackdropMaterial::Plain
+                || effects.is_some_and(|e| !e.mask_images.is_empty()),
         };
         self.set_backdrop(
             view,

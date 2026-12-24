@@ -304,7 +304,8 @@ The web, Windows and Linux apply every filter to views; macOS applies `blur()` i
 
 On iOS, `ios={{ backdropMaterial: "regular" }}` selects the system material used by a
 `backdropFilter` blur. Values are `"ultraThin"` (the default), `"thin"`, `"regular"`, `"thick"`,
-and `"chrome"`. Pair the prop with a positive blur radius to show the material. Rust uses
+`"chrome"` and `"plain"`, which is no material: the blur by its own radius and untinted, as on the
+web, which suits a scrim that only dims what is behind it. Pair the prop with a positive blur radius to show the material. Rust uses
 `.backdrop_material(BackdropMaterial::Regular)` alongside `.backdrop_blur(px(30.0))`.
 The radius approximates material strength: NSH applies a fraction of the chosen material,
 reaching full strength at 30 points. The light or dark variant follows the view's background color.
