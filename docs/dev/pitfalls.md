@@ -394,6 +394,11 @@ Things that were found the hard way. Read the section of the area you change bef
   delegate when the stack is created can be overwritten. Bind the current recognizer in `didShow`, after UIKit has
   configured the screen, so hidden headers use NSH's mounted `popOnSwipe` / `popOnBack` policy too. Verify the gesture
   with real system edge input; the in-process test agent does not start UIKit's interactive pop.
+- **A page popped by code is on screen after its nodes are gone**: the pop animates over a third of a second, while the
+  batch that removed the page deletes its views at once. Taking them out of the controller's view showed the
+  controller's own white, and a terminal's or a canvas' content went first. `mount.rs` leaves the views of a page that
+  is leaving where they are (`Mounter::left`), forgets their ids, and drops them after `didShow`
+  (`release_left`).
 - **`UIAlertController` asserts when its presentation controller's delegate is set**; a popover action sheet (iPad, Mac) hides
   its cancel action and runs it on a tap outside, so sheets without one get a hidden, untitled cancel answering "dismissed" (`null`).
 - **Catalyst: a mouse drag does not scroll a UIScrollView** (Mac behavior); test scrolling with trackpad-style scroll wheel
