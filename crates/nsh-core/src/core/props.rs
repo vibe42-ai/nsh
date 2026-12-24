@@ -2237,6 +2237,7 @@ impl<M: TextEngine> Core<M> {
                         ScreenProp::HeaderRightItems(v) => c.right_items = v,
                         ScreenProp::HeaderLeftItems(v) => c.left_items = v,
                         ScreenProp::PopOnSwipe(v) => c.gesture_enabled = v,
+                        ScreenProp::PopOnContentSwipe(v) => c.content_gesture_enabled = v,
                         ScreenProp::PopOnBack(v) => c.prevent_back = !v,
                         ScreenProp::Animation(v) => {
                             if c.animation == v {

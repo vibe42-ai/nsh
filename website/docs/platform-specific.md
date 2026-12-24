@@ -96,6 +96,7 @@ What exists today:
 | `.header_left_system_item(..)` | `ios={{ headerLeftSystemItem }}` | `NavPage` | UIKit's own bar button at the start of the header, pressing `headerLeft`. |
 | `.header_right_symbol(..)` | `ios={{ headerRightSymbol }}` | `NavPage` | UIKit's own bar button showing an SF Symbol at the end of the header, pressing `headerRight`. |
 | `.ios_zoom_transition(..)` | `ios={{ zoomTransition }}` | `NavPage` | iOS 18+: UIKit's zoom transition from the view with that shared element key on the pages below. |
+| `.ios_pop_on_content_swipe(..)` | `ios={{ popOnContentSwipe }}` | `NavPage` | iOS 26+: whether the swipe back starts anywhere in the page or only at the screen's edge. |
 | `.header_left_symbol(..)` | `ios={{ headerLeftSymbol }}` | `NavPage` | UIKit's own bar button showing an SF Symbol at the start of the header, pressing `headerLeft`. |
 | `.header_right_items(..)` | `ios={{ headerRightItems }}` | `NavPage` | Several UIKit bar buttons at the end of the header; each takes `onPress` / a `nsh/desktop` `MenuItem` menu and an optional `badge` (a text such as `"3"`, or `""` for a badge with no text, a small dot); see [Navigation](./navigation.md). |
 | `.header_left_items(..)` | `ios={{ headerLeftItems }}` | `NavPage` | The same at the start of the header. |

@@ -2687,6 +2687,12 @@ pub enum ScreenProp {
     /// either way (default true).
     #[prop(js = "popOnSwipe", default = true, on = SCREEN)]
     PopOnSwipe(bool),
+    /// `ios={{ popOnContentSwipe }}` (iOS 26+): the swipe back starts
+    /// anywhere in the page, not only at the screen's edge (default true).
+    /// Off, a drag in the page belongs to its content; the edge follows
+    /// `popOnSwipe` either way.
+    #[prop(ios = "popOnContentSwipe", default = true, on = SCREEN)]
+    PopOnContentSwipe(bool),
     /// `popOnBack`: the user leaves the page with the back buttons (header,
     /// Android back, the desktops' back keys and mouse button, the
     /// browser's back) and the swipe back (default true). False keeps it,

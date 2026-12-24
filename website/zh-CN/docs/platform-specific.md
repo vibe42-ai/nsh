@@ -96,6 +96,7 @@ TSX 的这些对象和其他属性一样是响应式的；从对象中移除的�
 | `.header_left_system_item(..)` | `ios={{ headerLeftSystemItem }}` | `NavPage` | 标题栏开头显示 UIKit 自带的按钮，按下即按下 `headerLeft`。 |
 | `.header_right_symbol(..)` | `ios={{ headerRightSymbol }}` | `NavPage` | 标题栏末尾显示 UIKit 自带的 SF Symbol 按钮，按下即按下 `headerRight`。 |
 | `.ios_zoom_transition(..)` | `ios={{ zoomTransition }}` | `NavPage` | iOS 18+：从下层页面里带该共享元素键的视图做 UIKit 的 zoom 转场。 |
+| `.ios_pop_on_content_swipe(..)` | `ios={{ popOnContentSwipe }}` | `NavPage` | iOS 26+：侧滑返回可以从页面任意位置开始，还是只从屏幕边缘开始。 |
 | `.header_left_symbol(..)` | `ios={{ headerLeftSymbol }}` | `NavPage` | 标题栏开头显示 UIKit 自带的 SF Symbol 按钮，按下即按下 `headerLeft`。 |
 | `.header_right_items(..)` | `ios={{ headerRightItems }}` | `NavPage` | 标题栏末尾的多个 UIKit 按钮；每个可有 `onPress` / `nsh/desktop` 的 `MenuItem` 菜单和可选的 `badge` 角标（一段文字，例如 `"3"`，或者 `""` 表示没有文字的角标，即一个小圆点）；见[导航](./navigation.md)。 |
 | `.header_left_items(..)` | `ios={{ headerLeftItems }}` | `NavPage` | 同上，在标题栏开头。 |

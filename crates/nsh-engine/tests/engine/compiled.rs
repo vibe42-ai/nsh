@@ -1762,6 +1762,7 @@ mount(() => (
           title={route}
           popOnBack={route !== "edit"}
           popOnSwipe={false}
+          ios={{ popOnContentSwipe: route !== "edit" }}
           animation="fade"
           headerStyle={{ backgroundColor: "#ff0000", color: "#00ff00" }}
           headerClass="bg-white tint-blue-500"
@@ -1806,6 +1807,7 @@ fn pages_keep_or_pop_by_their_flags() {
     let (home, home_config) = config("home");
     assert!(edit_config.prevent_back && !home_config.prevent_back);
     assert!(!edit_config.gesture_enabled);
+    assert!(!edit_config.content_gesture_enabled && home_config.content_gesture_enabled);
     assert_eq!(edit_config.animation, nsh_core::ScreenAnimation::Fade);
     // `headerStyle` wins over `headerClass`, key by key.
     assert_eq!(

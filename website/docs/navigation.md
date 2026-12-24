@@ -264,6 +264,7 @@ In Rust, each prop below is a method of `nav_page()` in snake case: `.title(..)`
 | `animation` | `"default" \| "slide" \| "fade" \| "shared" \| "none"` | `"default"` | How the page enters and leaves. |
 | `statusBar` | `{ foreground?, hidden?, animated? }` | | iOS and Android: the status bar while the page is on top ([Status bar](../modules/nsh-base.md#status-bar)). |
 | `popOnSwipe` | `boolean` | `true` | The interactive back gesture (iOS swipe back, Android predictive back) pops. The back buttons pop either way. |
+| `ios={{ popOnContentSwipe }}` | `boolean` | `true` | iOS 26 and later: the swipe back starts anywhere in the page. `false` keeps it to the screen's edge, and drags in the page belong to its content. |
 | `popOnBack` | `boolean` | `true` | Every way back pops the page: the back buttons, Android's back, the desktops' back keys, the browser's back button and the swipe. |
 | `onBackPress` | `() => void` | | The user pressed back on the page, whether or not `popOnBack` let it pop. |
 | `onDismiss` | `() => void` | | The user popped the page; its route is already removed. |

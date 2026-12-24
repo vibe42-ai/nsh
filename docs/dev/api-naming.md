@@ -536,6 +536,7 @@ and `Input`'s React Native names follow the rules as well.
 | `preventBack` | `popOnBack` (default `true`; `false` = `preventBack`) | `Dialog::close_on_escape` | By analogy: `popOn<Trigger>` as `closeOn<Trigger>`; covers every back (header, Android back, swipe) |
 | `onBackRequest` | `onBackPress` | `DialogChangeReason::*Press`; `BackHandler`'s `"hardwareBackPress"` | Fires on every back press, before the pop when `popOnBack` allows it |
 | `gestureEnabled` | `popOnSwipe` (default `true`) | `Dialog::close_on_backdrop_press` | By analogy; the interactive gesture only, the buttons still pop |
+| (new, iOS 26) `interactiveContentPopGestureRecognizer` | `ios={{ popOnContentSwipe }}` (default `true`), Rust `.ios_pop_on_content_swipe(..)` | none | By analogy with `popOnSwipe`; one system's gesture, so in its object. `popOnSwipe={false}` turns off both |
 | `animation` | unchanged | | As Dialog's |
 | (new) | `transitionShader` (Rust `Screen::transition_shader(TransitionShader)`) | none | As Dialog's |
 | (new, desktop / web header) | `header` | *guides* named slots (`header`, `footer`) | Top-level slot: the whole bar where NSH draws it |

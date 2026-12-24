@@ -6,6 +6,7 @@ interface Route {
   headerVisible: boolean;
   popOnSwipe: boolean;
   popOnBack: boolean;
+  popOnContentSwipe?: boolean;
 }
 
 const root: Route = { name: "root", headerVisible: false, popOnSwipe: true, popOnBack: true };
@@ -20,6 +21,7 @@ const pages: Route[] = [
 ];
 // Its row sits below the editor, which keeps its place on the root page.
 const responders: Route = { ...root, name: "Responders" };
+const edgeOnly: Route = { ...root, name: "Edge only", popOnContentSwipe: false };
 const horizontalPan: Route = { ...root, name: "Horizontal pan", headerVisible: true };
 // Each pad claims the finger; all but "open" keep native gestures out.
 const pads = [
@@ -53,6 +55,7 @@ function App() {
             headerVisible={route.headerVisible}
             popOnSwipe={route.popOnSwipe}
             popOnBack={route.popOnBack}
+            ios={{ popOnContentSwipe: route.popOnContentSwipe }}
             onDismiss={() => dismissed.update((n) => n + 1)}
           >
             <View style={{ flex: 1, backgroundColor: "#ffffff" }}>
@@ -82,6 +85,9 @@ function App() {
                 </View>
                 <View role="button" onPress={() => nav.push(horizontalPan)} style={{ height: 50 }}>
                   <Text>{horizontalPan.name}</Text>
+                </View>
+                <View role="button" onPress={() => nav.push(edgeOnly)} style={{ height: 50 }}>
+                  <Text>{edgeOnly.name}</Text>
                 </View>
               </If>
               <If when={route.name === horizontalPan.name}>

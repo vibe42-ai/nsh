@@ -952,11 +952,20 @@ fn activation_competes_with_content_pop(
 
 /// Which of a stack's two swipes back.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BackSwipe {
+pub(crate) enum BackSwipe {
     /// The screen edge's (`interactivePopGestureRecognizer`).
     Edge,
     /// iOS 26's, from anywhere in the page.
     Content,
+}
+
+impl BackSwipe {
+    /// Whether it leaves a page with these options.
+    pub(crate) fn pops(self, config: &ScreenConfig) -> bool {
+        config.gesture_enabled
+            && !config.prevent_back
+            && (self == Self::Edge || config.content_gesture_enabled)
+    }
 }
 
 /// Whether `recognizer` is a stack's `swipe` and `other` a descendant
@@ -1599,8 +1608,19 @@ define_class!(
         fn should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
             let stack = self.ivars().stack;
             let mtm = self.mtm();
+            let content = recognizer
+                .view()
+                .and_then(|view| controller_of(&view))
+                .and_then(|c| c.downcast::<UINavigationController>().ok())
+                .and_then(|nav| content_back_swipe(&nav))
+                .is_some_and(|r| std::ptr::eq::<UIGestureRecognizer>(&*r, recognizer));
+            let swipe = if content {
+                BackSwipe::Content
+            } else {
+                BackSwipe::Edge
+            };
             let allowed = match self.ivars().mounter.get(mtm).try_borrow() {
-                Ok(m) => m.as_ref().is_some_and(|m| m.stack_can_pop(stack)),
+                Ok(m) => m.as_ref().is_some_and(|m| m.stack_can_pop(stack, swipe)),
                 Err(_) => false,
             };
             if allowed

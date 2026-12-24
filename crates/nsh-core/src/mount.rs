@@ -507,6 +507,9 @@ pub struct ScreenConfig {
     /// following the finger) is on; the back button pops either way
     /// (`popOnSwipe`).
     pub gesture_enabled: bool,
+    /// With `gesture_enabled`, the gesture may start anywhere in the page and
+    /// not only at the screen's edge (iOS 26+, `ios={{ popOnContentSwipe }}`).
+    pub content_gesture_enabled: bool,
     /// The user cannot leave the screen (`popOnBack` false: no swipe, the
     /// back buttons do not pop): answered by the platform when the system
     /// asks, without JS. Every back press sends
@@ -570,6 +573,7 @@ impl Default for ScreenConfig {
             back_title: None,
             back_visible: true,
             gesture_enabled: true,
+            content_gesture_enabled: true,
             prevent_back: false,
             animation: ScreenAnimation::Default,
             zoom_source: None,
