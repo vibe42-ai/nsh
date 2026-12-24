@@ -93,16 +93,14 @@ use windows::{
             D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_VECTOR4,
             D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,
             D2D1_SHADOW_PROP_COLOR, D2D1_STROKE_STYLE_PROPERTIES1,
-            D2D1_STROKE_TRANSFORM_TYPE_NORMAL, D2D1_TEXT_ANTIALIAS_MODE_ALIASED,
-            D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1Bitmap1, ID2D1Brush, ID2D1CommandList,
+            D2D1_STROKE_TRANSFORM_TYPE_NORMAL, ID2D1Bitmap1, ID2D1Brush, ID2D1CommandList,
             ID2D1DeviceContext, ID2D1Factory1, ID2D1Geometry, ID2D1Image, ID2D1StrokeStyle1,
         },
         DirectWrite::{
-            DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG, DWRITE_FONT_STRETCH_NORMAL,
-            DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-            DWRITE_GLYPH_RUN, DWRITE_GLYPH_RUN_DESCRIPTION, DWRITE_LINE_METRICS, DWRITE_MATRIX,
-            DWRITE_MEASURING_MODE, DWRITE_RENDERING_MODE_ALIASED, DWRITE_STRIKETHROUGH,
-            DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_UNDERLINE, DWRITE_WORD_WRAPPING_NO_WRAP,
+            DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_WEIGHT, DWRITE_GLYPH_RUN, DWRITE_GLYPH_RUN_DESCRIPTION,
+            DWRITE_LINE_METRICS, DWRITE_MATRIX, DWRITE_MEASURING_MODE, DWRITE_STRIKETHROUGH,
+            DWRITE_TEXT_METRICS, DWRITE_UNDERLINE, DWRITE_WORD_WRAPPING_NO_WRAP,
             IDWriteInlineObject, IDWritePixelSnapping_Impl, IDWriteRenderingParams,
             IDWriteTextFormat1, IDWriteTextLayout, IDWriteTextRenderer, IDWriteTextRenderer_Impl,
         },
@@ -177,6 +175,8 @@ struct Cache {
     /// Where the drawing splits into the head and the animated tail
     /// (`0`: recorded whole).
     split: usize,
+    /// Whether the drawing uses Direct2D effects ([`has_effects`]).
+    effects: bool,
     /// The device generation `list` belongs to.
     generation: u64,
     /// The text rendering params `list` and `head` were recorded with.
@@ -199,6 +199,17 @@ impl CanvasState {
     fn stale_tail(&mut self) {
         self.cache.get_mut().list = None;
     }
+}
+
+/// Whether `ops` draw through Direct2D effects: shadows, composite
+/// operations and `clearRect`, which is one.
+fn has_effects(ops: &[CanvasOp]) -> bool {
+    ops.iter().any(|op| match op {
+        CanvasOp::ShadowColor(color) => !color.is_transparent(),
+        CanvasOp::Composite(mode) => *mode != Composite::SourceOver,
+        CanvasOp::ClearRect(_) => true,
+        _ => false,
+    })
 }
 
 /// Where `drawing` splits into a head recorded once and a tail recorded
@@ -972,6 +983,7 @@ fn draw_canvas(cx: &mut DrawCx<'_>, state: &ViewState) {
     let text_params = cx.text_params.as_ref();
     if cache.head.is_none() {
         cache.split = split(drawing);
+        cache.effects = has_effects(&drawing.ops);
         let head = (cache.split > 0).then(|| {
             record_with_params(
                 cx.gfx,
@@ -1004,18 +1016,26 @@ fn draw_canvas(cx: &mut DrawCx<'_>, state: &ViewState) {
             .ok();
         cache.list = Some(list);
     }
-    for list in [&cache.head, &cache.list].into_iter().flatten().flatten() {
-        // SAFETY: a COM call between BeginDraw and EndDraw; the list is
-        // closed and made on this device.
-        unsafe {
-            cx.dc.DrawImage(
-                list,
-                None,
-                None,
-                D2D1_INTERPOLATION_MODE_LINEAR,
-                D2D1_COMPOSITE_MODE_SOURCE_OVER,
-            );
+    let play = || {
+        for list in [&cache.head, &cache.list].into_iter().flatten().flatten() {
+            // SAFETY: a COM call between BeginDraw and EndDraw; the list is
+            // closed and made on this device.
+            unsafe {
+                cx.dc.DrawImage(
+                    list,
+                    None,
+                    None,
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                    D2D1_COMPOSITE_MODE_SOURCE_OVER,
+                );
+            }
         }
+    };
+    if cache.effects {
+        // An effect has the resolution of the target's DPI.
+        play();
+    } else {
+        crate::text::on_quarter_pixels(cx.dc, play);
     }
 }
 
@@ -1049,8 +1069,7 @@ fn record(
     images: &FxHashMap<Arc<str>, Option<CanvasBitmap>>,
     text: &mut TextCache,
 ) -> windows::core::Result<ID2D1CommandList> {
-    let text_params =
-        crate::text::rendering_params(windows::Win32::Foundation::HWND::default(), 1.0);
+    let text_params = crate::text::rendering_params(windows::Win32::Foundation::HWND::default());
     record_with_params(gfx, ops, from, args, images, text, text_params.as_ref())
 }
 
@@ -1102,23 +1121,6 @@ fn record_with_params(
     let list = replay.end_main();
     POOL.with(|p| *p.borrow_mut() = pool);
     result.and(list)
-}
-
-/// Applies the recording's text settings to a pooled context.
-fn set_recording_text_params(dc: &ID2D1DeviceContext, params: Option<&IDWriteRenderingParams>) {
-    // ClearType needs a background, which a command list does not have.
-    // Grayscale is incompatible with aliased DirectWrite params.
-    // SAFETY: COM calls on the live context and rendering params.
-    unsafe {
-        let mode = if params.is_some_and(|p| p.GetRenderingMode() == DWRITE_RENDERING_MODE_ALIASED)
-        {
-            D2D1_TEXT_ANTIALIAS_MODE_ALIASED
-        } else {
-            D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
-        };
-        dc.SetTextAntialiasMode(mode);
-        dc.SetTextRenderingParams(params);
-    }
 }
 
 /// Clips what `dc` draws next to `mask` (in its current coordinates), at
@@ -1986,7 +1988,7 @@ impl<'a> Replay<'a> {
         unsafe {
             let list = dc.CreateCommandList()?;
             dc.SetTarget(&list);
-            set_recording_text_params(&dc, self.text_params);
+            crate::text::set_rendering(&dc, self.text_params);
             dc.BeginDraw();
             dc.SetTransform(&Matrix3x2::identity());
             self.main = Some(list);
@@ -2062,7 +2064,7 @@ impl<'a> Replay<'a> {
         unsafe {
             let list = dc.CreateCommandList()?;
             dc.SetTarget(&list);
-            set_recording_text_params(&dc, self.text_params);
+            crate::text::set_rendering(&dc, self.text_params);
             dc.BeginDraw();
             dc.SetTransform(&Matrix3x2::identity());
             if clipped {
@@ -3143,24 +3145,7 @@ fn make_layout(
             font.italic,
         );
         // `fontVariantNumeric` (tabular figures in charts...).
-        if font.variant.0 != 0 {
-            let typography = factory.CreateTypography()?;
-            for tag in font.variant.tags() {
-                let b = tag.as_bytes();
-                let tag = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                typography.AddFontFeature(DWRITE_FONT_FEATURE {
-                    nameTag: DWRITE_FONT_FEATURE_TAG(tag),
-                    parameter: 1,
-                })?;
-            }
-            layout.SetTypography(
-                &typography,
-                DWRITE_TEXT_RANGE {
-                    startPosition: 0,
-                    length: wide.len() as u32,
-                },
-            )?;
-        }
+        crate::text::style_layout(&layout, &wide, &font.text_style(), family.variable.as_ref());
         let mut metrics = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut metrics)?;
         let mut line = [DWRITE_LINE_METRICS::default()];

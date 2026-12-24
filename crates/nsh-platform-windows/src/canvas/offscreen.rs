@@ -394,10 +394,8 @@ impl Job {
             // Recorded once both bitmaps exist: an image too large to
             // hold costs no replay.
             let mut text = TextCache::default();
-            let text_params = crate::text::rendering_params(
-                windows::Win32::Foundation::HWND::default(),
-                self.scale,
-            );
+            let text_params =
+                crate::text::rendering_params(windows::Win32::Foundation::HWND::default());
             let list = record_with_params(
                 &gfx,
                 &self.drawing.ops,
