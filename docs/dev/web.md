@@ -781,6 +781,31 @@ measurements against what Chrome draws. The last line a line
 clamp shows holds the rest of its paragraph and is cut at the box for the ellipsis, inside a word if need be, as the
 native backends cut it (`tests/text_engine`).
 
+Text is drawn one way everywhere, and measured the way it is drawn (`TEXT_RENDERING` in `nsh.js`): the app's root and the
+box that measures (outside the root, in the page) say so for themselves, so nothing of it comes from the page around the
+player, and nothing changes in that page. `text-rendering: geometricPrecision` makes Chromium place glyphs at fractions
+of a pixel and leave them unhinted on Linux, Windows and Android, as other systems do by themselves. `font-kerning` is
+`normal` in each run's class, after its `font` (the shorthand resets it), and `none` for `"kern" 0`, which Safari does
+not take from `font-feature-settings`. Inputs inherit both (browsers give a field a `text-rendering` of its own), and
+canvases set them on their context (`textContext`). `font-synthesis` is spelled out as its default: a family without an
+italic is slanted, as on the native backends. Letter-spaced text is measured without ligatures (`measured_features`), as
+CSS draws it, and keeps its kerning.
+
+A text's language (`AttributedText::locale`) is its element's `lang`, which picks the font the browser falls back to for
+Chinese, Japanese and Korean. Measurements need it too: the font text is measured in is its CSS font, after the language
+(`font_key`, `@ja 400 14px …`), in both the Rust and the JS caches; `splitFont` takes it apart.
+
+Every line has at least the box of the paragraph's own style, CSS's strut (`Strut`). A CJK font beside or instead of the
+paragraph's own is left out of the line's box: fonts sit higher or lower in one line height, and a line would move its
+baseline, or grow, with the script it happens to hold. A larger font, a taller line height or a shifted run in the line
+still grows it.
+
+Raised glyphs (`glyph_raise`) are in a box of no height in their run (`.nsh-raise`, `vertical-align`), by whole device
+pixels: the run's box, baseline, underline and selection stay. The amount is a variable of the run's class.
+`TextEngine::rasterize` (`drawText`) draws on a canvas in the measuring box, where Safari takes a canvas's `lang`. The
+canvas has its own font smoothing off: Safari and Firefox thicken strokes on macOS otherwise. It has nothing to give while
+the font loads, and in a browser that keeps pages from reading a canvas back.
+
 Each run is a span placed at its position. The characters a line broke at (the space a soft break ate, a hard
 break's newline: a run's `after`) stand between the spans as text nodes (`Player.lineBreaks`), so a text's
 `textContent` and its `aria-label` read as the text was written ("it now brings", never "it nowbrings"), which is

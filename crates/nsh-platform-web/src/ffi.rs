@@ -45,6 +45,18 @@ unsafe extern "C" {
         count: usize,
         rtl: u32,
     );
+    #[link_name = "draw_text"]
+    fn js_draw_text(
+        font: *const u8,
+        font_len: usize,
+        size: f32,
+        spacing: f32,
+        text: *const u8,
+        text_len: usize,
+        metrics: *mut f32,
+    ) -> usize;
+    #[link_name = "drawn_text"]
+    fn js_drawn_text(out: *mut u8, len: usize);
     #[link_name = "font_ascent"]
     fn js_font_ascent(font: *const u8, font_len: usize) -> f64;
     #[link_name = "font_descent"]
@@ -163,7 +175,8 @@ unsafe extern "C" {
 }
 
 /// The width of `text` in CSS `font`, in points, as the DOM draws it
-/// (`measureWidth` in `nsh.js`).
+/// (`measureWidth` in `nsh.js`). Here and below `font` may name the text's
+/// language before it (`font_key` in `src/text/css.rs`).
 pub(crate) fn measure_text(font: &str, text: &str) -> f32 {
     // SAFETY: both slices are valid for the call; JS only reads them.
     unsafe { js_measure_text(font.as_ptr(), font.len(), text.as_ptr(), text.len()) as f32 }
@@ -253,6 +266,45 @@ pub(crate) fn text_cluster_boxes(
             u32::from(rtl),
         )
     }
+}
+
+/// `text` on one line in `font` of `size`, its characters `spacing` further
+/// apart, as the share of each pixel its glyphs cover (`drawText` in
+/// `nsh.js`); `None` when the browser cannot tell.
+pub(crate) fn draw_text(
+    font: &str,
+    size: f32,
+    spacing: f32,
+    text: &str,
+) -> Option<nsh_core::TextCoverage> {
+    let mut metrics = [0.0f32; 3];
+    // SAFETY: the strings are valid for the call, which reads them and
+    // writes three floats into `metrics`.
+    let len = unsafe {
+        js_draw_text(
+            font.as_ptr(),
+            font.len(),
+            size,
+            spacing,
+            text.as_ptr(),
+            text.len(),
+            metrics.as_mut_ptr(),
+        )
+    };
+    if len == 0 {
+        return None;
+    }
+    let mut alpha = vec![0u8; len];
+    // SAFETY: JS writes at most `len` bytes into `alpha`.
+    unsafe { js_drawn_text(alpha.as_mut_ptr(), len) };
+    let [width, height, baseline] = metrics;
+    Some(nsh_core::TextCoverage {
+        width: width as usize,
+        height: height as usize,
+        baseline,
+        scale: 1.0,
+        alpha,
+    })
 }
 
 /// Ascent and descent of CSS `font` (0 when the browser cannot tell).

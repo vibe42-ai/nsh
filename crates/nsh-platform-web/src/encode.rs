@@ -26,7 +26,7 @@ use nsh_core::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::text::{WebLayout, css_font, font_variant_numeric};
+use crate::text::{WebLayout, css_font, font_kerning, font_variant_numeric};
 
 mod input;
 
@@ -1057,7 +1057,12 @@ fn text_css(
     shadow: Option<&nsh_core::TextShadow>,
     inherit_color: bool,
 ) -> String {
-    let mut css = format!("font:{};", css_font(style));
+    // The font shorthand resets the kerning.
+    let mut css = format!(
+        "font:{};font-kerning:{};",
+        css_font(style),
+        font_kerning(style.font_feature_settings)
+    );
     // Hidden runs keep their place; the browser leaves them out of the
     // selection's copy and of the accessibility tree.
     if style.hidden {
@@ -1313,6 +1318,9 @@ fn input_json(c: &InputConfig) -> String {
     );
     if let Some(m) = c.max_length {
         let _ = write!(s, ",\"maxLength\":{m}");
+    }
+    if let Some(locale) = c.locale {
+        let _ = write!(s, ",\"lang\":{}", json_str(locale.as_str()));
     }
     input::auto_complete(&mut s, c.auto_fill);
     if c.paste_behavior != nsh_core::PasteBehavior::Insert {
@@ -1650,11 +1658,15 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
                     .iter()
                     .enumerate()
                     .map(|(i, s)| {
-                        let css = format!(
+                        let mut css = format!(
                             "{}line-height:{}px;",
                             text_css(&s.style, text.shadow.as_ref(), color.is_some()),
                             s.ascent + s.descent
                         );
+                        // `.nsh-raise`, the box of its characters.
+                        if s.raise != 0.0 {
+                            let _ = write!(css, "--nsh-raise:{}px;", s.raise);
+                        }
                         out.class(*id, Part::Text(i), &css)
                     })
                     .collect()
@@ -1766,8 +1778,8 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
             // A text a line limit cut is named by all of it, as iOS and
             // macOS name theirs, not by the lines left (`op_t`).
             let label = layout.spoken_label(text);
-            let label_sent = label.is_some();
-            if !layout.backgrounds.is_empty() || !text.links.is_empty() || copies_sent || label_sent
+            let more_sent = label.is_some() || text.locale.is_some();
+            if !layout.backgrounds.is_empty() || !text.links.is_empty() || copies_sent || more_sent
             {
                 // Span backgrounds: `[x, y, width, height, radius, color]`.
                 out.s.push_str(",[");
@@ -1785,7 +1797,7 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
                 }
                 out.s.push(']');
             }
-            if !text.links.is_empty() || copies_sent || label_sent {
+            if !text.links.is_empty() || copies_sent || more_sent {
                 // Links, as runs name them: `[node, events, stop]` (`stop`
                 // 1 for a stop of Tab, `TextLink::focus_stop`), and its
                 // `href` after them when the link goes somewhere (drawn as
@@ -1806,7 +1818,7 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
                 }
                 out.s.push(']');
             }
-            if copies_sent || label_sent {
+            if copies_sent || more_sent {
                 // `[offset, text, run, before]`: the copy text goes after
                 // that run's characters (before its line's break), or
                 // before them (`before` 1).
@@ -1821,9 +1833,17 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
                 }
                 out.s.push(']');
             }
-            if let Some(label) = &label {
-                out.s.push(',');
-                push_str(&mut out.s, label);
+            match &label {
+                Some(label) => {
+                    out.s.push(',');
+                    push_str(&mut out.s, label);
+                }
+                None if more_sent => out.s.push_str(",null"),
+                None => {}
+            }
+            // The language its characters are drawn in.
+            if let Some(locale) = text.locale {
+                out.str(locale.as_str());
             }
             out.end();
         }

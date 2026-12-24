@@ -132,7 +132,7 @@ const CARET_STYLE = [
   "direction", "boxSizing", "width", "height", "borderTopWidth", "borderRightWidth", "borderBottomWidth",
   "borderLeftWidth", "borderStyle", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "fontStyle",
   "fontVariant", "fontWeight", "fontStretch", "fontSize", "lineHeight", "fontFamily", "fontFeatureSettings", "textAlign",
-  "textTransform", "textIndent", "letterSpacing", "wordSpacing", "tabSize",
+  "textTransform", "textIndent", "letterSpacing", "wordSpacing", "tabSize", "fontKerning", "textRendering",
 ];
 /** `accessibilityRole`s whose ARIA role has another name; others are the same. */
 const ARIA_ROLES = {
@@ -377,6 +377,14 @@ function originOf(src) {
   }
 }
 
+/** How the app's text is drawn whatever the page around the player sets,
+ * and measured alike (`ensureMeasureBox`): glyphs at fractions of a pixel
+ * and not hinted (Chromium does both on Linux, Windows and Android only for
+ * `geometricPrecision`), at the size asked for (phones enlarge some text). */
+const TEXT_RENDERING = "text-rendering: geometricPrecision; font-synthesis: weight style small-caps;"
+  + " -webkit-text-size-adjust: 100%; text-size-adjust: 100%;"
+  + " letter-spacing: normal; word-spacing: normal; text-transform: none;";
+
 const KEYFRAMES = `
 @property --nsh-ko { syntax: "<number>"; inherits: false; initial-value: 1; }
 @keyframes nsh-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
@@ -395,6 +403,7 @@ const KEYFRAMES = `
    overflow is clipped, never hidden, so that the browser cannot scroll a
    box the core laid out to show a focused field. */
 .nsh-root { position: relative; width: 100%; height: 100%; overflow: clip; -webkit-user-select: none; user-select: none;
+  ${TEXT_RENDERING}
   -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none;
   touch-action: none; }
 .nsh-root * { box-sizing: border-box; }
@@ -455,6 +464,10 @@ const KEYFRAMES = `
    them. A run's own textUnderlineOffset (its style class) sets the offset. */
 .nsh-run { position: absolute; white-space: pre; }
 .nsh-run.nsh-rtl { direction: rtl; unicode-bidi: bidi-override; }
+/* The characters of a run drawn above its baseline (\`glyph_raise\`): a
+   box of no height leaves the run's line, its baseline and its underline
+   where they are. */
+.nsh-raise { line-height: 0; vertical-align: var(--nsh-raise); }
 .nsh-run-bg { position: absolute; pointer-events: none; }
 .nsh-border { position: absolute; inset: 0; pointer-events: none; }
 /* A view of no size (\`display: none\` lays it out at none) draws nothing of
@@ -536,7 +549,7 @@ img.nsh-fill { pointer-events: none; }
    the browser's highlight stays. */
 .nsh-field.nsh-sel::selection { background: var(--nsh-selection); }
 .nsh-field { position: absolute; border: 0; outline: none; background: transparent; padding: 0; margin: 0;
-  resize: none; font: inherit; color: inherit; -webkit-user-select: text; user-select: text; }
+  resize: none; font: inherit; color: inherit; text-rendering: inherit; -webkit-user-select: text; user-select: text; }
 .nsh-selectable, .nsh-selectable * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 .nsh-selectable ::selection { background: var(--nsh-selection, Highlight); }
 .nsh-link { cursor: pointer; }
@@ -1104,6 +1117,13 @@ function runFont(name) {
   return name ? cssFont(CLASSES.texts.get(name)) : null;
 }
 
+/** How far run style class `name` draws its glyphs above their baseline. */
+function runRaise(name) {
+  const text = name && CLASSES.texts.get(name);
+  const at = text ? text.lastIndexOf("--nsh-raise:") : -1;
+  return at < 0 ? 0 : parseFloat(text.slice(at + 12)) || 0;
+}
+
 /** Adds (or, for a view's own rule, replaces) class `name` with `text`.
  * The class is doubled: it wins over the runtime's rules of a class and a
  * pseudo-class (`.nsh-v:focus`), as inline styles did. */
@@ -1228,9 +1248,16 @@ function setTextColor(el, color) {
  * (`LINK_SELECTOR`), and its menu is the browser's link menu
  * (`contextMenu`). Any other link that takes presses is a span read as a
  * link (`role="link"`). Each link's elements are kept in its `parts`, in
- * text order: the first is its stop of Tab (`linkStops`).
+ * text order: the first is its stop of Tab (`linkStops`). The characters
+ * of a `raised` run are in a box that draws them higher (`.nsh-raise`).
  */
-function fillRun(run, text, parts, links) {
+function fillRun(run, text, parts, links, raised = false) {
+  if (raised) {
+    const box = document.createElement("span");
+    box.className = "nsh-raise";
+    run.replaceChildren(box);
+    run = box;
+  }
   if (!parts) {
     run.textContent = text;
     return;
@@ -1260,6 +1287,12 @@ function fillRun(run, text, parts, links) {
     at = to;
   }
   if (at < text.length) run.append(text.slice(at));
+}
+
+/** The box that raises the characters of a run (`fillRun`), or null. */
+function raiseOf(run) {
+  const box = run.firstChild;
+  return box?.className === "nsh-raise" ? box : null;
 }
 
 /** The text node and offset of character `offset` of a run. */
@@ -1436,7 +1469,46 @@ function measureContext() {
   const canvas = typeof document !== "undefined"
     ? document.createElement("canvas")
     : new OffscreenCanvas(1, 1);
-  return canvas.getContext("2d");
+  return textContext(canvas.getContext("2d"));
+}
+
+/** `cx`, drawing and measuring text as the DOM does (`TEXT_RENDERING`). */
+function textContext(cx) {
+  cx.fontKerning = "normal";
+  cx.textRendering = "geometricPrecision";
+  return cx;
+}
+
+/** The CSS font and the language of a font the engine measures in: its text's
+ * language is before the CSS font, after an `@` (`src/text.rs` `font_key`). */
+function splitFont(font) {
+  if (font[0] !== "@") return [font, ""];
+  const at = font.indexOf(" ");
+  return [font.slice(at + 1), font.slice(1, at)];
+}
+
+/** CSS `font` as the engine measures it for text in language `lang` (`splitFont`). */
+function fontIn(font, lang) {
+  return font && lang ? `@${lang} ${font}` : font;
+}
+
+/** Sets the language `el`'s text is in, "" for the page's. */
+function setLang(el, lang) {
+  if ((el.lang || "") === lang) return;
+  if (lang) el.lang = lang;
+  else el.removeAttribute("lang");
+}
+
+/** Gives `el` the font of a run, as the run's class sets it. */
+function setRunFont(el, font, numeric = "normal", features = "normal") {
+  const [css, lang] = splitFont(font);
+  setLang(el, lang);
+  // `font` resets the kerning, variant and feature settings: it goes first.
+  el.style.font = css;
+  // Safari kerns with `"kern" 0` unless this says not to.
+  el.style.fontKerning = features.includes('"kern" 0') ? "none" : "normal";
+  el.style.fontVariantNumeric = numeric;
+  if (features !== "normal") el.style.fontFeatureSettings = features;
 }
 
 /**
@@ -1455,7 +1527,7 @@ function measureContext() {
 function measureWidth(cx, font, text, numeric = "normal", features = "normal") {
   const width = measureDrawnText(font, numeric, text, features);
   if (width != null) return width;
-  cx.font = font;
+  cx.font = splitFont(font)[0];
   return cx.measureText(text).width;
 }
 
@@ -1479,10 +1551,9 @@ function ensureMeasureBox() {
     measureBox = document.createElement("div");
     measureBox.setAttribute("aria-hidden", "true");
     measureBox.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;"
-      + "visibility:hidden;pointer-events:none;contain:strict";
+      + "visibility:hidden;pointer-events:none;contain:strict;" + TEXT_RENDERING;
     measureSpan = document.createElement("span");
-    measureSpan.style.cssText = "position:absolute;left:0;top:0;white-space:pre;"
-      + "letter-spacing:normal;word-spacing:normal;text-transform:none;font-kerning:auto;";
+    measureSpan.style.cssText = "position:absolute;left:0;top:0;white-space:pre;";
     measureTextNode = document.createTextNode("");
     measureSpan.append(measureTextNode);
     measureBox.append(measureSpan);
@@ -1505,12 +1576,8 @@ function ensureMeasureBox() {
 function measureDrawnText(font, numeric, text, features = "normal") {
   if (!ensureMeasureBox()) return null;
   if (measureSpanFont !== font || measureSpanNumeric !== numeric || measureSpanFeatures !== features) {
-    // `font` resets the variant and feature settings: set it first, as the
-    // run's CSS does. Plain text needs no extra feature declaration.
     measureSpan.style.letterSpacing = "normal";
-    measureSpan.style.font = font;
-    measureSpan.style.fontVariantNumeric = numeric;
-    if (features !== "normal") measureSpan.style.fontFeatureSettings = features;
+    setRunFont(measureSpan, font, numeric, features);
     measureSpanFont = font;
     measureSpanNumeric = numeric;
     measureSpanFeatures = features;
@@ -1537,11 +1604,8 @@ function measureDrawnBatch(styles, texts, styleIndices, out) {
   for (let s = 0; s < styleCount; s++) {
     const [font, numeric, features] = styles[s];
     const group = document.createElement("div");
-    group.style.cssText = "position:absolute;left:0;top:0;white-space:pre;"
-      + "letter-spacing:normal;word-spacing:normal;text-transform:none;font-kerning:auto;";
-    group.style.font = font;
-    group.style.fontVariantNumeric = numeric;
-    if (features !== "normal") group.style.fontFeatureSettings = features;
+    group.style.cssText = "position:absolute;left:0;top:0;white-space:pre;";
+    setRunFont(group, font, numeric, features);
     groups[s] = group;
     frags[s] = document.createDocumentFragment();
   }
@@ -1580,7 +1644,7 @@ function measureBatch(cx, styles, texts, styleIndices, out) {
   for (let i = 0; i < texts.length; i++) {
     const s = styleIndices[i];
     if (s !== lastStyle) {
-      cx.font = styles[s][0];
+      cx.font = splitFont(styles[s][0])[0];
       lastStyle = s;
     }
     out[i] = cx.measureText(texts[i]).width;
@@ -1609,6 +1673,53 @@ function textClusterBoxes(font, numeric, spacing, text, ranges, features = "norm
   measureSpan.style.unicodeBidi = "normal";
   measureSpanFont = "";
   return boxes;
+}
+
+/**
+ * `text` on one line in a run's font (`setRunFont`; numeric variants and
+ * features a canvas has none of) as the share of each pixel its glyphs
+ * cover: `{ width, height, baseline, alpha }` at a pixel a point, half an
+ * em around it. Null while its font loads, and where the browser keeps a
+ * page from reading a canvas back.
+ */
+function drawText(font, size, spacing, text) {
+  const [css, lang] = splitFont(font);
+  if (!ensureMeasureBox() || !document.fonts.check(css, text)) return null;
+  const canvas = document.createElement("canvas");
+  setLang(canvas, lang);
+  // Safari and Firefox thicken strokes on macOS otherwise.
+  canvas.style.cssText = "-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale";
+  // Safari takes the language of a canvas in the document only.
+  measureBox.append(canvas);
+  try {
+    const cx = canvas.getContext("2d", { willReadFrequently: true });
+    const prepare = () => {
+      textContext(cx).font = css;
+      cx.letterSpacing = `${spacing}px`;
+      if (lang && "lang" in cx) cx.lang = lang;
+    };
+    prepare();
+    const m = cx.measureText(text);
+    const pad = Math.ceil(size / 2);
+    const left = pad + Math.ceil(Math.max(0, m.actualBoundingBoxLeft));
+    const baseline = pad + Math.ceil(Math.max(m.fontBoundingBoxAscent ?? 0, m.actualBoundingBoxAscent));
+    const width = left + Math.ceil(Math.max(m.width, m.actualBoundingBoxRight)) + pad;
+    const height = baseline + Math.ceil(Math.max(m.fontBoundingBoxDescent ?? 0, m.actualBoundingBoxDescent)) + pad;
+    canvas.width = width;
+    canvas.height = height;
+    prepare();
+    cx.fillText(text, left, baseline);
+    const { data } = cx.getImageData(0, 0, width, height);
+    // A browser guarding against fingerprinting gives back noise or white.
+    for (let i = 3; i < width * 4; i += 4) if (data[i] > 8) return null;
+    const alpha = new Uint8Array(width * height);
+    for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * 4 + 3];
+    return { width, height, baseline, alpha };
+  } catch {
+    return null;
+  } finally {
+    canvas.remove();
+  }
 }
 
 /** Whether `locale`'s script is written right to left. */
@@ -1976,6 +2087,19 @@ class Player {
           // DOM layout cannot grow wasm memory, so this view stays valid.
           const output = new Float32Array(this.wasm.memory.buffer, op >>> 0, count * 2);
           boxes.forEach(([left, right], i) => { output[2*i] = left; output[2*i+1] = right; });
+        },
+        // `drawText`, in two calls: its size (`[width, height, baseline]`) and
+        // how many bytes it is, 0 for none, then the bytes.
+        draw_text: (fp, fl, size, spacing, tp, tl, mp) => {
+          const drawn = (this.drawnText = drawText(this.str(fp, fl), size, spacing, this.str(tp, tl)));
+          if (!drawn) return 0;
+          new Float32Array(this.wasm.memory.buffer, mp >>> 0, 3).set([drawn.width, drawn.height, drawn.baseline]);
+          return drawn.alpha.length;
+        },
+        drawn_text: (p, len) => {
+          const drawn = this.drawnText;
+          this.drawnText = null;
+          if (drawn?.alpha.length === len) this.bytes(p, len).set(drawn.alpha);
         },
         font_ascent: (fp, fl) => this.metrics(this.str(fp, fl))[0],
         font_descent: (fp, fl) => this.metrics(this.str(fp, fl))[1],
@@ -2669,7 +2793,7 @@ class Player {
    * the DOM lays a run out (`dom`, from `domMetrics`), or canvas's
    * without them. */
   fontMetrics(font, dom) {
-    this.measure.font = font;
+    this.measure.font = splitFont(font)[0];
     const x = this.measure.measureText("x");
     // Ascent and descent as the DOM draws a run (`.nsh-run`: absolutely
     // placed, `font` shorthand, so `line-height: normal`): where its
@@ -2708,7 +2832,7 @@ class Player {
       run.className = "nsh-run";
       run.style.cssText = "left:0;top:0";
       // `font` sets the line height too: the height after it.
-      run.style.font = font;
+      setRunFont(run, font);
       if (height) run.style.lineHeight = `${height}px`;
       const mark = document.createElement("i");
       mark.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
@@ -2783,7 +2907,7 @@ class Player {
         continue;
       }
       if (item[0] !== "t" || !item[6]) continue;
-      const styles = item[7];
+      const styles = item[7], lang = item[15];
       for (const run of item[6]) {
         const height = run[7];
         const name = height && this.styleClass(styles?.[run[3]]);
@@ -2794,6 +2918,7 @@ class Player {
           fonts.set(name, font);
         }
         if (!font) continue;
+        font = fontIn(font, lang);
         const key = `${height}|${font}`;
         if (!this.lineBaselines?.has(key)) (lines ??= new Map()).set(key, [font, height]);
       }
@@ -2803,14 +2928,14 @@ class Player {
 
   /**
    * Places `span`, a run whose glyphs' top is at `top` (`[x, y]` of its
-   * line's layout): a run in a line taller or shorter than its font
-   * (`height`, a line height the text sets) gets a line box that tall
-   * around the same baseline, so a selection highlights the whole line as
-   * on a browser's own text, not the font's height.
+   * line's layout), of a text in language `lang`: a run in a line taller or
+   * shorter than its font (`height`, a line height the text sets) gets a
+   * line box that tall around the same baseline, so a selection highlights
+   * the whole line as on a browser's own text, not the font's height.
    */
-  placeRun(span, name, left, top, height) {
+  placeRun(span, name, left, top, height, lang) {
     let lead = 0;
-    const font = height ? runFont(name) : null;
+    const font = height ? fontIn(runFont(name), lang) : null;
     const baseline = font ? this.lineBaseline(font, height) : null;
     if (baseline != null) lead = baseline - this.metrics(font)[0];
     else height = null;
@@ -2822,6 +2947,7 @@ class Player {
     // Where its glyphs' top is in its box (a snapshot draws them there).
     if (lead) span._lead = lead;
     else delete span._lead;
+    span._raise = runRaise(name);
   }
 
   /**
@@ -4454,13 +4580,14 @@ class Player {
     el.style.setProperty(prop, value);
   }
 
-  op_t([, id, cx, cy, , , runs, styles, selectable, selection, color, backgrounds, links, copies, label]) {
+  op_t([, id, cx, cy, , , runs, styles, selectable, selection, color, backgrounds, links, copies, label, lang]) {
     const el = this.view(id);
     if (!el) return;
     // What its attachments copy as (`copyText`): `[offset, text, run,
     // before]`, by where the copy puts them among the runs.
     el._copyTexts = copies?.length ? copies : null;
     setTextColor(el, color ?? null);
+    setLang(el, lang ?? "");
     if (!this.updateRuns(el, cx, cy, runs, styles, backgrounds, links)) this.replaceRuns(el, cx, cy, runs, styles, backgrounds, links);
     el.classList.toggle("nsh-selectable", !!selectable);
     el.classList.toggle("nsh-autoselect", selectable == null);
@@ -4497,7 +4624,7 @@ class Player {
       const [, , text, , , parts] = runs[i];
       if (parts || !text) return false;
       if (i >= spans.length) continue;
-      const node = spans[i].firstChild;
+      const node = (raiseOf(spans[i]) ?? spans[i]).firstChild;
       // Only a span holding one text node, as `fillRun` leaves plain text.
       if (!node || node.nodeType !== 3 || node.nextSibling) return false;
     }
@@ -4519,8 +4646,13 @@ class Player {
       const className = (name ? `nsh-run ${name}` : "nsh-run") + (rtl ? " nsh-rtl" : "");
       if (span.className !== className) span.className = className;
       span._styleClass = name || null;
-      this.placeRun(span, name, cx + x, cy + y, height);
-      if (span.firstChild.data !== text) span.firstChild.data = text;
+      this.placeRun(span, name, cx + x, cy + y, height, el.lang);
+      const box = raiseOf(span);
+      if (!box !== !span._raise) fillRun(span, text, null, null, !!span._raise);
+      else {
+        const node = (box ?? span).firstChild;
+        if (node.data !== text) node.data = text;
+      }
       span._start = start;
       span._run = i;
       if (after) span._after = after;
@@ -4580,8 +4712,8 @@ class Player {
       const name = this.styleClass(styles[style]);
       span.className = (name ? `nsh-run ${name}` : "nsh-run") + (rtl ? " nsh-rtl" : "");
       span._styleClass = name || null;
-      this.placeRun(span, name, cx + x, cy + y, height);
-      fillRun(span, text, parts, spans);
+      this.placeRun(span, name, cx + x, cy + y, height, el.lang);
+      fillRun(span, text, parts, spans, !!span._raise);
       // Where its characters are in the text (UTF-16, as JS strings).
       span._start = start;
       // Which run it is (attachments' copy texts name it).
@@ -6005,6 +6137,8 @@ class Player {
       border: bw > 0 && cs.borderTopStyle !== "none" && cs.borderTopStyle !== "hidden" ? [bw, cs.borderTopColor] : null,
       clips: cs.overflowX !== "visible" || cs.overflowY !== "visible",
       font: cs.font,
+      kerning: cs.fontKerning,
+      spacing: cs.letterSpacing === "normal" ? "0px" : cs.letterSpacing,
       color: cs.color,
       objectFit: cs.objectFit,
     };
@@ -6331,13 +6465,16 @@ class Player {
           cx.restore();
         }
       } else if (child.classList.contains("nsh-run")) {
-        cx.font = cs.font;
+        textContext(cx).font = cs.font;
+        cx.fontKerning = cs.kerning;
+        cx.letterSpacing = cs.spacing;
+        if ("lang" in cx) cx.lang = child.closest("[lang]")?.lang || "inherit";
         cx.fillStyle = cs.color;
         cx.textBaseline = "alphabetic";
         const text = child.textContent;
         const m = cx.measureText(text);
         // Its glyphs sit `_lead` below its top in a line box of its line's height.
-        cx.fillText(text, x, y + (child._lead ?? 0) + (m.fontBoundingBoxAscent ?? m.actualBoundingBoxAscent));
+        cx.fillText(text, x, y + (child._lead ?? 0) - (child._raise ?? 0) + (m.fontBoundingBoxAscent ?? m.actualBoundingBoxAscent));
       }
       // A view that clips its content (a scroll view among them) clips it here too.
       if (cs.clips) {
@@ -8009,6 +8146,7 @@ class Player {
    */
   replayCanvas(cx, ops, slots, image) {
     cx.save();
+    textContext(cx);
     const v = (n) => (Array.isArray(n) && n[0] === "$" ? (slots?.[n[1]] ?? 0) : n);
     const paint = (p) => {
       if (Array.isArray(p) && p[0] === "$") return slots?.[p[1]] ?? "transparent";
@@ -8268,6 +8406,7 @@ class Player {
       }
     }
     swapClass(field, "_class", this.styleClass(css));
+    setLang(field, config.lang ?? "");
     this.fieldAria(el, field);
     // Filling the view, or placed at its content's frame (`placeContent`).
     field.classList.toggle("nsh-inset", !el._content);
