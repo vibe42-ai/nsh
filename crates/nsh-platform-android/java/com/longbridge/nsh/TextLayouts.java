@@ -1,7 +1,13 @@
 package com.longbridge.nsh;
 
 import android.annotation.TargetApi;
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
+import android.graphics.ComposeShader;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.text.LineBreaker;
 import android.text.Layout;
@@ -11,7 +17,6 @@ import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
-import android.text.style.AbsoluteSizeSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.LeadingMarginSpan;
 import android.text.style.LineHeightSpan;
@@ -24,9 +29,11 @@ import android.text.style.UnderlineSpan;
 import android.view.Gravity;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Text typesetting for the engine thread (crates/nsh-platform-android/src/text.rs).
@@ -37,6 +44,40 @@ final class TextLayouts {
     static final int ALIGN_AUTO = 0, ALIGN_LEFT = 1, ALIGN_CENTER = 2, ALIGN_RIGHT = 3, ALIGN_JUSTIFY = 4;
 
     private TextLayouts() {}
+
+    /**
+     * One opaque pixel without a color of its own: a paint draws it in the paint's color. Skia thickens the glyphs of
+     * a light color and thins those of a dark one, by a third at 14 px between white and black; it does not know the
+     * color behind a shader and leaves them as they cover the pixels. Null before Android 9, whose text renderer is
+     * another.
+     */
+    private static final Shader PLAIN = plain();
+
+    private static Shader plain() {
+        if (android.os.Build.VERSION.SDK_INT < 28) return null;
+        Bitmap pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8);
+        pixel.eraseColor(0xff000000);
+        Shader color = new BitmapShader(pixel, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        // In a composition of nothing else: with it alone, a screen of text takes a third longer to draw.
+        Shader shader = new ComposeShader(color, color, PorterDuff.Mode.SRC);
+        // Its native object is made on first use, which early versions do not guard: here, before any other thread.
+        Paint first = new Paint();
+        first.setShader(shader);
+        first.getFontMetrics();
+        return shader;
+    }
+
+    /**
+     * {@code paint}, set to draw and measure text as all text here is: sizes, advances and positions in fractions of a
+     * pixel, outlines as the font has them (no hinting), antialiased without a change of weight. Both flags and the
+     * hinting are needed: with fewer, some sizes still round the advances or the size itself to whole pixels.
+     */
+    static <P extends Paint> P textPaint(P paint) {
+        paint.setFlags(paint.getFlags() | Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+        paint.setHinting(Paint.HINTING_OFF);
+        if (PLAIN != null) paint.setShader(PLAIN);
+        return paint;
+    }
 
     /** Where registered font files are written (set by NshView). */
     static volatile File cacheDir;
@@ -355,9 +396,10 @@ final class TextLayouts {
     // Span ints: start, end, weight, flags, color, decoration color, family,
     // feature settings index, decoration style, background color, background
     // node. Floats: size, line height, letter spacing, decoration thickness,
-    // underline offset, background radius.
-    private static final int SPAN_INTS = 11;
-    private static final int SPAN_FLOATS = 9;
+    // underline offset, background radius, background room above and below,
+    // baseline shift, glyph raise.
+    static final int SPAN_INTS = 11;
+    static final int SPAN_FLOATS = 10;
     private static final int ITALIC = 1;
     private static final int UNDERLINE = 2;
     private static final int STRIKE = 4;
@@ -689,14 +731,47 @@ final class TextLayouts {
         return owner.length == 0 || owner[0].prepared == null ? l : owner[0].prepared.geometry(l);
     }
 
+    /**
+     * What {@code prepared} draws on lines of its natural width, as the share of each pixel its glyphs cover, row by
+     * row with an em of room on every side; {@code out} is the pixels per row, the rows and how far the first line's
+     * baseline is below the top. Null when it is too large to draw.
+     */
+    static byte[] rasterize(Object prepared, float[] out) {
+        Prepared p = (Prepared) prepared;
+        StaticLayout l = p.layout(p.desired());
+        if (l.getLineCount() == 0) return null;
+        int room = (int) Math.ceil(p.paint.getTextSize());
+        int width = l.getWidth() + 2 * room, height = l.getHeight() + 2 * room;
+        if (width <= 0 || height <= 0 || (long) width * height > MAX_RASTER) return null;
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.translate(room, room);
+        l.draw(canvas);
+        // Copied whole, with any padding of its rows: a loop over the pixels takes a tenth of a second in an app that
+        // has just started, whose code still runs interpreted.
+        int stride = bitmap.getRowBytes();
+        byte[] alpha = new byte[stride * height];
+        bitmap.copyPixelsToBuffer(ByteBuffer.wrap(alpha));
+        bitmap.recycle();
+        out[0] = stride;
+        out[1] = height;
+        out[2] = room + l.getLineBaseline(0);
+        return alpha;
+    }
+
+    /** The most pixels {@link #rasterize} draws: 32 ideographs at 512 px, with their room. */
+    private static final int MAX_RASTER = 1 << 25;
+
     static Object prepare(String text, int[] ints, float[] floats, String[] strings, int align,
                           int maxLines, int ellipsize, float density, float indent, int shadowColor,
                           float shadowDx, float shadowDy, float shadowRadius, float[] attachments,
                           String strutFamily, int strutWeight, boolean strutItalic, float strutSize,
-                          float strutLineHeight) {
+                          float strutLineHeight, String locale) {
         SpannableString s = new SpannableString(text);
-        TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        TextPaint paint = textPaint(new TextPaint());
         paint.density = density;
+        // The language decides the font of an ideograph; a text without one takes the user's.
+        if (locale != null) paint.setTextLocale(Locale.forLanguageTag(locale));
         if ((shadowColor >>> 24) != 0) {
             // A zero radius would remove the shadow layer.
             paint.setShadowLayer(Math.max(0.01f, shadowRadius * density), shadowDx * density, shadowDy * density, shadowColor);
@@ -706,9 +781,10 @@ final class TextLayouts {
         Background background = null;
         int backgroundStart = 0, backgroundEnd = 0;
         android.graphics.Paint.FontMetrics metrics = new android.graphics.Paint.FontMetrics();
-        TextPaint measure = new TextPaint();
+        TextPaint measure = textPaint(new TextPaint());
         // Each run's range and pixel size, for `Strut`.
-        int[] runStarts = new int[spans], runEnds = new int[spans], runSizes = new int[spans];
+        int[] runStarts = new int[spans], runEnds = new int[spans];
+        float[] runSizes = new float[spans];
         int runs = 0;
         for (int i = 0; i < spans; i++) {
             int o = i * SPAN_INTS;
@@ -732,13 +808,13 @@ final class TextLayouts {
                 paint.setFontFeatureSettings(features);
             }
             int f = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
-            s.setSpan(new AbsoluteSizeSpan(Math.round(size)), start, end, f);
             s.setSpan(new ForegroundColorSpan(color), start, end, f);
-            s.setSpan(new FontSpan(typeface, spacing, features), start, end, f);
+            int raise = Math.round(floats[i * SPAN_FLOATS + 9] * density);
+            s.setSpan(new FontSpan(typeface, size, spacing, features, raise), start, end, f);
             if (lineHeight > 0) s.setSpan(new ExactLineHeight(lineHeight), start, end, Spanned.SPAN_INCLUSIVE_INCLUSIVE);
             runStarts[runs] = start;
             runEnds[runs] = end;
-            runSizes[runs] = Math.round(size);
+            runSizes[runs] = size;
             runs++;
             // StaticLayout does not draw decorations of precomputed text:
             // TextBox draws these.
@@ -779,14 +855,14 @@ final class TextLayouts {
             if (start >= end || shift == 0) continue;
             measure.setTypeface(typeface(ints[o + 6] >= 0 ? strings[ints[o + 6]] : null, ints[o + 2],
                     (ints[o + 3] & ITALIC) != 0));
-            measure.setTextSize(Math.round(floats[i * SPAN_FLOATS] * density));
+            measure.setTextSize(floats[i * SPAN_FLOATS] * density);
             Paint.FontMetricsInt font = measure.getFontMetricsInt();
             shifts.add(new Object[] {new Shift(shift, font.ascent, font.descent), start, end});
         }
         float strutHeight = strutLineHeight * density;
         if (strutHeight > 0 && text.length() > 0) {
             // After the runs' line heights: it chooses last.
-            int strutPx = Math.round(strutSize * density);
+            float strutPx = strutSize * density;
             measure.setTypeface(typeface(strutFamily, strutWeight, strutItalic));
             measure.setTextSize(strutPx);
             Paint.FontMetricsInt font = measure.getFontMetricsInt();
@@ -1426,7 +1502,6 @@ final class TextLayouts {
                 int bottom, Paint paint) {}
     }
 
-    /** Typeface and letter spacing of a run. */
     /** Underline / strikethrough of a run (drawn by {@link TextBox}). */
     static final class Decoration {
         final boolean underline, strike;
@@ -1613,20 +1688,30 @@ final class TextLayouts {
         return b.toString();
     }
 
-    private static final class FontSpan extends MetricAffectingSpan {
+    /** A run's typeface, size and letter spacing, and how its glyphs are raised. */
+    static final class FontSpan extends MetricAffectingSpan {
         private final Typeface typeface;
-        private final float spacingPx;
+        private final float sizePx, spacingPx;
         private final String features;
+        /**
+         * How far above its baseline the run draws (negative: below it). Drawing only: unlike {@link Shift} it is not
+         * in the measure state, which lines take their height and baseline from, and the run's decorations and
+         * background stay.
+         */
+        final int raisePx;
 
-        FontSpan(Typeface typeface, float spacingPx, String features) {
+        FontSpan(Typeface typeface, float sizePx, float spacingPx, String features, int raisePx) {
             this.typeface = typeface;
+            this.sizePx = sizePx;
             this.spacingPx = spacingPx;
             this.features = features;
+            this.raisePx = raisePx;
         }
 
         private void apply(TextPaint paint) {
             paint.setTypeface(typeface);
-            paint.setLetterSpacing(letterSpacing(spacingPx, paint.getTextSize()));
+            paint.setTextSize(sizePx);
+            paint.setLetterSpacing(letterSpacing(spacingPx, sizePx));
             paint.setFontFeatureSettings(features);
         }
 
@@ -1638,6 +1723,7 @@ final class TextLayouts {
         @Override
         public void updateDrawState(TextPaint paint) {
             apply(paint);
+            paint.baselineShift -= raisePx;
         }
     }
 
@@ -1661,12 +1747,13 @@ final class TextLayouts {
      * run or an attachment keeps its runs' {@link ExactLineHeight}s.
      */
     static final class Strut implements LineHeightSpan {
-        private final int fontAscent, fontDescent, sizePx, runs;
-        private final float lineHeightPx;
-        private final int[] starts, ends, sizes;
+        private final int fontAscent, fontDescent, runs;
+        private final float lineHeightPx, sizePx;
+        private final int[] starts, ends;
+        private final float[] sizes;
 
-        Strut(int fontAscent, int fontDescent, float lineHeightPx, int sizePx, int runs, int[] starts, int[] ends,
-              int[] sizes) {
+        Strut(int fontAscent, int fontDescent, float lineHeightPx, float sizePx, int runs, int[] starts, int[] ends,
+              float[] sizes) {
             this.fontAscent = fontAscent;
             this.fontDescent = fontDescent;
             this.lineHeightPx = lineHeightPx;
@@ -1690,7 +1777,7 @@ final class TextLayouts {
                 else hi = mid;
             }
             for (int i = lo; i < runs && starts[i] < end; i++) {
-                if (sizes[i] > sizePx) return;
+                if (sizes[i] > sizePx + 0.01f) return;
             }
             int extra = linePixels(lineHeightPx, v) - (fontDescent - fontAscent);
             int top = extra / 2;

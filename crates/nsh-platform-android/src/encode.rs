@@ -1954,6 +1954,7 @@ fn layout_transition(e: &mut Encoded, t: Option<LayoutTransition>) {
 fn input(e: &mut Encoded, c: &InputConfig) {
     let s = &c.style;
     e.float(s.font_size.0);
+    e.float(s.line_height.0);
     e.int(s.font_weight as i32);
     e.bool(s.italic);
     e.int(argb(s.color));
@@ -2054,6 +2055,10 @@ fn input(e: &mut Encoded, c: &InputConfig) {
     // its text scrolled (a bar of the app's follows it).
     e.bool(c.scrollbar_visible);
     e.bool(c.report_scroll);
+    match &c.locale {
+        Some(locale) => e.string(locale.as_str().to_owned()),
+        None => e.int(-1),
+    }
     match crate::text::font_features(s) {
         Some(features) => e.string(features),
         None => e.int(-1),
@@ -2917,17 +2922,17 @@ mod tests {
         .map(|align| {
             let mut cfg = config.clone();
             cfg.align = align;
-            ints_for(cfg)[8]
+            ints_for(cfg)[9]
         })
         .collect();
         assert_eq!(encoded_aligns, [0, 1, 2, 3, 4]);
 
         let with_variant = ints_for(config.clone());
-        assert_eq!(with_variant[7], 2.5f32.to_bits() as i32);
+        assert_eq!(with_variant[8], 2.5f32.to_bits() as i32);
         let encoded = encode_for(config.clone());
         assert!(
             matches!(&encoded.objects[*with_variant.last().unwrap() as usize],
-            Obj::Str(s) if s == "'smcp' 1, 'tnum' 1")
+            Obj::Str(s) if s == "'liga' 0, 'clig' 0, 'smcp' 1, 'tnum' 1")
         );
 
         let mut explicit = config.clone();
@@ -2935,14 +2940,14 @@ mod tests {
             nsh_core::FontFeatureSettings::parse("'tnum' 0, 'ss01' 3").unwrap();
         let index = *ints_for(explicit.clone()).last().unwrap() as usize;
         assert!(matches!(&encode_for(explicit.clone()).objects[index],
-            Obj::Str(s) if s == "'smcp' 1, 'ss01' 3, 'tnum' 0"));
+            Obj::Str(s) if s == "'liga' 0, 'clig' 0, 'smcp' 1, 'ss01' 3, 'tnum' 0"));
 
         let mut reset = explicit;
         reset.style.letter_spacing = Points(0.0);
         reset.style.font_variant = FontVariant(0);
         reset.style.font_feature_settings = Default::default();
         let reset_ints = ints_for(reset);
-        assert_eq!(reset_ints[7], 0.0f32.to_bits() as i32);
+        assert_eq!(reset_ints[8], 0.0f32.to_bits() as i32);
         assert_eq!(*reset_ints.last().unwrap(), -1);
     }
 }

@@ -294,6 +294,8 @@ final class InputBox extends FrameLayout implements Node {
         edit.setBackground(new ColorDrawable(0));
         edit.setPadding(0, 0, 0, 0);
         edit.setIncludeFontPadding(false);
+        // Kept from here on: a new typeface, size, color or input type leaves the paint's other settings.
+        TextLayouts.textPaint(edit.getPaint());
         // The line's height from its own font, as Text's StaticLayout has it:
         // fallback fonts' taller metrics (HyperOS's sans-serif has them) would
         // put the centered text above the middle of the field.
@@ -488,16 +490,16 @@ final class InputBox extends FrameLayout implements Node {
     private void setInputType(int type) {
         edit.setInputType(type);
         if ((type & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER) {
-            edit.setKeyListener(new NumberKeys(type, edit.getTextLocale()));
+            edit.setKeyListener(new NumberKeys(type, java.util.Locale.getDefault()));
         }
     }
 
-    void configure(float fontSizeDp, int weight, boolean italic, int color, String family, float letterSpacingDp,
-                   int align, String placeholder, boolean hasPlaceholderColor, int placeholderColor,
-                   boolean secure, int keyboard, int returnKey, int capitalize, boolean autoCorrect,
+    void configure(float fontSizeDp, float lineHeightDp, int weight, boolean italic, int color, String family,
+                   float letterSpacingDp, int align, String placeholder, boolean hasPlaceholderColor,
+                   int placeholderColor, boolean secure, int keyboard, int returnKey, int capitalize, boolean autoCorrect,
                    boolean multiline, int maxLength, boolean editable, boolean autoFocus, boolean selectOnFocus,
                    boolean hasSelectionColor, int selectionColor, boolean hasCaretColor, int caretColor,
-                   int submit, boolean rtl, String fontFeatures) {
+                   int submit, boolean rtl, String locale, String fontFeatures) {
         boolean wasEditable = this.editable;
         boolean restart = ((this.submit != submit && multiline) || (!wasEditable && editable)) && configured;
         this.multiline = multiline;
@@ -506,6 +508,10 @@ final class InputBox extends FrameLayout implements Node {
         edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, fontSizeDp * mounter.density);
         edit.setTextColor(color);
         edit.setLetterSpacing(TextLayouts.letterSpacing(letterSpacingDp, fontSizeDp));
+        if (locale != null) {
+            android.os.LocaleList locales = new android.os.LocaleList(java.util.Locale.forLanguageTag(locale));
+            if (!locales.equals(edit.getTextLocales())) edit.setTextLocales(locales);
+        }
         int horizontal = TextLayouts.horizontalGravity(align, rtl);
         edit.setGravity(horizontal | (multiline ? Gravity.TOP : Gravity.CENTER_VERTICAL));
         edit.setHint(placeholder);
@@ -552,6 +558,7 @@ final class InputBox extends FrameLayout implements Node {
         // After the input type: password types reset the typeface to monospace.
         edit.setTypeface(TextLayouts.typeface(family, weight, italic));
         edit.setFontFeatureSettings(fontFeatures);
+        setLineHeight(lineHeightDp * mounter.density);
         // The whole selection, not only its end: an update while the text is
         // selected (`selectTextOnFocus`, then a prop set from `onFocus`) keeps it.
         if (selectionStart >= 0 && selectionEnd >= 0 && Math.max(selectionStart, selectionEnd) <= edit.length()) {
@@ -1142,10 +1149,37 @@ final class InputBox extends FrameLayout implements Node {
         applyContent(getWidth(), getHeight());
     }
 
+    /** The font's own line, and how much taller the lines are than it (negative: they overlap), in px. */
+    private int fontLine, leading;
+
+    /**
+     * Lines {@code heightPx} apart (0: as the font has them), in whole pixels and never more, so that the text is not
+     * taller than the box measured for it and does not scroll in it.
+     */
+    private void setLineHeight(float heightPx) {
+        android.graphics.Paint.FontMetricsInt font = edit.getPaint().getFontMetricsInt();
+        fontLine = font.descent - font.ascent;
+        leading = heightPx > 0 ? (int) Math.floor(heightPx) - fontLine : 0;
+        edit.setLineSpacing(leading, 1);
+        applyContent(getWidth(), getHeight());
+    }
+
     // Padding of the container: the EditText fills the content box. A new box can arrive before the frame it
     // belongs to (an input that shrinks), so the insets come from the size being laid out, not from the old frame.
     private void applyContent(int width, int height) {
         if (contentW < 0) return;
+        // TextView puts a line's leading below it, and none below the last. Half goes above the first instead, as in
+        // Text. Where the lines (in a single-line field its box, down to the line's height) are shorter than the
+        // font's, the field reaches past the box by as much, so that it neither lowers the text nor cuts it.
+        int inset = multiline ? leading : Math.min(0, Math.max(contentH - fontLine, leading));
+        LayoutParams field = (LayoutParams) edit.getLayoutParams();
+        if (field.topMargin != inset / 2 || field.bottomMargin != inset - inset / 2) {
+            // A margin: FrameLayout takes no negative padding.
+            field.topMargin = inset / 2;
+            field.bottomMargin = inset - inset / 2;
+            setClipChildren(inset >= 0);
+            edit.requestLayout();
+        }
         setPadding(contentX, contentY, Math.max(0, width - contentX - contentW), Math.max(0, height - contentY - contentH));
     }
 

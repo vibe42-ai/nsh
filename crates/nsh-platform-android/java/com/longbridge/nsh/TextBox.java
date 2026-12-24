@@ -699,7 +699,7 @@ final class TextBox extends android.view.ViewGroup implements Node {
      */
     private float[] ink;
     private static final android.graphics.Rect INK = new android.graphics.Rect();
-    private static final android.text.TextPaint RUN = new android.text.TextPaint();
+    private static final android.text.TextPaint RUN = TextLayouts.textPaint(new android.text.TextPaint());
 
     /**
      * The glyphs' reach over the first {@code shown} lines: each run of one paint (its metric spans applied) measured
@@ -737,7 +737,8 @@ final class TextBox extends android.view.ViewGroup implements Node {
                 if (spanned != null) {
                     for (android.text.style.MetricAffectingSpan span
                             : spanned.getSpans(at, next, android.text.style.MetricAffectingSpan.class)) {
-                        span.updateMeasureState(tp);
+                        // As drawn: raised glyphs too (`TextLayouts.FontSpan`).
+                        span.updateDrawState(tp);
                     }
                 }
                 tp.getTextBounds(text, at, next, INK);
@@ -1074,19 +1075,20 @@ final class TextBox extends android.view.ViewGroup implements Node {
     }
 
     /** The paint {@link #inkCrossings} shapes runs with, apart from the layout's, which it leaves alone. */
-    private static final android.text.TextPaint INK_PAINT = new android.text.TextPaint();
+    private static final android.text.TextPaint INK_PAINT = TextLayouts.textPaint(new android.text.TextPaint());
     private static final android.graphics.Path INK_GLYPH = new android.graphics.Path();
     private static final android.graphics.Path INK_BAND = new android.graphics.Path();
     private static final android.graphics.RectF INK_BOUNDS = new android.graphics.RectF();
     /** {@link #segmentInk}'s results, by font, text, band and direction; cleared when full. UI thread only. */
     private static final java.util.HashMap<InkKey, float[]> INKS = new java.util.HashMap<>();
 
-    /** What the ink of a segment crossing an underline's band depends on: its font, text, band and direction. */
+    /** What the ink of a segment crossing an underline's band depends on: font, language, text, band and direction. */
     private static final class InkKey {
         final android.graphics.Typeface typeface;
         final float size, skew, spacing, top, bottom;
         final boolean bold, rtl;
         final String variation, features, text;
+        final android.os.LocaleList locales;
 
         InkKey(android.text.TextPaint p, String text, float top, float bottom, boolean rtl) {
             typeface = p.getTypeface();
@@ -1096,6 +1098,7 @@ final class TextBox extends android.view.ViewGroup implements Node {
             bold = p.isFakeBoldText();
             variation = p.getFontVariationSettings();
             features = p.getFontFeatureSettings();
+            locales = p.getTextLocales();
             this.text = text;
             this.top = top;
             this.bottom = bottom;
@@ -1108,7 +1111,8 @@ final class TextBox extends android.view.ViewGroup implements Node {
             InkKey k = (InkKey) o;
             return typeface == k.typeface && size == k.size && skew == k.skew && spacing == k.spacing
                     && top == k.top && bottom == k.bottom && bold == k.bold && rtl == k.rtl && text.equals(k.text)
-                    && java.util.Objects.equals(variation, k.variation) && java.util.Objects.equals(features, k.features);
+                    && java.util.Objects.equals(variation, k.variation)
+                    && java.util.Objects.equals(features, k.features) && locales.equals(k.locales);
         }
 
         @Override
@@ -1159,9 +1163,12 @@ final class TextBox extends android.view.ViewGroup implements Node {
             if (!inkless) {
                 android.text.TextPaint tp = INK_PAINT;
                 tp.set(layout.getPaint());
+                // The band stays with the baseline, and raised glyphs are drawn above theirs.
+                int raise = 0;
                 for (android.text.style.MetricAffectingSpan span
                         : spanned.getSpans(at, next, android.text.style.MetricAffectingSpan.class)) {
                     span.updateMeasureState(tp);
+                    if (span instanceof TextLayouts.FontSpan) raise = ((TextLayouts.FontSpan) span).raisePx;
                 }
                 for (int s = at; s < next; ) {
                     boolean rtl = layout.isRtlCharAt(s);
@@ -1169,7 +1176,8 @@ final class TextBox extends android.view.ViewGroup implements Node {
                     while (e < next && layout.isRtlCharAt(e) == rtl) e++;
                     // The segment's leading edge: where its direction's caret goes at its start.
                     float origin = rtl == paragraphRtl ? layout.getPrimaryHorizontal(s) : layout.getSecondaryHorizontal(s);
-                    float[] ink = segmentInk(tp, spanned.subSequence(s, e).toString(), top, bottom, rtl);
+                    String run = spanned.subSequence(s, e).toString();
+                    float[] ink = segmentInk(tp, run, top + raise, bottom + raise, rtl);
                     for (int i = 0; i < ink.length; i += 2) {
                         if (rtl) addInk(origin - ink[i + 1], origin - ink[i]);
                         else addInk(origin + ink[i], origin + ink[i + 1]);

@@ -594,6 +594,18 @@ Things that were found the hard way. Read the section of the area you change bef
   on, and a layout from such a builder breaks lines by the glyphs' ink, wider than the advances text is measured by
   ("Wor" / "k"): `TextLayouts` sets both to false on every builder (`examples/gallery/tests/text-bounds.test.tsx`, on a
   device with `--target android`).
+- **Android, a text paint's defaults** round every advance to a whole pixel (kerning is lost in it: `To` is a pixel
+  tight or not at all) and, with `SUBPIXEL_TEXT_FLAG` alone, the size too; `LINEAR_TEXT_FLAG` and `HINTING_OFF` with it
+  give the font's own advances. Skia also weighs glyphs by the paint's color, a third more ink at 14 px in white than in
+  black, unless the paint has a shader, whose color it does not know. `TextLayouts.textPaint` sets all of it: every
+  paint that draws or measures text goes through it. `AbsoluteSizeSpan` takes whole pixels (`TextLayouts.FontSpan` has
+  the size instead), and `Paint.measureText` rounds up. A paint picks an ideograph's font by its text locale, the
+  user's unless set: a text sets its own (`AttributedText::locale`).
+  `crates/nsh-platform-android/tests/java/com/longbridge/nsh/TextRenderingTest.java` checks it on a device.
+- **Android, an input's line height**: `EditText` lays lines out as tall as the font's, and `setLineSpacing` adds the
+  rest below each line but the last. `InputBox` puts half above the first, and where the line height is under the
+  font's lets the field reach past its box by the difference: centered in a box shorter than its line, a `TextView`
+  starts at the top and cuts the bottom.
 - **Android, text hit testing**: `Layout.getOffsetForHorizontal` stops before the last cluster of a wrapped (non-last)
   line, so a hit past its end is snapped to the line's end (`TextLayouts.hitTest`, upstream); `getSelectionPath` adds
   margin rectangles when a range ends at a wrapped line's end, so range boxes come from the run's carets

@@ -34,8 +34,9 @@ use crate::java::{java, with_env};
 const SPAN_INTS: usize = 11;
 /// Floats per span: size, line height, letter spacing, decoration
 /// thickness (0: the font's), underline offset (NaN: the font's),
-/// background radius, background room above and below the font.
-const SPAN_FLOATS: usize = 8;
+/// background radius, background room above and below the font, baseline
+/// shift, glyph raise.
+const SPAN_FLOATS: usize = 10;
 const ITALIC: i32 = 1;
 const UNDERLINE: i32 = 2;
 const STRIKE: i32 = 4;
@@ -136,13 +137,21 @@ impl AndroidTextEngine {
 }
 
 /// Android Paint feature syntax, with explicit settings overriding variants.
+/// Letter spacing turns the optional ligatures off, as CSS and Core Text do
+/// (Android itself only from 0.03 em), and leaves the font's kerning.
 pub(crate) fn font_features(style: &nsh_core::ResolvedTextStyle) -> Option<String> {
     use std::fmt::Write;
-    if (style.font_variant, style.font_feature_settings) == Default::default() {
+    let spaced = style.letter_spacing.0 != 0.0;
+    if !spaced && (style.font_variant, style.font_feature_settings) == Default::default() {
         return None;
     }
+    let explicit = || style.font_feature_settings.effective(style.font_variant);
     let mut settings = String::new();
-    for (tag, value) in style.font_feature_settings.effective(style.font_variant) {
+    let ligatures = [*b"liga", *b"clig"]
+        .into_iter()
+        .filter(|tag| spaced && !explicit().any(|(t, _)| t == *tag))
+        .map(|tag| (tag, 0));
+    for (tag, value) in ligatures.chain(explicit()) {
         if !settings.is_empty() {
             settings.push_str(", ");
         }
@@ -180,7 +189,11 @@ fn prepare_options(
             let name = f.name();
             string_index(&mut strings, name)
         });
-        let key = (s.font_variant, s.font_feature_settings);
+        let key = (
+            s.font_variant,
+            s.font_feature_settings,
+            s.letter_spacing.0 != 0.0,
+        );
         let features = if key == Default::default() {
             -1
         } else {
@@ -237,6 +250,7 @@ fn prepare_options(
             s.background.map_or(0.0, |b| b.bottom.0),
             // `verticalAlign` of the spans it is in (`TextLayouts.Shift`).
             s.baseline_shift.0,
+            s.glyph_raise.0,
         ]);
     }
     // Alignment, writing direction (0 from the content, 1 left to
@@ -310,6 +324,10 @@ fn prepare_options(
             Some(f) => env.new_string(&*f.name())?,
             None => JObject::null().into(),
         };
+        let locale = match &text.locale {
+            Some(locale) => env.new_string(locale.as_str())?,
+            None => JObject::null().into(),
+        };
         let args = [
             JValue::Object(&string).as_jni(),
             JValue::Object(&int_array).as_jni(),
@@ -334,6 +352,8 @@ fn prepare_options(
             JValue::Bool(strut.italic.into()).as_jni(),
             JValue::Float(strut.font_size.0).as_jni(),
             JValue::Float(strut.line_height.0).as_jni(),
+            // The language ideographs take their glyphs in.
+            JValue::Object(&locale).as_jni(),
         ];
         // SAFETY: the method id and argument types match the signature
         // checked in `java::init`.
@@ -668,6 +688,52 @@ impl TextEngine for AndroidTextEngine {
                 Size::new(px(width), px(height)),
             ));
         }
+    }
+
+    /// Prepares and draws the text as any other, at one pixel per point.
+    fn rasterize(&self, text: &AttributedText) -> Option<nsh_core::TextCoverage> {
+        let mut text = text.clone();
+        text.shadow = None;
+        for span in &mut text.spans {
+            span.style.color = nsh_core::Color(0x0000_00ff);
+        }
+        let engine = Self {
+            density: Density::new(1.0),
+            workers: Vec::new(),
+        };
+        let prepared = engine.prepare(&text).0?;
+        with_env(|env| {
+            let j = java();
+            let out = env.new_float_array(3)?;
+            let args: [jvalue; 2] = [
+                JValue::Object(prepared.as_obj()).as_jni(),
+                JValue::Object(&out).as_jni(),
+            ];
+            // SAFETY: matches the signature checked in `java::init`.
+            let alpha = unsafe {
+                env.call_static_method_unchecked(
+                    <&jni::objects::JClass<'_>>::from(j.text.as_obj()),
+                    j.text_rasterize,
+                    ReturnType::Array,
+                    &args,
+                )
+            }?
+            .l()?;
+            if alpha.is_null() {
+                return Ok(None);
+            }
+            let alpha = env.convert_byte_array(jni::objects::JByteArray::from(alpha))?;
+            let mut size = [0f32; 3];
+            env.get_float_array_region(&out, 0, &mut size)?;
+            let [width, height, baseline] = size;
+            Ok(Some(nsh_core::TextCoverage {
+                width: width as usize,
+                height: height as usize,
+                baseline,
+                scale: 1.0,
+                alpha,
+            }))
+        })
     }
 
     fn register_font(&self, data: &[u8]) -> Result<(), String> {

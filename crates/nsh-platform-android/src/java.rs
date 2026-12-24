@@ -17,6 +17,7 @@ pub(crate) struct Java {
     /// `com.longbridge.nsh.TextLayouts`: text typesetting (engine thread).
     pub(crate) text: GlobalRef,
     pub(crate) text_prepare: JStaticMethodID,
+    pub(crate) text_rasterize: JStaticMethodID,
     pub(crate) text_measure: JStaticMethodID,
     pub(crate) text_layout: JStaticMethodID,
     pub(crate) text_lines: JStaticMethodID,
@@ -133,7 +134,12 @@ pub(crate) fn init(vm: JavaVM) -> jni::errors::Result<()> {
         text_prepare: env.get_static_method_id(
             text_class,
             "prepare",
-            "(Ljava/lang/String;[I[F[Ljava/lang/String;IIIFFIFFF[FLjava/lang/String;IZFF)Ljava/lang/Object;",
+            "(Ljava/lang/String;[I[F[Ljava/lang/String;IIIFFIFFF[FLjava/lang/String;IZFFLjava/lang/String;)Ljava/lang/Object;",
+        )?,
+        text_rasterize: env.get_static_method_id(
+            text_class,
+            "rasterize",
+            "(Ljava/lang/Object;[F)[B",
         )?,
         text_measure: env.get_static_method_id(text_class, "measure", "(Ljava/lang/Object;F)J")?,
         text_layout: env.get_static_method_id(

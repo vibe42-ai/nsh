@@ -652,6 +652,7 @@ final class TabBarComponent implements NshComponent {
             // with an ellipsis where the indicator ends).
             if (badgeText != null) {
                 badge = new TextView(context);
+                TextLayouts.textPaint(badge.getPaint());
                 badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 badge.setBackground(badgePill);
                 FrameLayout.LayoutParams at;
@@ -686,6 +687,7 @@ final class TabBarComponent implements NshComponent {
             }
 
             label = new TextView(context);
+            TextLayouts.textPaint(label.getPaint());
             label.setText(title);
             label.setSingleLine(true);
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
