@@ -508,10 +508,8 @@ final class InputBox extends FrameLayout implements Node {
         edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, fontSizeDp * mounter.density);
         edit.setTextColor(color);
         edit.setLetterSpacing(TextLayouts.letterSpacing(letterSpacingDp, fontSizeDp));
-        if (locale != null) {
-            android.os.LocaleList locales = new android.os.LocaleList(java.util.Locale.forLanguageTag(locale));
-            if (!locales.equals(edit.getTextLocales())) edit.setTextLocales(locales);
-        }
+        android.os.LocaleList locales = TextLayouts.languages(locale);
+        if (!locales.equals(edit.getTextLocales())) edit.setTextLocales(locales);
         int horizontal = TextLayouts.horizontalGravity(align, rtl);
         edit.setGravity(horizontal | (multiline ? Gravity.TOP : Gravity.CENTER_VERTICAL));
         edit.setHint(placeholder);
@@ -556,7 +554,7 @@ final class InputBox extends FrameLayout implements Node {
         if (multiline) edit.setMaxLines(Integer.MAX_VALUE);
         setInputType(type);
         // After the input type: password types reset the typeface to monospace.
-        edit.setTypeface(TextLayouts.typeface(family, weight, italic));
+        edit.setTypeface(TextLayouts.typeface(family, weight, italic, locale));
         edit.setFontFeatureSettings(fontFeatures);
         setLineHeight(lineHeightDp * mounter.density);
         // The whole selection, not only its end: an update while the text is
@@ -600,7 +598,7 @@ final class InputBox extends FrameLayout implements Node {
                     edit.setTextIsSelectable(false);
                     setInputType(type);
                     // As above: a password type set again resets the typeface.
-                    edit.setTypeface(TextLayouts.typeface(family, weight, italic));
+                    edit.setTypeface(TextLayouts.typeface(family, weight, italic, locale));
                     edit.setMovementMethod(ArrowKeyMovementMethod.getInstance());
                     edit.setFocusableInTouchMode(true);
                     edit.setClickable(true);

@@ -18,6 +18,7 @@ pub(crate) struct Java {
     pub(crate) text: GlobalRef,
     pub(crate) text_prepare: JStaticMethodID,
     pub(crate) text_rasterize: JStaticMethodID,
+    pub(crate) text_faces: JStaticMethodID,
     pub(crate) text_measure: JStaticMethodID,
     pub(crate) text_layout: JStaticMethodID,
     pub(crate) text_lines: JStaticMethodID,
@@ -140,6 +141,11 @@ pub(crate) fn init(vm: JavaVM) -> jni::errors::Result<()> {
             text_class,
             "rasterize",
             "(Ljava/lang/Object;[F)[B",
+        )?,
+        text_faces: env.get_static_method_id(
+            text_class,
+            "faces",
+            "(Ljava/lang/Object;)[Ljava/lang/Object;",
         )?,
         text_measure: env.get_static_method_id(text_class, "measure", "(Ljava/lang/Object;F)J")?,
         text_layout: env.get_static_method_id(

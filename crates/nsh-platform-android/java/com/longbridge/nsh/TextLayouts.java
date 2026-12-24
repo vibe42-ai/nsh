@@ -10,6 +10,7 @@ import android.graphics.PorterDuff;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.text.LineBreaker;
+import android.os.LocaleList;
 import android.text.Layout;
 import android.text.PrecomputedText;
 import android.text.SpannableString;
@@ -139,17 +140,57 @@ final class TextLayouts {
         }
     }
 
-    /** Resolved typefaces by family, weight and italic. */
+    /** The last answer of {@link #languages}, and what it was for. */
+    private static final class Languages {
+        final String language;
+        final LocaleList user, all;
+
+        Languages(String language, LocaleList user, LocaleList all) {
+            this.language = language;
+            this.user = user;
+            this.all = all;
+        }
+    }
+
+    private static volatile Languages lastLanguages;
+
+    /**
+     * The languages text in {@code language} (a tag; null: not known) takes its fallback fonts and glyphs in, most
+     * preferred first: its own, then the user's. The first of them that says anything of a character decides, so
+     * ideographs in English text take the forms of the user's first Chinese, Japanese or Korean.
+     */
+    static LocaleList languages(String language) {
+        LocaleList user = LocaleList.getAdjustedDefault();
+        if (language == null) return user;
+        Languages last = lastLanguages;
+        if (last != null && last.language.equals(language) && last.user.equals(user)) return last.all;
+        // No language twice: a list with one is refused.
+        java.util.LinkedHashSet<Locale> all = new java.util.LinkedHashSet<>();
+        all.add(Locale.forLanguageTag(language));
+        for (int i = 0; i < user.size(); i++) all.add(user.get(i));
+        LocaleList list = new LocaleList(all.toArray(new Locale[0]));
+        lastLanguages = new Languages(language, user, list);
+        return list;
+    }
+
+    /** Resolved typefaces by family, weight and italic, and by the languages where they decide. */
     private static final HashMap<String, Typeface> RESOLVED = new HashMap<>();
 
-    /** The typeface of a family (registered, system or default) at a weight. */
+    /** The typeface of a family for text whose language is not known. */
     static Typeface typeface(String family, int weight, boolean italic) {
+        return typeface(family, weight, italic, null);
+    }
+
+    /** The typeface of a family (registered, system or default) at a weight, for text in {@code language}. */
+    static Typeface typeface(String family, int weight, boolean italic, String language) {
         String key = family + '/' + weight + (italic ? "i" : "");
+        // Any other family is the same font in every language; the paint's languages choose its fallbacks.
+        if (family != null && family.contains(CJK)) key += languages(language).toLanguageTags();
         synchronized (RESOLVED) {
             Typeface cached = RESOLVED.get(key);
             if (cached != null) return cached;
         }
-        Typeface resolved = resolve(family, weight, italic);
+        Typeface resolved = resolve(family, weight, italic, language);
         synchronized (RESOLVED) {
             RESOLVED.put(key, resolved);
         }
@@ -158,25 +199,27 @@ final class TextLayouts {
 
     /**
      * The typeface of a `fontFamily` list (`"Brand, 'Noto Sans SC', sans-serif"`):
-     * the first family Android has, registered, generic or installed. When
-     * that one is registered, the list's registered families after it are
-     * its fallbacks for the characters it lacks (Android 10+), before the
-     * system's.
+     * the first family Android has, registered, generic, installed or
+     * `ui-cjk`. When that one is registered or `ui-cjk`, the list's families
+     * of these two kinds after it are its fallbacks for the characters it
+     * lacks (Android 10+), before the system's.
      */
-    private static Typeface resolve(String family, int weight, boolean italic) {
+    private static Typeface resolve(String family, int weight, boolean italic, String language) {
         List<Family> names = families(family);
         for (int i = 0; i < names.size(); i++) {
-            Face face = registered(names.get(i).name, weight, italic);
-            if (face != null) {
-                Typeface chained = chained(face, names.subList(i + 1, names.size()), weight, italic);
+            Family name = names.get(i);
+            Face face = registered(name.name, weight, italic);
+            if (face != null || name.isCjk()) {
+                Typeface chained = chained(name, names.subList(i + 1, names.size()), weight, italic, language);
                 if (chained != null) return chained;
+                if (face == null) continue;
                 int nearest = face.nearest(weight);
                 Typeface typeface = face.variable() ? instance(face, nearest) : face.typeface;
                 // Exact faces are used as is; others are synthesized.
                 if (nearest == weight && face.italic == italic) return typeface;
                 return weighted(typeface, nearest, face.italic, weight, italic);
             }
-            Typeface base = installed(names.get(i));
+            Typeface base = installed(name);
             if (base != null) return weighted(base, 400, false, weight, italic);
         }
         return weighted(Typeface.DEFAULT, 400, false, weight, italic);
@@ -281,7 +324,14 @@ final class TextLayouts {
             this.name = name;
             this.quoted = quoted;
         }
+
+        boolean isCjk() {
+            return !quoted && name.equals(CJK);
+        }
     }
+
+    /** The system's font for Chinese, Japanese or Korean text in the text's language ({@code FamilyName::Cjk}). */
+    private static final String CJK = "ui-cjk";
 
     /** The registered face of `family` nearest to the weight and style, or null. */
     private static Face registered(String family, int weight, boolean italic) {
@@ -322,21 +372,21 @@ final class TextLayouts {
     }
 
     /**
-     * `primary` with the registered families of `rest` as its fallbacks,
-     * then the system's (the first generic family of `rest`, else
-     * sans-serif); null before Android 10, when there is nothing to chain
+     * `primary`, a registered family or `ui-cjk`, with those of `rest` as
+     * its fallbacks, then the system's (the first generic family of `rest`,
+     * else sans-serif); null before Android 10, when Android does not say
+     * what `ui-cjk` is, when there is nothing to chain to a registered one
      * (no such families and a sans-serif system fallback), or when a font
      * file does not load.
      */
-    private static Typeface chained(Face primary, List<Family> rest, int weight, boolean italic) {
-        if (android.os.Build.VERSION.SDK_INT < 29 || primary.file == null) return null;
-        List<Face> others = new ArrayList<>();
+    private static Typeface chained(Family primary, List<Family> rest, int weight, boolean italic, String language) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return null;
+        List<Family> others = new ArrayList<>();
         String system = "sans-serif";
         boolean generic = false;
         for (Family family : rest) {
-            Face face = registered(family.name, weight, italic);
-            if (face != null && face.file != null && face != primary) {
-                others.add(face);
+            if (family.isCjk() || registered(family.name, weight, italic) != null) {
+                if (!family.name.equals(primary.name)) others.add(family);
             } else if (!generic && !family.quoted) {
                 switch (family.name) {
                     case "monospace": case "ui-monospace": system = "monospace"; generic = true; break;
@@ -347,10 +397,15 @@ final class TextLayouts {
             }
         }
         // A trailing generic family still sets the system fallback.
-        if (others.isEmpty() && system.equals("sans-serif")) return null;
+        if (others.isEmpty() && system.equals("sans-serif") && !primary.isCjk()) return null;
         try {
-            Typeface.CustomFallbackBuilder builder = new Typeface.CustomFallbackBuilder(fontFamily(primary, weight));
-            for (Face face : others) builder.addCustomFallback(fontFamily(face, weight));
+            android.graphics.fonts.FontFamily first = fontFamily(primary, weight, italic, language);
+            if (first == null) return null;
+            Typeface.CustomFallbackBuilder builder = new Typeface.CustomFallbackBuilder(first);
+            for (Family family : others) {
+                android.graphics.fonts.FontFamily other = fontFamily(family, weight, italic, language);
+                if (other != null) builder.addCustomFallback(other);
+            }
             builder.setSystemFallback(system);
             builder.setStyle(new android.graphics.fonts.FontStyle(clamp(weight),
                     italic ? android.graphics.fonts.FontStyle.FONT_SLANT_ITALIC
@@ -359,6 +414,16 @@ final class TextLayouts {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** A registered family or `ui-cjk` as a font family of one font; null when Android does not say what `ui-cjk` is. */
+    @TargetApi(29)
+    private static android.graphics.fonts.FontFamily fontFamily(Family family, int weight, boolean italic,
+                                                                String language) throws java.io.IOException {
+        Face face = registered(family.name, weight, italic);
+        if (face != null) return fontFamily(face, weight);
+        if (android.os.Build.VERSION.SDK_INT < 31) return null;
+        return TextFaces.cjk(weighted(Typeface.DEFAULT, 400, false, weight, italic), languages(language));
     }
 
     /** A registered face at `weight` as a font family of one font (Android 10+). */
@@ -731,33 +796,49 @@ final class TextLayouts {
         return owner.length == 0 || owner[0].prepared == null ? l : owner[0].prepared.geometry(l);
     }
 
+    /** {@link TextFaces#of}; null before Android 12, which does not say what glyphs are drawn from. */
+    static Object[] faces(Object prepared) {
+        return android.os.Build.VERSION.SDK_INT < 31 ? null : TextFaces.of((Prepared) prepared);
+    }
+
     /**
      * What {@code prepared} draws on lines of its natural width, as the share of each pixel its glyphs cover, row by
-     * row with an em of room on every side; {@code out} is the pixels per row, the rows and how far the first line's
-     * baseline is below the top. Null when it is too large to draw.
+     * row with an em of room on every side; {@code out} is the pixels per row, the rows, how far the first line's
+     * baseline is below the top and the pixels per dp. Null when it is too large to draw.
      */
     static byte[] rasterize(Object prepared, float[] out) {
         Prepared p = (Prepared) prepared;
         StaticLayout l = p.layout(p.desired());
-        if (l.getLineCount() == 0) return null;
-        int room = (int) Math.ceil(p.paint.getTextSize());
-        int width = l.getWidth() + 2 * room, height = l.getHeight() + 2 * room;
-        if (width <= 0 || height <= 0 || (long) width * height > MAX_RASTER) return null;
-        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8);
+        float size = p.paint.getTextSize();
+        if (l.getLineCount() == 0 || !(size > 0)) return null;
+        // The canvas is enlarged and not the text, whose font and line stay those of its size.
+        float scale = Math.max(1, MIN_RASTER_EM / size);
+        double room = Math.ceil(size * scale), above = l.getLineBaseline(0) * scale;
+        // A baseline between two rows would be drawn on one of them.
+        double baseline = room + Math.ceil(above);
+        double width = Math.ceil(l.getWidth() * scale) + 2 * room;
+        double height = baseline + Math.ceil(l.getHeight() * scale - above) + room;
+        if (!(width * height <= MAX_RASTER)) return null;
+        Bitmap bitmap = Bitmap.createBitmap((int) width, (int) height, Bitmap.Config.ALPHA_8);
         Canvas canvas = new Canvas(bitmap);
-        canvas.translate(room, room);
+        canvas.translate((float) room, (float) (baseline - above));
+        canvas.scale(scale, scale);
         l.draw(canvas);
         // Copied whole, with any padding of its rows: a loop over the pixels takes a tenth of a second in an app that
         // has just started, whose code still runs interpreted.
         int stride = bitmap.getRowBytes();
-        byte[] alpha = new byte[stride * height];
+        byte[] alpha = new byte[stride * bitmap.getHeight()];
         bitmap.copyPixelsToBuffer(ByteBuffer.wrap(alpha));
-        bitmap.recycle();
         out[0] = stride;
-        out[1] = height;
-        out[2] = room + l.getLineBaseline(0);
+        out[1] = bitmap.getHeight();
+        out[2] = (float) baseline;
+        out[3] = p.density * scale;
+        bitmap.recycle();
         return alpha;
     }
+
+    /** The fewest pixels to an em in {@link #rasterize}: fewer, and thin strokes have no edges to measure. */
+    private static final float MIN_RASTER_EM = 96;
 
     /** The most pixels {@link #rasterize} draws: 32 ideographs at 512 px, with their room. */
     private static final int MAX_RASTER = 1 << 25;
@@ -770,8 +851,7 @@ final class TextLayouts {
         SpannableString s = new SpannableString(text);
         TextPaint paint = textPaint(new TextPaint());
         paint.density = density;
-        // The language decides the font of an ideograph; a text without one takes the user's.
-        if (locale != null) paint.setTextLocale(Locale.forLanguageTag(locale));
+        paint.setTextLocales(languages(locale));
         if ((shadowColor >>> 24) != 0) {
             // A zero radius would remove the shadow layer.
             paint.setShadowLayer(Math.max(0.01f, shadowRadius * density), shadowDx * density, shadowDy * density, shadowColor);
@@ -800,7 +880,7 @@ final class TextLayouts {
             float offset = floats[i * SPAN_FLOATS + 4] * density;
             // `verticalAlign` on the spans it is in: its baseline raised by it (negative: lowered).
             int shift = Math.round(floats[i * SPAN_FLOATS + 8] * density);
-            Typeface typeface = typeface(family, weight, (flags & ITALIC) != 0);
+            Typeface typeface = typeface(family, weight, (flags & ITALIC) != 0, locale);
             if (i == 0) {
                 // Base metrics (empty lines, ellipsis) follow the first run.
                 paint.setTextSize(size);
@@ -854,7 +934,7 @@ final class TextLayouts {
             int shift = Math.round(floats[i * SPAN_FLOATS + 8] * density);
             if (start >= end || shift == 0) continue;
             measure.setTypeface(typeface(ints[o + 6] >= 0 ? strings[ints[o + 6]] : null, ints[o + 2],
-                    (ints[o + 3] & ITALIC) != 0));
+                    (ints[o + 3] & ITALIC) != 0, locale));
             measure.setTextSize(floats[i * SPAN_FLOATS] * density);
             Paint.FontMetricsInt font = measure.getFontMetricsInt();
             shifts.add(new Object[] {new Shift(shift, font.ascent, font.descent), start, end});
@@ -863,7 +943,7 @@ final class TextLayouts {
         if (strutHeight > 0 && text.length() > 0) {
             // After the runs' line heights: it chooses last.
             float strutPx = strutSize * density;
-            measure.setTypeface(typeface(strutFamily, strutWeight, strutItalic));
+            measure.setTypeface(typeface(strutFamily, strutWeight, strutItalic, locale));
             measure.setTextSize(strutPx);
             Paint.FontMetricsInt font = measure.getFontMetricsInt();
             s.setSpan(new Strut(font.ascent, font.descent, strutHeight, strutPx, runs, runStarts, runEnds, runSizes),
