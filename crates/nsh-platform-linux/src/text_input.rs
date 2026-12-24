@@ -52,7 +52,10 @@ use nsh_core::{
     text_edit::clip_chars,
 };
 
-use crate::{surface::Surface, view::NshView};
+use crate::{
+    surface::Surface,
+    view::{NativeLine, NshView},
+};
 
 /// The widget that edits.
 #[derive(Clone)]
@@ -342,6 +345,7 @@ impl Ctx {
             return;
         };
         input.update_placeholder();
+        self.place_line(&input);
         // The field's text paints outside its bounds: see `NshView::changed`.
         view.changed();
         if input.applying.get() {
@@ -491,6 +495,18 @@ impl Ctx {
         self.focus_changed();
     }
 
+    /// Places a single-line editor again: where it goes follows the fonts of
+    /// its text.
+    fn place_line(&self, input: &InputState) {
+        let line = matches!(&*input.editor.borrow(), Editor::Line(_));
+        if line
+            && input.content.get().is_some()
+            && let Some(view) = self.view.upgrade()
+        {
+            place(&view, input);
+        }
+    }
+
     /// The input method's preedit text changed: empty when its
     /// composition ends (committed or cancelled).
     fn preedit_changed(&self, text: &str) {
@@ -508,6 +524,7 @@ impl Ctx {
         }
         *input.composition.borrow_mut() = Some(text.to_owned());
         input.set_composing(true);
+        self.place_line(&input);
         self.send_composition(true, text);
     }
 
@@ -538,6 +555,7 @@ impl Ctx {
             return;
         }
         input.set_composing(false);
+        self.place_line(&input);
         let c = self.clone();
         glib::idle_add_local_once(move || {
             let Some((_, view, input)) = c.get() else {
@@ -739,6 +757,49 @@ impl InputState {
         }
     }
 
+    /// Makes the editor and the placeholder draw their text as text views
+    /// do. Called before they are laid out, as GTK sets their Pango contexts
+    /// up again with their style.
+    pub(crate) fn draw_as_text(&self) {
+        let language = self.config.borrow().locale.map(crate::text::language);
+        self.draw_as_text_in(language.as_ref());
+    }
+
+    /// Whether that changed them.
+    fn draw_as_text_in(&self, language: Option<&gtk::pango::Language>) -> bool {
+        let set = |context: &gtk::pango::Context| crate::text::draw_as_text(context, language);
+        let mut changed = set(&self.placeholder.pango_context());
+        match &*self.editor.borrow() {
+            Editor::Line(text) => changed |= set(&text.pango_context()),
+            Editor::Area { view, .. } => {
+                changed |= set(&view.pango_context());
+                // Its lines are laid out in contexts of their own.
+                let (ltr, rtl) = (set(&view.ltr_context()), set(&view.rtl_context()));
+                if ltr || rtl {
+                    // They keep their heights until something that sets them
+                    // changes.
+                    let inside = view.pixels_inside_wrap();
+                    view.set_pixels_inside_wrap(inside + 1);
+                    view.set_pixels_inside_wrap(inside);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// The characters `line` shows, in no order: its text, or bullets for it,
+    /// and the input method's composition.
+    fn shown_text(&self, line: &gtk::Text) -> String {
+        let mut text = line.text().to_string();
+        // GTK's visibility of the text, not the widget's.
+        if !gtk::Text::is_visible(line) && !text.is_empty() {
+            text = line.invisible_char().into();
+        }
+        text.push_str(self.composition.borrow().as_deref().unwrap_or_default());
+        text
+    }
+
     /// The placeholder shows while there is no text, nor an input
     /// method's composition (GTK draws its preedit text outside the text).
     fn update_placeholder(&self) {
@@ -877,6 +938,8 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
     let placeholder = gtk::Label::new(None);
     placeholder.set_can_target(false);
     placeholder.set_visible(false);
+    // GTK gives no other widget the baseline it is allocated with.
+    placeholder.set_valign(gtk::Align::BaselineFill);
     placeholder.add_css_class("nsh-placeholder");
     let input = Rc::new(InputState {
         editor: RefCell::new(new_editor(false)),
@@ -1229,9 +1292,6 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
         gtk::TextDirection::Ltr
     };
     let xalign = xalign(config.align, config.rtl);
-    let pango_lang = config
-        .locale
-        .map(|locale| gtk::pango::Language::from_string(locale.as_str()));
     let (purpose, hints) = purpose(config);
     match &editor {
         Editor::Line(t) => {
@@ -1240,10 +1300,10 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
             t.set_invisible_char('•');
             t.set_editable(config.editable);
             t.set_alignment(xalign);
+            t.set_valign(gtk::Align::BaselineFill);
             t.set_input_purpose(purpose);
             t.set_input_hints(hints);
             t.set_direction(direction);
-            t.pango_context().set_language(pango_lang.as_ref());
         }
         Editor::Area { scroller, view } => {
             // A built-in bar of the app's takes the indicator's place.
@@ -1264,20 +1324,23 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
             view.set_input_purpose(purpose);
             view.set_input_hints(hints);
             view.set_direction(direction);
-            // GTK 4's GtkTextView builds private LTR/RTL Pango contexts and
-            // GtkTextLayout's add_text_attrs() does not forward GtkTextTag's
-            // language property to Pango for committed body runs, so only
-            // single-line GtkText and the placeholder GtkLabel shape by locale.
         }
     }
+    let language = config.locale.map(crate::text::language);
+    if input.draw_as_text_in(language.as_ref()) {
+        editor.widget().queue_resize();
+        input.placeholder.queue_resize();
+    }
     if let Editor::Area { view, .. } = &editor {
-        input.lines.borrow_mut().configure(view, &config.style);
+        input
+            .lines
+            .borrow_mut()
+            .configure(view, &config.style, language);
     }
     let label = &input.placeholder;
     label.set_label(&config.placeholder);
     label.set_xalign(xalign);
     label.set_direction(direction);
-    label.pango_context().set_language(pango_lang.as_ref());
     if config.multiline {
         label.set_yalign(0.0);
         label.set_wrap(true);
@@ -1289,7 +1352,8 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     }
 
-    let css = css(config);
+    let factor = input.lines.borrow().factor().filter(|_| config.multiline);
+    let css = css(config, factor);
     if *input.css.borrow() != css {
         input.provider.load_from_string(&css);
         *input.css.borrow_mut() = css;
@@ -1310,12 +1374,18 @@ fn report_scroll(surface: &Surface, view: &NshView, input: &InputState) {
     if !input.config.borrow().report_scroll {
         return;
     }
-    let Editor::Area { scroller, .. } = &*input.editor.borrow() else {
+    let Editor::Area {
+        scroller,
+        view: text,
+    } = &*input.editor.borrow()
+    else {
         return;
     };
     let v = scroller.vadjustment();
     let width = px(scroller.width() as f32);
-    let (offset, upper, page) = (v.value() as f32, v.upper() as f32, v.page_size() as f32);
+    let margins = f64::from(text.top_margin() + text.bottom_margin());
+    let offset = v.value() as f32;
+    let [upper, page] = [v.upper(), v.page_size()].map(|v| (v - margins).max(0.0) as f32);
     surface.control(|c| {
         c.input_scroll(
             view.id(),
@@ -1357,8 +1427,11 @@ fn auto_focus(input: &Rc<InputState>, editor: &Editor) {
     *input.auto_focus.borrow_mut() = Some((widget, handler));
 }
 
-/// Places the editor and the placeholder at the content box.
+/// Places the editor and the placeholder at the content box, their first
+/// lines on the baseline a text view has there: that of the main font,
+/// centered in the line, whatever fonts the characters come from.
 fn place(view: &NshView, input: &InputState) {
+    input.draw_as_text();
     let content = input.content.get().unwrap_or_else(|| {
         let f = view.state().frame;
         Bounds {
@@ -1375,33 +1448,73 @@ fn place(view: &NshView, input: &InputState) {
     if content.size.width.0 <= 0.0 || content.size.height.0 <= 0.0 {
         return;
     }
+    let config = input.config.borrow();
+    let font = crate::text::main_font_description(&config.style);
     let label = &input.placeholder;
+    let (left, top) = (content.origin.x, content.origin.y.0);
+    let (width, height) = (content.size.width, content.size.height.0);
+    let min = |w: &gtk::Widget, width: i32| w.measure(gtk::Orientation::Vertical, width).0 as f32;
     // The placeholder goes first: hosted widgets are drawn in order.
+    let place_label = |baseline: f32, min: f32| {
+        let ascent = placeholder_ascent(label, &font, &config, width.0 as i32);
+        view.set_native_text(
+            label,
+            Bounds {
+                origin: Point::new(left, Points(baseline - ascent)),
+                size: Size::new(width, Points(height.max(min))),
+            },
+            // A label takes the whole pixels of its line's ascent off the
+            // baseline it is given.
+            Some(NativeLine {
+                baseline: ascent,
+                allocated: ascent.max(0.0) as i32,
+            }),
+        );
+    };
     match &*input.editor.borrow() {
         Editor::Line(t) => {
-            // GTK centers one line in the field's height, as UIKit does;
-            // a box shorter than the line grows around its center.
-            let min = |w: &gtk::Widget| w.measure(gtk::Orientation::Vertical, -1).0 as f32;
-            let height = content
-                .size
-                .height
-                .0
-                .max(min(t.upcast_ref()))
-                .max(min(label.upcast_ref()));
-            let rect = Bounds {
-                origin: Point::new(
-                    content.origin.x,
-                    content.origin.y + (content.size.height - Points(height)) / 2.0,
-                ),
-                size: Size::new(content.size.width, Points(height)),
-            };
-            view.set_native(label, rect);
-            view.set_native(t, rect);
+            let main = font_line(t, &font, "Ag");
+            let baseline = top + centered(height, main);
+            place_label(baseline, min(label.upcast_ref(), -1));
+            let (ascent, line) = font_line(t, &font, &input.shown_text(t));
+            // GTK moves the line by whole pixels, and into the widget where
+            // it does not fit: the widget starts whole pixels above it and
+            // is as high as it needs.
+            let above = (baseline - ascent - top).max(0.0).floor();
+            let from = baseline - ascent - above;
+            let height = (top + height - from)
+                .max(above + line)
+                .max(min(t.upcast_ref(), -1));
+            view.set_native_text(
+                t,
+                Bounds {
+                    origin: Point::new(left, Points(from)),
+                    size: Size::new(width, Points(height)),
+                },
+                Some(NativeLine {
+                    baseline: above + ascent,
+                    allocated: (above + ascent.ceil()) as i32,
+                }),
+            );
         }
         Editor::Area {
             scroller,
             view: text,
         } => {
+            let (main, first) = {
+                let lines = input.lines.borrow();
+                (lines.main, lines.first_baseline())
+            };
+            let line_height = match config.style.line_height.0 {
+                h if h > 0.0 => h,
+                _ => main.1,
+            };
+            let baseline = top + centered(line_height, main);
+            place_label(baseline, min(label.upcast_ref(), width.0 as i32));
+            // What the text view draws outside its lines, it draws in its
+            // margins: it clips to its own box.
+            let margin = text.top_margin() as f32;
+            let height = height + 2.0 * margin;
             // GTK's text view leaves its adjustment as it is while it
             // animates a scroll to the caret, and a new line starts one
             // just before the core grows the box for it: the scroll would
@@ -1409,21 +1522,11 @@ fn place(view: &NshView, input: &InputState) {
             // Ending it lets the allocation coming for the new height set
             // the adjustment up again (and back to the top if everything
             // fits).
-            if scroller.height() as f32 != content.size.height.0
+            if scroller.height() as f32 != height.ceil()
                 && let Some(adjustment) = text.vadjustment()
             {
                 adjustment.set_value(adjustment.value());
             }
-            let width = content.size.width.0.max(0.0) as i32;
-            let height = label.measure(gtk::Orientation::Vertical, width).0 as f32;
-            let lift = placeholder_lift(text, label, &input.config.borrow(), width);
-            view.set_native(
-                label,
-                Bounds {
-                    origin: Point::new(content.origin.x, content.origin.y + Points(lift as f32)),
-                    size: Size::new(content.size.width, content.size.height.max(Points(height))),
-                },
-            );
             // A field that shows nothing (an editor's own text sink) may be
             // laid out smaller than a character and its line: scrolling to
             // its caret then never settles, and every input method update
@@ -1431,63 +1534,80 @@ fn place(view: &NshView, input: &InputState) {
             // at it, by a pixel. It gets room for a line of a character or
             // two (more would move its caret off the editor's), and leaves
             // the pointer to what is under it.
-            let invisible = {
-                let config = input.config.borrow();
-                config.caret_hidden && config.style.color.0 & 0xff == 0
-            };
+            let invisible = config.caret_hidden && config.style.color.0 & 0xff == 0;
             scroller.set_can_target(!invisible);
-            let content = if invisible {
+            let mut size = Size::new(width, Points(height));
+            if invisible {
                 let line = text.create_pango_layout(Some("Ag")).pixel_size().1
                     + text.pixels_above_lines()
                     + text.pixels_below_lines();
                 let line = line as f32;
+                size = Size::new(
+                    size.width.max(Points(line * 2.0)),
+                    size.height.max(Points(line + 2.0 + 2.0 * margin)),
+                );
+            }
+            view.set_native_text(
+                scroller,
                 Bounds {
-                    size: Size::new(
-                        content.size.width.max(Points(line * 2.0)),
-                        content.size.height.max(Points(line + 2.0)),
-                    ),
-                    ..content
-                }
-            } else {
-                content
-            };
-            view.set_native(scroller, content);
+                    origin: Point::new(left, Points(baseline - first - margin)),
+                    size,
+                },
+                Some(NativeLine {
+                    baseline: first + margin,
+                    allocated: -1,
+                }),
+            );
         }
     }
 }
 
 /// Gives a text view's lines the configured height, on one baseline.
 ///
-/// A text view ignores CSS's `line-height`, so the extra space goes around
-/// the text rather than in the line (the caret is as tall as the text
-/// between these pixels): above and below a paragraph, all of it between
-/// its wrapped parts. A fallback font (CJK in a Latin font) makes a line
+/// The extra space goes around the text rather than in the line, as CSS's
+/// `line-height` puts it (the caret is as tall as the text between these
+/// pixels): above and below a paragraph, all of it between its wrapped
+/// parts. Lines lower than the font take that `line-height`
+/// ([`LineBoxes::factor`]). A fallback font (CJK in a Latin font) makes a line
 /// taller and puts its baseline lower than the main font's, so with the same
 /// pixels the first such character typed would move the text down, and past
-/// a box of one line's height, which then scrolls to the caret. Such a
-/// paragraph has a tag of its own (a paragraph takes the pixels of its first
-/// character): a line height factor shrinks its runs around their centers
-/// until the baseline is the main font's, and pixels make up the height. A
-/// wrapped part of it without the fallback font shrinks too, and stands a
-/// little closer to its neighbours.
+/// a box of one line's height, which then scrolls to the caret. Its
+/// characters have a tag of their own: a line height factor sizes them
+/// around their center until they reach as high as the main font. What they
+/// still add to a line, its paragraph's tag takes off the pixels; so it does
+/// for the input method's composition, which takes no line height from GTK.
 #[derive(Default)]
 struct LineBoxes {
-    /// The text view and what the boxes were measured for.
-    measured: Option<(gtk::TextView, gtk::pango::FontDescription, i32)>,
+    /// The text view and what the boxes were measured for: the font, the
+    /// line height and the language.
+    measured: Option<(
+        gtk::TextView,
+        gtk::pango::FontDescription,
+        i32,
+        Option<gtk::pango::Language>,
+    )>,
     /// The main font's ascent and height.
     main: (f32, f32),
-    /// The tags of the paragraphs that do not have the main font's box.
-    tags: Vec<(ParagraphBox, gtk::TextTag)>,
+    /// The box of its lines.
+    line: LineBox,
+    /// The tags of what does not fit that box.
+    tags: Vec<(Fit, gtk::TextTag)>,
     /// The character range edited, until the buffer says it has changed.
     edited: Option<(i32, i32)>,
 }
 
 impl LineBoxes {
-    /// Measures the boxes for `style`, unless they are measured already.
-    fn configure(&mut self, view: &gtk::TextView, style: &ResolvedTextStyle) {
+    /// Measures the boxes for `style` in `language`, unless they are
+    /// measured already.
+    fn configure(
+        &mut self,
+        view: &gtk::TextView,
+        style: &ResolvedTextStyle,
+        language: Option<gtk::pango::Language>,
+    ) {
         let font = crate::text::main_font_description(style);
         let height = style.line_height.0.round() as i32;
-        let measured = (view.clone(), font, height);
+        let measured = (view.clone(), font, height, language);
         if self.measured.as_ref() == Some(&measured) {
             return;
         }
@@ -1496,12 +1616,30 @@ impl LineBoxes {
             table.remove(&tag);
         }
         self.main = font_line(view, &measured.1, "Ag");
-        let main = paragraph_box(height, self.main, self.main);
-        view.set_pixels_above_lines(main.above);
-        view.set_pixels_below_lines(main.below);
-        view.set_pixels_inside_wrap(main.above + main.below);
+        self.line = LineBox::new(height, self.main);
+        view.set_pixels_above_lines(self.line.above);
+        view.set_pixels_below_lines(self.line.below);
+        view.set_pixels_inside_wrap(self.line.above + self.line.below);
+        // Half of what the font has over its line is drawn outside it.
+        let over = match height {
+            1.. => ((self.main.1 - height as f32) / 2.0).max(0.0).ceil() as i32,
+            _ => 0,
+        };
+        view.set_top_margin(over);
+        view.set_bottom_margin(over);
         self.measured = Some(measured);
         self.apply(view, 0, view.buffer().line_count() - 1, "");
+    }
+
+    /// The line height factor of lines lower than the main font.
+    fn factor(&self) -> Option<f32> {
+        let factor = self.line.factor(self.main);
+        (self.measured.is_some() && factor != 1.0).then_some(factor)
+    }
+
+    /// Where the first line has its baseline.
+    fn first_baseline(&self) -> f32 {
+        self.line.above as f32 + self.line.ascent
     }
 
     /// Notes an edit of the characters from `start` to `end`.
@@ -1513,15 +1651,15 @@ impl LineBoxes {
         self.edited = Some((start, end));
     }
 
-    /// Gives the paragraphs `first` to `last` their boxes. `preedit` is the
-    /// input method's composition, shown in the caret's paragraph.
+    /// Fits the paragraphs `first` to `last` into their lines. `preedit` is
+    /// the input method's composition, shown in the caret's paragraph.
     fn apply(&mut self, view: &gtk::TextView, first: i32, last: i32, preedit: &str) {
-        let Some((_, font, height)) = self.measured.clone() else {
+        // Without a line height every line keeps the height of its fonts.
+        let Some((_, font, height @ 1.., _)) = self.measured.clone() else {
             return;
         };
         let buffer = view.buffer();
         let caret = buffer.iter_at_mark(&buffer.get_insert()).line();
-        let main = paragraph_box(height, self.main, self.main);
         for line in first..=last {
             let Some(start) = buffer.iter_at_line(line) else {
                 break;
@@ -1530,112 +1668,218 @@ impl LineBoxes {
             if !end.ends_line() {
                 end.forward_to_line_end();
             }
-            let mut text = buffer.text(&start, &end, true).to_string();
-            if line == caret {
-                text.push_str(preedit);
-            }
-            let metrics = if text.is_ascii() {
-                self.main
-            } else {
-                font_line(view, &font, &text)
-            };
-            let paragraph = paragraph_box(height, self.main, metrics);
             let mut next = start;
             next.forward_line();
             for (_, tag) in &self.tags {
                 buffer.remove_tag(tag, &start, &next);
             }
-            if paragraph != main {
-                buffer.apply_tag(&self.tag(&buffer, paragraph), &start, &next);
+            let mut text = buffer.text(&start, &end, true).to_string();
+            let typed = text.len();
+            if line == caret {
+                text.push_str(preedit);
+            }
+            if text.is_ascii() {
+                continue;
+            }
+            let mut sizes = Vec::new();
+            // Characters, counted along the runs.
+            let (mut byte, mut at) = (0, start);
+            for run in font_runs(view, &font, &text) {
+                let within = run.start.min(typed)..run.end.min(typed);
+                if !within.is_empty() {
+                    let chars = |bytes: std::ops::Range<usize>| {
+                        text.get(bytes).map_or(0, |t| t.chars().count()) as i32
+                    };
+                    at.forward_chars(chars(byte..within.start));
+                    let from = at;
+                    at.forward_chars(chars(within.clone()));
+                    byte = within.end;
+                    let factor = self.line.factor(run.size);
+                    if factor != self.line.factor(self.main) {
+                        buffer.apply_tag(&self.tag(&buffer, Fit::Run(factor)), &from, &at);
+                    }
+                    let (ascent, height) = run.size;
+                    sizes.push((ascent + (factor - 1.0) * height / 2.0, height * factor));
+                }
+                if run.end > typed {
+                    sizes.push(run.size);
+                }
+            }
+            let (above, below) = self.line.around(height, line_of(&sizes));
+            if (above, below) != (self.line.above, self.line.below) {
+                let tag = self.tag(&buffer, Fit::Paragraph { above, below });
+                buffer.apply_tag(&tag, &start, &next);
             }
         }
     }
 
-    /// The tag of `paragraph`.
-    fn tag(&mut self, buffer: &gtk::TextBuffer, paragraph: ParagraphBox) -> gtk::TextTag {
-        if let Some((_, tag)) = self.tags.iter().find(|(p, _)| *p == paragraph) {
+    /// The tag that does `fit`.
+    fn tag(&mut self, buffer: &gtk::TextBuffer, fit: Fit) -> gtk::TextTag {
+        if let Some((_, tag)) = self.tags.iter().find(|(f, _)| *f == fit) {
             return tag.clone();
         }
-        let tag = gtk::TextTag::builder()
-            .pixels_above_lines(paragraph.above)
-            .pixels_below_lines(paragraph.below)
-            .pixels_inside_wrap(paragraph.above + paragraph.below)
-            .build();
-        if paragraph.shrink != 1.0 {
-            tag.set_property("line-height", paragraph.shrink);
-        }
+        let tag = match fit {
+            Fit::Run(factor) => gtk::TextTag::builder().line_height(factor).build(),
+            Fit::Paragraph { above, below } => gtk::TextTag::builder()
+                .pixels_above_lines(above)
+                .pixels_below_lines(below)
+                .pixels_inside_wrap(above + below)
+                .build(),
+        };
         buffer.tag_table().add(&tag);
-        self.tags.push((paragraph, tag.clone()));
+        self.tags.push((fit, tag.clone()));
         tag
     }
 }
 
-/// The ascent and height of a line of `text` in `font`, with its fallback
-/// fonts.
-fn font_line(view: &gtk::TextView, font: &gtk::pango::FontDescription, text: &str) -> (f32, f32) {
-    let layout = view.create_pango_layout(Some(text));
-    layout.set_font_description(Some(font));
-    let pixels = |units: i32| units as f32 / gtk::pango::SCALE as f32;
-    (pixels(layout.baseline()), pixels(layout.size().1))
+/// A run of one font in a line.
+struct FontRun {
+    /// Its bytes in the line's text.
+    start: usize,
+    end: usize,
+    /// Its ascent and height.
+    size: (f32, f32),
 }
 
-/// What puts a paragraph's lines on the main font's baseline.
+/// The runs of a line of `text` in `font`, in the text's order: its own, and
+/// those in fallback fonts. An empty line has one, of no bytes.
+fn font_runs(
+    widget: &impl IsA<gtk::Widget>,
+    font: &gtk::pango::FontDescription,
+    text: &str,
+) -> Vec<FontRun> {
+    let layout = widget.create_pango_layout(Some(text));
+    layout.set_font_description(Some(font));
+    layout.set_single_paragraph_mode(true);
+    let pixels = |units: i32| units as f32 / gtk::pango::SCALE as f32;
+    let mut runs = Vec::new();
+    let mut iter = layout.iter();
+    let baseline = iter.baseline();
+    loop {
+        // The end of the line is a run without glyphs, the only one of an
+        // empty line.
+        let bytes = iter.run_readonly().map(|run| {
+            let item = run.item();
+            let start = item.offset().max(0) as usize;
+            (start, start + item.length().max(0) as usize)
+        });
+        if bytes.is_some() || runs.is_empty() {
+            let (_, size) = iter.run_extents();
+            let (start, end) = bytes.unwrap_or_default();
+            runs.push(FontRun {
+                start,
+                end,
+                size: (pixels(baseline - size.y()), pixels(size.height())),
+            });
+        }
+        if !iter.next_run() {
+            break;
+        }
+    }
+    runs.sort_by_key(|run| run.start);
+    runs
+}
+
+/// The ascent and height of a line of runs of `sizes`.
+fn line_of(sizes: &[(f32, f32)]) -> (f32, f32) {
+    let highest = |of: fn(&(f32, f32)) -> f32| sizes.iter().map(of).fold(0.0, f32::max);
+    let ascent = highest(|s| s.0);
+    (ascent, ascent + highest(|s| s.1 - s.0))
+}
+
+/// The ascent and height of a line of `text` ([`font_runs`]).
+fn font_line(
+    widget: &impl IsA<gtk::Widget>,
+    font: &gtk::pango::FontDescription,
+    text: &str,
+) -> (f32, f32) {
+    let runs = font_runs(widget, font, text);
+    line_of(&runs.iter().map(|run| run.size).collect::<Vec<_>>())
+}
+
+/// Where a line with `main`'s ascent and height has its baseline when it is
+/// centered in `height`.
+fn centered(height: f32, main: (f32, f32)) -> f32 {
+    (height - main.1) / 2.0 + main.0
+}
+
+/// How something in a text view fits into its line.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct ParagraphBox {
-    /// Pixels above and below its lines.
+enum Fit {
+    /// The line height factor of characters.
+    Run(f32),
+    /// The pixels around a paragraph's lines.
+    Paragraph { above: i32, below: i32 },
+}
+
+/// A text view's line of the main font, centered in the line height. Pixels
+/// are whole, rounded as the text view rounds its lines; the ascent is not,
+/// for the baselines of the fonts to meet exactly.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct LineBox {
+    /// Pixels above and below it.
     above: i32,
     below: i32,
-    /// The factor of its runs' heights.
-    shrink: f32,
+    /// How far it reaches above its baseline.
+    ascent: f32,
 }
 
-/// The box of a paragraph whose line has `metrics` (ascent, height) among
-/// lines `height` high of the `main` font: that font stands centered, with
-/// no pixels if it is taller. Pixels are whole,
-/// rounded as the text view rounds its lines (`pixel_size` rounds up); the
-/// shrinking is not, for the baselines to meet exactly.
-fn paragraph_box(height: i32, main: (f32, f32), metrics: (f32, f32)) -> ParagraphBox {
-    // Without a line height every line keeps the height of its fonts.
-    if height <= 0 {
-        return ParagraphBox {
-            above: 0,
-            below: 0,
-            shrink: 1.0,
-        };
+impl LineBox {
+    /// The line `height` high (0: as high as the font) of the font with the
+    /// ascent and height `main`.
+    fn new(height: i32, main: (f32, f32)) -> Self {
+        let tight = height > 0 && (height as f32) < main.1;
+        let spare = (height - main.1.round() as i32).max(0);
+        LineBox {
+            above: spare / 2,
+            below: spare - spare / 2,
+            ascent: if tight {
+                centered(height as f32, main)
+            } else {
+                main.0
+            },
+        }
     }
-    let baseline = ((height - main.1.round() as i32).max(0) / 2) as f32 + main.0;
-    // A run shrinks around its center, half of it off its ascent.
-    let excess = (metrics.0 - baseline).max(0.0);
-    let shrunk = (metrics.1 - 2.0 * excess).max(1.0);
-    let above = (baseline - metrics.0).max(0.0).round() as i32;
-    ParagraphBox {
-        above,
-        below: (height - above - shrunk.round() as i32).max(0),
-        shrink: shrunk / metrics.1.max(1.0),
+
+    /// The line height factor with which a font of `size` (ascent and
+    /// height) reaches as high as the line does: it grows and shrinks around
+    /// its center, half of it on its ascent.
+    fn factor(&self, size: (f32, f32)) -> f32 {
+        let factor = 1.0 + 2.0 * (self.ascent - size.0) / size.1.max(1.0);
+        if (factor - 1.0).abs() < 0.001 {
+            1.0
+        } else {
+            factor.max(0.05)
+        }
+    }
+
+    /// The pixels above and below a line of `size` among lines `height`
+    /// high.
+    fn around(&self, height: i32, size: (f32, f32)) -> (i32, i32) {
+        let above = (self.above as f32 + self.ascent - size.0).round().max(0.0) as i32;
+        (above, (height - above - size.1.round() as i32).max(0))
     }
 }
 
-/// How far to move a multiline placeholder for its first line to stand on
-/// the first typed line's baseline. A label's line with a fallback font
-/// (CJK in a Latin font) sits lower than the font's own: each run is
-/// centered in the line height around its own font, and the line starts at
-/// the highest of them. Measured from the config, as the label only takes
-/// the style sheet's font and line height on its next frame.
-fn placeholder_lift(
-    text: &gtk::TextView,
+/// How far below a placeholder's top its first line has its baseline. A
+/// label centers each run in the line height around its own font, so a
+/// fallback font (CJK in a Latin font) moves the line's. Measured from the
+/// config, as the label only takes the style sheet's font and line height on
+/// its next frame.
+fn placeholder_ascent(
     label: &gtk::Label,
+    font: &gtk::pango::FontDescription,
     config: &InputConfig,
     width: i32,
-) -> i32 {
-    let font = crate::text::main_font_description(&config.style);
-    let baseline = |layout: gtk::pango::Layout| {
-        layout.set_font_description(Some(&font));
-        layout.baseline() as f32 / gtk::pango::SCALE as f32
-    };
-    let typed = baseline(text.create_pango_layout(Some("Ag")));
+) -> f32 {
     let layout = label.create_pango_layout(Some(&config.placeholder));
+    layout.set_font_description(Some(font));
     layout.set_width(width.saturating_mul(gtk::pango::SCALE));
-    layout.set_wrap(gtk::pango::WrapMode::WordChar);
+    if config.multiline {
+        layout.set_wrap(gtk::pango::WrapMode::WordChar);
+    } else {
+        layout.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    }
     if config.style.line_height.0 > 0.0 {
         let attrs = gtk::pango::AttrList::new();
         attrs.insert(gtk::pango::AttrInt::new_line_height_absolute(
@@ -1643,7 +1887,7 @@ fn placeholder_lift(
         ));
         layout.set_attributes(Some(&attrs));
     }
-    (typed + text.pixels_above_lines() as f32 - baseline(layout)).round() as i32
+    layout.baseline() as f32 / gtk::pango::SCALE as f32
 }
 
 /// The horizontal alignment of the text (0: left, 1: right).
@@ -1665,7 +1909,9 @@ fn purpose(config: &InputConfig) -> (gtk::InputPurpose, gtk::InputHints) {
         (false, KeyboardType::Default) => gtk::InputPurpose::FreeForm,
         (false, KeyboardType::Number) => gtk::InputPurpose::Digits,
         (false, KeyboardType::Decimal | KeyboardType::Numeric) => gtk::InputPurpose::Number,
-        (false, KeyboardType::NumbersAndPunctuation | KeyboardType::AsciiCapable) => gtk::InputPurpose::FreeForm,
+        (false, KeyboardType::NumbersAndPunctuation | KeyboardType::AsciiCapable) => {
+            gtk::InputPurpose::FreeForm
+        }
         (false, KeyboardType::Email) => gtk::InputPurpose::Email,
         (false, KeyboardType::Phone) => gtk::InputPurpose::Phone,
         (false, KeyboardType::Url) => gtk::InputPurpose::Url,
@@ -1692,8 +1938,9 @@ fn purpose(config: &InputConfig) -> (gtk::InputPurpose, gtk::InputHints) {
 }
 
 /// The input's style sheet: GTK's decoration off (the view draws the
-/// node's), the font and colors of the config on.
-fn css(config: &InputConfig) -> String {
+/// node's), the font and colors of the config on, and the line height
+/// `factor` of a text view.
+fn css(config: &InputConfig, factor: Option<f32>) -> String {
     use std::fmt::Write;
     let s = &config.style;
     let css_color = |c| crate::decor::rgba(c).to_str().to_string();
@@ -1762,6 +2009,12 @@ fn css(config: &InputConfig) -> String {
             css,
             "label.nsh-placeholder {{ line-height: {}px; }}",
             s.line_height.0
+        );
+    }
+    if let Some(factor) = factor {
+        let _ = writeln!(
+            css,
+            "textview, textview > text {{ line-height: {factor}; }}"
         );
     }
     css
@@ -2172,28 +2425,37 @@ mod tests {
 
     #[test]
     fn line_boxes() {
-        let plain = |above, below| ParagraphBox {
-            above,
-            below,
-            shrink: 1.0,
+        let line = |height, main| {
+            let line = LineBox::new(height, main);
+            assert_eq!(line.around(height, main), (line.above, line.below));
+            line
         };
-        let main = (14.0, 18.0);
-        assert_eq!(paragraph_box(24, main, main), plain(3, 3));
-        assert_eq!(paragraph_box(25, main, main), plain(3, 4));
-        assert_eq!(paragraph_box(0, main, main), plain(0, 0));
-        assert_eq!(paragraph_box(12, main, main), plain(0, 0));
-        // No line height: nothing shrinks, whatever the font.
-        assert_eq!(paragraph_box(0, (16.0, 21.0), (20.0, 25.0)), plain(0, 0));
-        // A fallback font's taller line, shrunk onto the main font's baseline
-        // (17) and height: 25 high, its ascent 20, loses 3 on either side.
-        let tall = paragraph_box(24, (16.0, 21.0), (20.0, 25.0));
-        assert_eq!((tall.above, tall.below), (0, 5));
-        assert_eq!(tall.shrink, 19.0 / 25.0);
-        // One that leaves the baseline alone keeps its height.
-        assert_eq!(paragraph_box(30, (16.0, 21.0), (20.0, 25.0)), plain(0, 5));
-        // Fractions of a pixel count: the baselines meet exactly.
-        let tall = paragraph_box(24, (16.25, 21.0), (20.5, 25.0));
-        assert_eq!(tall.shrink, 18.5 / 25.0);
+        let pixels = |height| {
+            let line = line(height, (14.0, 18.0));
+            (line.above, line.below)
+        };
+        assert_eq!(
+            [24, 25, 18, 0].map(pixels),
+            [(3, 3), (3, 4), (0, 0), (0, 0)]
+        );
+        // A line lower than the font: it shrinks to it, centered.
+        let tight = LineBox::new(12, (14.0, 18.0));
+        assert_eq!((tight.above, tight.below, tight.ascent), (0, 0, 11.0));
+        assert_eq!((tight.factor((14.0, 18.0)) * 18.0).round(), 12.0);
+        // A fallback font's taller line, shrunk onto the main font's
+        // baseline: 25 high, its ascent 20, loses 4 on either side.
+        let main = line(24, (16.0, 21.0));
+        let height =
+            |main: LineBox, size: (f32, f32)| (main.factor(size) * size.1 * 100.0).round() / 100.0;
+        assert_eq!(height(main, (20.0, 25.0)), 17.0);
+        assert_eq!(main.factor((16.0, 21.0)), 1.0);
+        // Fractions of a pixel count, and a lower font grows.
+        let main = line(24, (16.25, 21.0));
+        assert_eq!(height(main, (20.5, 25.0)), 16.5);
+        assert_eq!(height(main, (14.0, 20.0)), 24.5);
+        // What is still higher than the line takes its pixels.
+        assert_eq!(line(26, (16.0, 21.0)).around(26, (17.0, 23.0)), (1, 2));
+        assert_eq!(line(24, (16.0, 21.0)).around(24, (20.0, 25.0)), (0, 0));
     }
 
     /// The caret is the font's height, centered in a line of the configured
@@ -2214,7 +2476,7 @@ mod tests {
             provider.load_from_string("textview { font-size: 15px; }");
             add_provider(&view, &provider);
             let mut lines = LineBoxes::default();
-            lines.configure(&view, &style);
+            lines.configure(&view, &style, None);
             let window = gtk::Window::new();
             window.set_child(Some(&view));
             window.present();
@@ -2249,31 +2511,20 @@ mod tests {
                 window.present();
                 crate::gtk_test::wait_until(|| view.height() > 0);
                 let mut lines = LineBoxes::default();
-                lines.configure(&view, &style);
+                lines.configure(&view, &style, None);
                 let font = crate::text::main_font_description(&style);
                 let buffer = view.buffer();
                 let mut set = |text: &str| {
                     buffer.set_text(text);
                     lines.apply(&view, 0, buffer.line_count() - 1, "");
                 };
-                // Where a line of `text` has its baseline with `shrink`.
-                let baseline = |text: &str, shrink: f32| {
-                    let layout = view.create_pango_layout(Some(text));
-                    layout.set_font_description(Some(&font));
-                    let attrs = gtk::pango::AttrList::new();
-                    attrs.insert(gtk::pango::AttrFloat::new_line_height(f64::from(shrink)));
-                    layout.set_attributes(Some(&attrs));
-                    layout.baseline() as f32 / gtk::pango::SCALE as f32
-                };
                 let height = || view.line_yrange(&buffer.start_iter()).1;
                 set("NSH");
                 assert!(crate::gtk_test::wait_until(|| height() == 24));
+                // Without a CJK font on the machine there is no fallback font
+                // to fit in.
                 let main = font_line(&view, &font, "Ag");
-                let centered = ((24 - main.1.round() as i32) / 2) as f32 + main.0;
-                // Without a CJK font on the machine no fallback font lowers the
-                // baseline, so there is nothing to keep still.
-                let fallback = font_line(&view, &font, "\u{7684}");
-                if paragraph_box(24, main, fallback).shrink == 1.0 {
+                if font_line(&view, &font, "\u{7684}").0 == main.0 {
                     window.destroy();
                     continue;
                 }
@@ -2284,20 +2535,20 @@ mod tests {
                         "{text} at {font_size}: {}",
                         height()
                     );
-                    let metrics = font_line(&view, &font, text);
-                    let shrink = paragraph_box(24, main, metrics).shrink;
-                    assert!(
-                        (baseline(text, shrink) - centered).abs() < 0.1,
-                        "{text} at {font_size}"
-                    );
                 }
-                // Only a paragraph with the fallback font takes its box.
-                set("NSH\n\u{7684}");
-                assert!(buffer.start_iter().tags().is_empty());
-                let second = buffer.iter_at_line(1).expect("a second line");
-                assert!(!second.tags().is_empty());
-                assert_eq!(view.line_yrange(&second).0, 24);
-                // Taking the character out takes its box back.
+                // Only the characters in the fallback font have a tag.
+                set("NSH \u{7684}\nNSH\n\u{7684}");
+                let tagged = |line, at| {
+                    let iter = buffer.iter_at_line_offset(line, at);
+                    !iter.expect("a character").tags().is_empty()
+                };
+                let of_first = [0, 3, 4].map(|at| tagged(0, at));
+                assert_eq!(of_first, [false, false, true]);
+                assert_eq!((tagged(1, 0), tagged(2, 0)), (false, true));
+                let third = buffer.iter_at_line(2).expect("a third line");
+                let at = || view.line_yrange(&third).0;
+                assert!(crate::gtk_test::wait_until(|| at() == 48), "{}", at());
+                // Taking the character out takes its tag back.
                 set("NSH");
                 assert!(buffer.start_iter().tags().is_empty());
                 // A composition in the fallback font counts, and ends.
@@ -2345,7 +2596,7 @@ mod tests {
                 ..Default::default()
             };
             let provider = gtk::CssProvider::new();
-            provider.load_from_string(&css(&config));
+            provider.load_from_string(&css(&config, None));
             add_provider(&view, &provider);
             let window = gtk::Window::new();
             window.set_child(Some(&view));
@@ -2454,13 +2705,13 @@ mod tests {
     fn input_font_features_override_variants_and_reset() {
         let mut config = InputConfig::default();
         config.style.font_variant = nsh_core::FontVariant(nsh_core::FontVariant::TABULAR_NUMS);
-        assert!(css(&config).contains("font-feature-settings: \"tnum\" 1;"));
+        assert!(css(&config, None).contains("font-feature-settings: \"tnum\" 1;"));
         config.style.font_feature_settings =
             nsh_core::FontFeatureSettings::parse("'tnum' 0, 'ss01' 3").unwrap();
-        assert!(css(&config).contains("font-feature-settings: \"ss01\" 3, \"tnum\" 0;"));
+        assert!(css(&config, None).contains("font-feature-settings: \"ss01\" 3, \"tnum\" 0;"));
         config.style.font_feature_settings = Default::default();
         config.style.font_variant = Default::default();
-        assert!(!css(&config).contains("font-feature-settings"));
+        assert!(!css(&config, None).contains("font-feature-settings"));
     }
 
     #[test]
@@ -2546,6 +2797,101 @@ mod tests {
                     "flush_in clears pending before idle (multiline={multiline})"
                 );
                 window.destroy();
+            }
+        });
+    }
+
+    /// A character in a fallback font (CJK here) leaves the letters before it
+    /// where they are, in a field of either kind and in its placeholder, also
+    /// in lines lower than the font.
+    #[test]
+    fn a_fallback_font_does_not_move_a_fields_text() {
+        use nsh_core::{Color, MountItem, ROOT_ID, ViewKind};
+
+        use crate::gtk_test::{apply, frame, run, show, surface, view, wait_until};
+
+        run(|| {
+            let bottom = |multiline: bool, line_height: f32, value: &str, placeholder: &str| {
+                let surface = surface();
+                let bounds = frame(0.0, 0.0, 160.0, line_height);
+                let config = InputConfig {
+                    multiline,
+                    placeholder: placeholder.into(),
+                    placeholder_color: Some(Color(0x0000_00ff)),
+                    style: ResolvedTextStyle {
+                        color: Color(0x0000_00ff),
+                        font_size: Points(20.0),
+                        line_height: Points(line_height),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                apply(
+                    &surface,
+                    &[
+                        MountItem::Create {
+                            id: 2,
+                            kind: ViewKind::Input,
+                        },
+                        MountItem::Insert {
+                            parent: ROOT_ID,
+                            child: 2,
+                            before: None,
+                        },
+                        MountItem::Frame {
+                            id: 2,
+                            frame: bounds,
+                        },
+                        MountItem::Input {
+                            id: 2,
+                            config: Box::new(config),
+                        },
+                        MountItem::InputContent {
+                            id: 2,
+                            content: bounds,
+                        },
+                        MountItem::InputValue {
+                            id: 2,
+                            text: value.into(),
+                            count: 0,
+                        },
+                    ],
+                );
+                let window = show(&surface);
+                let field = view(&surface, 2);
+                // The last row that the first letter's stem covers.
+                let last = || {
+                    let snapshot = gtk::Snapshot::new();
+                    let paintable = gtk::WidgetPaintable::new(Some(&field));
+                    paintable.snapshot(&snapshot, 160.0, f64::from(line_height));
+                    let node = snapshot.to_node()?;
+                    let area = gtk::graphene::Rect::new(0.0, 0.0, 6.0, line_height);
+                    let texture = window.renderer()?.render_texture(&node, Some(&area));
+                    let mut pixels = gtk::gdk::TextureDownloader::new(&texture);
+                    pixels.set_format(gtk::gdk::MemoryFormat::R8g8b8a8Premultiplied);
+                    let (bytes, stride) = pixels.download_bytes();
+                    let mut rows = bytes.chunks(stride);
+                    rows.rposition(|row| row.chunks(4).any(|p| p[3] > 127))
+                };
+                assert!(wait_until(|| last().is_some()));
+                let last = last();
+                window.destroy();
+                last
+            };
+            // On another line of a wrapped paragraph too.
+            let wrapped = "H H H H H H H H H H H H H H \u{7684}";
+            for multiline in [false, true] {
+                for line_height in [30.0, 20.0] {
+                    let latin = bottom(multiline, line_height, "H", "");
+                    if multiline {
+                        assert_eq!(bottom(true, line_height, wrapped, ""), latin);
+                    }
+                    for text in ["H\u{7684}", "H\u{1f389}"] {
+                        let of = format!("{text} in {line_height}, multiline: {multiline}");
+                        assert_eq!(bottom(multiline, line_height, text, ""), latin, "{of}");
+                        assert_eq!(bottom(multiline, line_height, "", text), latin, "{of}");
+                    }
+                }
             }
         });
     }

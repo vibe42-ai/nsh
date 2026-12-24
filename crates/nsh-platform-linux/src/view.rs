@@ -135,6 +135,17 @@ pub(crate) struct Native {
     pub(crate) widget: gtk::Widget,
     /// Where it goes.
     pub(crate) rect: Bounds<Points>,
+    /// Its first line of text, which stands on a device pixel.
+    pub(crate) line: Option<NativeLine>,
+}
+
+/// Where the first line of a native widget's text is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NativeLine {
+    /// Its baseline, below the widget's top.
+    pub(crate) baseline: f32,
+    /// The baseline to allocate the widget with, -1 for none.
+    pub(crate) allocated: i32,
 }
 
 /// Everything the mounter set on one view.
@@ -285,14 +296,14 @@ impl ViewState {
         }
         // Any change of its bounds damages the old and the new ones.
         let m = TEXT_OVERHANG + if phase { 1.0 / 64.0 } else { 0.0 };
+        let [left, top, right, bottom] = crate::text::overflow(self);
         snapshot.append_color(
             &gtk::gdk::RGBA::TRANSPARENT,
             &graphene::Rect::new(
-                -m,
-                -m,
-                self.frame.size.width.0 + 2.0 * m,
-                // Underlines below the line's descent reach under it.
-                self.frame.size.height.0 + 2.0 * m + crate::text::underline_overflow(self),
+                -m - left,
+                -m - top,
+                self.frame.size.width.0 + left + right + 2.0 * m,
+                self.frame.size.height.0 + top + bottom + 2.0 * m,
             ),
         );
     }
@@ -862,22 +873,27 @@ mod imp {
             }
             // The view's own content stays inside it, as a UIKit view's
             // drawing stays in its backing store: a cell the core has not
-            // placed yet (no frame) draws nothing.
+            // placed yet (no frame) draws nothing. Glyphs and underlines
+            // may reach past it.
             if !clip {
-                // Underlines below the line's descent may reach under it.
-                let below = crate::text::underline_overflow(&state);
+                let size = state.frame.size;
+                let [left, top, right, bottom] = if size.width.0 > 0.0 && size.height.0 > 0.0 {
+                    crate::text::overflow(&state)
+                } else {
+                    [0.0; 4]
+                };
                 snapshot.push_clip(&graphene::Rect::new(
-                    0.0,
-                    0.0,
-                    state.frame.size.width.0,
-                    state.frame.size.height.0 + below,
+                    -left,
+                    -top,
+                    size.width.0 + left + right,
+                    size.height.0 + top + bottom,
                 ));
             }
             crate::shader::draw(snapshot, &state);
             crate::gpu::draw(snapshot, &state);
-            crate::text::draw(snapshot, &state);
             // The surface's own scale, fractional ones included.
             let scale = inherited_scale(&obj, self.resized.borrow().is_some()) as f64;
+            crate::text::draw(snapshot, &state, scale as f32);
             crate::image::draw(snapshot, &state, scale as f32);
             if state.canvas.is_some() {
                 crate::canvas::draw(snapshot, &obj, &state, scale);
@@ -1047,7 +1063,11 @@ mod imp {
                 && state.scroll.as_ref().is_some_and(|s| s.mirrored))
             .then_some(state.frame.size.width.0);
             let natives: Vec<Native> = state.natives.clone();
+            let input = state.input.clone();
             drop(state);
+            if let Some(input) = input {
+                input.draw_as_text();
+            }
             let scale = inherited_scale(&self.obj(), self.resized.borrow().is_some());
             let _inherit = ScaleScope::enter(scale);
             let mut child = self.obj().first_child();
@@ -1057,13 +1077,20 @@ mod imp {
                 // with a queued resize (added, shown, restyled), and warns
                 // without one. It is cheap: an `NshView`'s is constant, and
                 // GTK caches a native's until its next queued resize.
-                if let Some(rect) = natives.iter().find(|n| n.widget == widget).map(|n| n.rect) {
-                    let t = placement(rect.origin.x.0, rect.origin.y.0, 1.0, None, scale);
+                if let Some(Native { rect, line, .. }) = natives.iter().find(|n| n.widget == widget)
+                {
+                    let y = rect.origin.y.0;
+                    let y = line.map_or(y, |line| {
+                        // Drawing rounds the baseline again: a hair above
+                        // the pixel's edge keeps a half from going past it.
+                        snap(y + line.baseline, scale) - line.baseline - 1.0 / 64.0
+                    });
+                    let t = placement(rect.origin.x.0, y, 1.0, None, scale);
                     widget.measure(gtk::Orientation::Horizontal, -1);
                     widget.allocate(
                         rect.size.width.0.ceil().max(0.0) as i32,
                         rect.size.height.0.ceil().max(0.0) as i32,
-                        -1,
+                        line.map_or(-1, |line| line.allocated),
                         Some(t),
                     );
                     continue;
@@ -1531,15 +1558,26 @@ impl NshView {
 
     /// Hosts `widget` at `rect` (or moves it there).
     pub(crate) fn set_native(&self, widget: &impl IsA<gtk::Widget>, rect: Bounds<Points>) {
+        self.set_native_text(widget, rect, None);
+    }
+
+    /// [`NshView::set_native`] for a widget whose text starts with `line`.
+    pub(crate) fn set_native_text(
+        &self,
+        widget: &impl IsA<gtk::Widget>,
+        rect: Bounds<Points>,
+        line: Option<NativeLine>,
+    ) {
         let widget = widget.as_ref();
         let was_draw_extra = self.uses_draw_extra();
         {
             let mut s = self.state_mut();
             match s.natives.iter_mut().find(|n| &n.widget == widget) {
-                Some(n) => n.rect = rect,
+                Some(n) => (n.rect, n.line) = (rect, line),
                 None => s.natives.push(Native {
                     widget: widget.clone(),
                     rect,
+                    line,
                 }),
             }
         }

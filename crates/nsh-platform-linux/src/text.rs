@@ -9,6 +9,11 @@
 //! is what is drawn. Hinted metrics and rounded glyph positions are off on
 //! both sides, so measuring is resolution-independent.
 //!
+//! Text looks as CoreText draws it: glyphs start at fractions of a device
+//! pixel (GSK keeps four phases a pixel) with their baseline on a whole one,
+//! outlines are not hinted, and their coverage is blended as it is
+//! ([`FontRendering`], [`drawing_font_map`]).
+//!
 //! Colors and decorations are not part of a layout: they are read from the
 //! drawn text's spans, per glyph cluster, so the core keeps a layout for a
 //! text that only differs in its colors
@@ -28,6 +33,8 @@ use nsh_core::{
     ResolvedTextStyle, Size, TextAlign, TextEngine, TextLayout, TextLine, TextPosition, TextSpan,
 };
 use rustc_hash::FxHashMap;
+
+mod coverage;
 
 use crate::view::{NshView, ViewState};
 
@@ -143,7 +150,11 @@ pub(crate) fn font_description(
         Some(family) => desc.set_family(&resolve_family(&family.name(), ui_family)),
         None => desc.set_family(ui_family),
     }
-    desc.set_weight(weight(style.font_weight));
+    // As it is: a variable family draws it on its `wght` axis, a static one
+    // in the face Fontconfig finds nearest.
+    desc.set_weight(pango::Weight::__Unknown(i32::from(
+        style.font_weight.clamp(1, 1000),
+    )));
     // Always set: a run's font attribute leaves unset fields to the
     // layout's base font, which is the first run's (an italic comment
     // first would make the whole text italic).
@@ -192,19 +203,22 @@ fn resolve_family(name: &str, ui: &str) -> String {
     out
 }
 
-/// Pango's weight nearest to a CSS weight.
-fn weight(w: u16) -> pango::Weight {
-    match (w + 50) / 100 {
-        0 | 1 => pango::Weight::Thin,
-        2 => pango::Weight::Ultralight,
-        3 => pango::Weight::Light,
-        4 => pango::Weight::Normal,
-        5 => pango::Weight::Medium,
-        6 => pango::Weight::Semibold,
-        7 => pango::Weight::Bold,
-        8 => pango::Weight::Ultrabold,
-        _ => pango::Weight::Heavy,
+/// The language Pango picks a text's fallback fonts and localized glyphs by.
+/// Fontconfig knows Chinese by region alone (`zh-cn`, `zh-tw`, `zh-hk`), so
+/// that a script subtag (`zh-Hant`) would match every Chinese font alike.
+pub(crate) fn language(locale: nsh_core::platform::Locale) -> pango::Language {
+    let tag = locale.as_str();
+    if locale.language() != "zh" {
+        return pango::Language::from_string(tag);
     }
+    let traditional = tag.contains("-Hant");
+    pango::Language::from_string(match locale.region() {
+        Some("HK" | "MO") if traditional || !tag.contains("-Hans") => "zh-hk",
+        Some("TW") if !tag.contains("-Hans") => "zh-tw",
+        _ if traditional => "zh-tw",
+        Some("SG") => "zh-sg",
+        _ => "zh-cn",
+    })
 }
 
 /// The UTF-16 offset of every byte offset of `text` that starts a
@@ -438,6 +452,8 @@ pub(crate) struct Prepared {
     /// fixed `lineHeight` (`None`: no fixed line height), and the root
     /// font's size.
     strut: Option<(f32, f32)>,
+    /// Its box above and below the baseline (Pango units).
+    strut_box: Option<(i32, i32)>,
     /// Byte offsets of the attachments' placeholders, in order, with how
     /// far the attachment's top is above the baseline
     /// (`TextAttachment::ascent`).
@@ -652,6 +668,28 @@ struct NaturalHeights {
     strut_box: Option<(i32, i32)>,
 }
 
+/// The first font `desc` resolves to for text in `language`: the one that is
+/// not a fallback.
+fn primary_font(
+    context: &pango::Context,
+    desc: &pango::FontDescription,
+    language: Option<&pango::Language>,
+) -> Option<pango::Font> {
+    let language = language.cloned().or_else(|| context.language());
+    let language = language.unwrap_or_else(|| pango::Language::from_string("en"));
+    let fonts = context.load_fontset(desc, &language)?;
+    let mut primary = None;
+    fonts.foreach(|_, font| {
+        primary = Some(font.clone());
+        true
+    });
+    primary
+}
+
+/// A font description and the language of its text, which a family may
+/// resolve to another face by (`None`: the process's).
+type FontInLanguage = (pango::FontDescription, Option<pango::Language>);
+
 /// The text engine of one engine thread.
 pub(crate) struct PangoTextEngine {
     font_map: pango::FontMap,
@@ -662,8 +700,8 @@ pub(crate) struct PangoTextEngine {
     ui_family: Arc<str>,
     fonts: RefCell<FxHashMap<(pango::Font, u32), Arc<FontInfo>>>,
     /// The ascent and descent (Pango units) of each font description's
-    /// primary face, by its string.
-    line_heights: RefCell<FxHashMap<pango::FontDescription, (i32, i32)>>,
+    /// primary face.
+    line_heights: RefCell<FxHashMap<FontInLanguage, (i32, i32)>>,
     /// Spare layouts made with `ltr` and with `rtl`.
     ltr_pool: Rc<LayoutPool>,
     rtl_pool: Rc<LayoutPool>,
@@ -808,12 +846,56 @@ fn natural_line_heights(
     layout.set_attributes(Some(attrs));
 }
 
+/// How much further its ellipsis alone makes the line at `iter` reach above
+/// and below the baseline (Pango units), to be taken off its box.
+///
+/// Pango makes an ellipsis in the font of the text it stands for, after it
+/// has moved the line's runs: it misses the rise that keeps a font of other
+/// proportions on the paragraph's box ([`natural_line_heights`]). The line's
+/// box is that of its other runs, and of `strut` (above and below).
+fn ellipsis_growth(iter: &mut pango::LayoutIter, strut: Option<(i32, i32)>) -> (i32, i32) {
+    let is_ellipsis =
+        |run: &pango::GlyphItem| run.item().analysis().flags() & ANALYSIS_FLAG_IS_ELLIPSIS != 0;
+    let line = iter.line_readonly();
+    if !line.is_some_and(|line| line.runs().iter().any(is_ellipsis)) {
+        return (0, 0);
+    }
+    let baseline = iter.baseline();
+    let around = |r: &pango::Rectangle| (baseline - r.y(), r.y() + r.height() - baseline);
+    let mut own = strut;
+    let mut runs = iter.clone();
+    // Up to the empty run that ends the line.
+    while let Some(run) = runs.run_readonly() {
+        if !is_ellipsis(&run) {
+            let (above, below) = around(&runs.run_extents().1);
+            // Pango spreads the line height evenly around the run's box
+            // (not in the run's extents).
+            let attrs = run.item().analysis().extra_attrs();
+            let height = attrs
+                .iter()
+                .filter(|a| a.type_() == pango::AttrType::AbsoluteLineHeight)
+                .find_map(|a| a.downcast_ref::<pango::AttrInt>())
+                .map_or(above + below, |a| a.value());
+            let above = above + (height - above - below) / 2;
+            let (up, down) = own.unwrap_or((above, height - above));
+            own = Some((up.max(above), down.max(height - above)));
+        }
+        if !runs.next_run() {
+            break;
+        }
+    }
+    let (above, below) = around(&iter.line_extents().1);
+    own.map_or((0, 0), |(up, down)| {
+        ((above - up).max(0), (below - down).max(0))
+    })
+}
+
 /// How glyphs are rasterized and measured: NSH's defaults, or the
 /// desktop's choices when it asks for manual font rendering, as GTK's own
 /// text does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FontRendering {
-    /// The hint style drawn glyphs use.
+    /// The hint style drawn glyphs use (`None`: their outlines as they are).
     pub(crate) hint_style: pangocairo::cairo::HintStyle,
     pub(crate) antialias: pangocairo::cairo::Antialias,
     /// Hinted metrics with whole-pixel glyph positions (in layout too).
@@ -821,11 +903,11 @@ pub(crate) struct FontRendering {
 }
 
 impl Default for FontRendering {
-    /// Slight hinting, gray antialiasing and unhinted metrics, so advances
-    /// do not depend on the pixel grid.
+    /// No hinting, gray antialiasing and unhinted metrics: neither glyphs
+    /// nor advances depend on the pixel grid.
     fn default() -> Self {
         FontRendering {
-            hint_style: pangocairo::cairo::HintStyle::Slight,
+            hint_style: pangocairo::cairo::HintStyle::None,
             antialias: pangocairo::cairo::Antialias::Gray,
             hint_metrics: false,
         }
@@ -845,23 +927,79 @@ fn font_rendering() -> FontRendering {
 /// before an engine starts. With `gtk-font-rendering=manual` GTK draws
 /// its text with `gtk-xft-hintstyle`, `gtk-xft-antialias` and
 /// `gtk-hint-font-metrics`, and so does NSH; otherwise (automatic) NSH
-/// keeps its defaults.
+/// keeps its defaults, but for antialiasing turned off in a desktop whose
+/// GTK has no such mode.
 pub(crate) fn read_font_rendering() {
     let rendering = gtk::Settings::default()
         .map(|s| font_rendering_from(&s))
         .unwrap_or_default();
     *FONT_RENDERING.lock().unwrap_or_else(|e| e.into_inner()) = Some(rendering);
+    // Before GTK's own widgets (inputs) load a font from it.
+    drawing_font_map();
+}
+
+/// The main thread's font map, GTK's own, set to draw glyphs as
+/// [`font_rendering`] says. Unhinted outlines are the font map's to ask for,
+/// not a context's: see [`font_options`].
+pub(crate) fn drawing_font_map() -> pango::FontMap {
+    thread_local! {
+        /// The map set up, and whether its fonts are unhinted.
+        static SET_UP: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+    }
+    let map = pangocairo::FontMap::default();
+    let ptr: *mut pango::ffi::PangoFontMap = map.to_glib_none().0;
+    let unhinted = font_rendering().hint_style == pangocairo::cairo::HintStyle::None;
+    // Setting it drops the map's fonts and lays GTK's text out again.
+    if SET_UP.replace((ptr as usize, unhinted)) != (ptr as usize, unhinted) {
+        set_unhinted(&map, unhinted);
+    }
+    map
+}
+
+/// Makes the fonts `map` loads from now on draw their outlines unhinted, or
+/// as their contexts ask, unless a Fontconfig rule of the user's sets
+/// `hinting`.
+fn set_unhinted(map: &pango::FontMap, unhinted: bool) {
+    unsafe extern "C" fn no_hinting(pattern: *mut c_void, _: *mut c_void) {
+        const FC_RESULT_NO_MATCH: std::ffi::c_int = 1;
+        let mut hinting = 0;
+        // SAFETY: Pango hands its live pattern; the out pointer is a local
+        // and the object names are NUL-terminated.
+        unsafe {
+            if fontconfig::FcPatternGetBool(pattern, c"hinting".as_ptr(), 0, &mut hinting)
+                == FC_RESULT_NO_MATCH
+            {
+                fontconfig::FcPatternAddBool(pattern, c"hinting".as_ptr(), 0);
+            }
+        }
+    }
+    let Some(ptr) = fc_font_map(map) else { return };
+    let substitute: fontconfig::Substitute = no_hinting;
+    // SAFETY: a live PangoFcFontMap (checked); the function has no data.
+    unsafe {
+        fontconfig::pango_fc_font_map_set_default_substitute(
+            ptr,
+            unhinted.then_some(substitute),
+            std::ptr::null_mut(),
+            None,
+        );
+    }
 }
 
 fn font_rendering_from(settings: &gtk::Settings) -> FontRendering {
     use gtk::prelude::ObjectExt;
     use pangocairo::cairo::{Antialias, HintStyle};
     let mut rendering = FontRendering::default();
-    let manual = settings.find_property("gtk-font-rendering").is_some()
-        && gtk::glib::EnumValue::from_value(&settings.property_value("gtk-font-rendering"))
-            .is_some_and(|(_, v)| v.nick() == "manual");
-    if !manual {
+    // GSK draws grayscale coverage only: subpixel stays gray, as in GTK.
+    if settings.property::<i32>("gtk-xft-antialias") == 0 {
+        rendering.antialias = Antialias::None;
+    }
+    if settings.find_property("gtk-font-rendering").is_none() {
         return rendering;
+    }
+    let mode = settings.property_value("gtk-font-rendering");
+    if gtk::glib::EnumValue::from_value(&mode).is_none_or(|(_, v)| v.nick() != "manual") {
+        return FontRendering::default();
     }
     if settings.property::<i32>("gtk-xft-hinting") == 0 {
         rendering.hint_style = HintStyle::None;
@@ -874,10 +1012,6 @@ fn font_rendering_from(settings: &gtk::Settings) -> FontRendering {
             _ => rendering.hint_style,
         };
     }
-    // GSK draws grayscale coverage only: subpixel stays gray, as in GTK.
-    if settings.property::<i32>("gtk-xft-antialias") == 0 {
-        rendering.antialias = Antialias::None;
-    }
     if settings.find_property("gtk-hint-font-metrics").is_some() {
         rendering.hint_metrics = settings.property::<bool>("gtk-hint-font-metrics");
     }
@@ -886,6 +1020,12 @@ fn font_rendering_from(settings: &gtk::Settings) -> FontRendering {
 
 /// Font options of a context. Layout (`draw` false) is unhinted unless
 /// metrics are hinted, so measuring stays resolution-independent by default.
+///
+/// GSK tells how to place glyphs by the hint style: at quarters of a pixel
+/// across and on whole pixels down for any style but none, which it draws at
+/// quarters down too, smearing baselines over two rows. So text drawn
+/// unhinted asks for slight hinting here, and its font map takes the hinting
+/// out ([`set_unhinted`]): cairo then loads the outlines as they are.
 fn font_options(rendering: FontRendering, draw: bool) -> Option<pangocairo::cairo::FontOptions> {
     use pangocairo::cairo::{HintMetrics, HintStyle};
     let mut options = pangocairo::cairo::FontOptions::new().ok()?;
@@ -894,10 +1034,10 @@ fn font_options(rendering: FontRendering, draw: bool) -> Option<pangocairo::cair
     } else {
         HintMetrics::Off
     });
-    options.set_hint_style(if draw || rendering.hint_metrics {
-        rendering.hint_style
-    } else {
-        HintStyle::None
+    options.set_hint_style(match rendering.hint_style {
+        HintStyle::None if draw => HintStyle::Slight,
+        style if draw || rendering.hint_metrics => style,
+        _ => HintStyle::None,
     });
     options.set_antialias(rendering.antialias);
     Some(options)
@@ -905,12 +1045,38 @@ fn font_options(rendering: FontRendering, draw: bool) -> Option<pangocairo::cair
 
 fn context(font_map: &pango::FontMap, rendering: FontRendering, draw: bool) -> pango::Context {
     let context = font_map.create_context();
+    set_font_rendering(&context, rendering, draw);
+    context
+}
+
+fn set_font_rendering(context: &pango::Context, rendering: FontRendering, draw: bool) {
+    // Neither changes the context (nor lays its text out again) when it is
+    // set already.
     pangocairo::functions::context_set_font_options(
-        &context,
+        context,
         font_options(rendering, draw).as_ref(),
     );
     context.set_round_glyph_positions(rendering.hint_metrics);
-    context
+}
+
+/// A context of the main thread that lays text out as the text engine does
+/// and draws it as text views do.
+pub(crate) fn drawing_context() -> pango::Context {
+    context(&drawing_font_map(), font_rendering(), true)
+}
+
+/// Makes a GTK widget's `context` draw text in `language` as
+/// [`drawing_context`]; whether that changed it. GTK sets its widgets' up
+/// again with their style: before 4.16 with whole-pixel advances and the
+/// desktop's hinting at a scale of 1, whatever the settings say.
+pub(crate) fn draw_as_text(context: &pango::Context, language: Option<&pango::Language>) -> bool {
+    let serial = context.serial();
+    drawing_font_map();
+    set_font_rendering(context, font_rendering(), true);
+    if context.language().as_ref() != language {
+        context.set_language(language);
+    }
+    context.serial() != serial
 }
 
 /// `PangoLogAttr::is_line_break` and `is_mandatory_break`: the first two
@@ -945,8 +1111,6 @@ unsafe fn log_attrs(layout: &pango::Layout) -> &[u32] {
 }
 
 impl PangoTextEngine {
-    /// Ascent and descent of the font `desc` names (its primary face,
-    /// not fallbacks), in Pango units; cached.
     /// The metrics of the font around attachment `a` of `text` (its
     /// placeholder's), which its `verticalAlign` places it against.
     fn attachment_font(
@@ -959,10 +1123,10 @@ impl PangoTextEngine {
             .span_at(a.index)
             .map_or_else(Default::default, |s| s.style);
         let desc = font_description(&style, &self.ui_family);
-        let (ascent, descent) = self.natural_metrics(context, &desc);
+        let lang = text.locale.map(language);
+        let (ascent, descent) = self.natural_metrics(context, &desc, lang.as_ref());
         let size = style.font_size.0;
-        let x = context
-            .load_font(&desc)
+        let x = primary_font(context, &desc, lang.as_ref())
             .map_or(size * X_HEIGHT, |f| cap_and_x_height(&f, size).1);
         nsh_core::FontExtent::new(
             Points(from_pango(ascent)),
@@ -971,17 +1135,26 @@ impl PangoTextEngine {
         )
     }
 
+    /// Ascent and descent of the font `desc` names for text in `language`
+    /// (its primary face, not fallbacks), in Pango units; cached.
     fn natural_metrics(
         &self,
         context: &pango::Context,
         desc: &pango::FontDescription,
+        language: Option<&pango::Language>,
     ) -> (i32, i32) {
-        if let Some(&m) = self.line_heights.borrow().get(desc) {
+        let key = (desc.clone(), language.cloned());
+        if let Some(&m) = self.line_heights.borrow().get(&key) {
             return m;
         }
-        let metrics = context.metrics(Some(desc), None);
+        // The context's own metrics are the tallest of the fonts a sample of
+        // the language takes, so that a line's baseline would move with it.
+        let metrics = match primary_font(context, desc, language) {
+            Some(font) => font.metrics(language),
+            None => context.metrics(Some(desc), language),
+        };
         let m = (metrics.ascent(), metrics.descent());
-        self.line_heights.borrow_mut().insert(desc.clone(), m);
+        self.line_heights.borrow_mut().insert(key, m);
         m
     }
 
@@ -1529,6 +1702,8 @@ impl TextEngine for PangoTextEngine {
             }
             None => pango::Layout::new(context),
         };
+        let lang = text.locale.map(language);
+        let lang = lang.as_ref();
         layout.set_text(s);
         layout.set_wrap(pango::WrapMode::WordChar);
         // Paragraph directions from their content (unless set); lines are
@@ -1562,7 +1737,7 @@ impl TextEngine for PangoTextEngine {
         let mut strut_box = None;
         let strut = if root_height > 0 {
             let desc = font_description(&root_strut, &self.ui_family);
-            let (ascent, descent) = self.natural_metrics(context, &desc);
+            let (ascent, descent) = self.natural_metrics(context, &desc, lang);
             let up = ascent + (root_height - ascent - descent) / 2;
             strut_box = Some((up, root_height - up));
             Some((from_pango(up), root_strut.font_size.0))
@@ -1635,7 +1810,7 @@ impl TextEngine for PangoTextEngine {
                     from = from.max(b);
                 }
             } else {
-                let (ascent, descent) = self.natural_metrics(context, &desc);
+                let (ascent, descent) = self.natural_metrics(context, &desc, lang);
                 natural.push((start, end, ascent, descent));
             }
             use std::fmt::Write;
@@ -1680,7 +1855,7 @@ impl TextEngine for PangoTextEngine {
                 .map_or_else(Default::default, |s| s.style);
             let reserve = |style: &ResolvedTextStyle, height: f32| {
                 let desc = font_description(style, &self.ui_family);
-                let (ascent, descent) = self.natural_metrics(context, &desc);
+                let (ascent, descent) = self.natural_metrics(context, &desc, lang);
                 let height = to_pango(height);
                 let above = ascent + (height - ascent - descent) / 2;
                 (above, height - above)
@@ -1709,9 +1884,8 @@ impl TextEngine for PangoTextEngine {
             attachments.push((start as u32, top.0));
             attachment_extents.push((a.index, a.width.0));
         }
-        if let Some(locale) = text.locale {
-            let lang = pango::Language::from_string(locale.as_str());
-            attrs.insert(pango::AttrLanguage::new(&lang));
+        if let Some(lang) = lang {
+            attrs.insert(pango::AttrLanguage::new(lang));
         }
         layout.set_attributes(Some(&attrs));
         let base = ((!s.is_ascii() && (!natural.is_empty() || strut_box.is_some()))
@@ -1745,6 +1919,7 @@ impl TextEngine for PangoTextEngine {
             layout,
             utf16: utf16_offsets(s),
             strut,
+            strut_box,
             attachments,
             attachment_extents,
             max_lines: text.max_lines,
@@ -1796,13 +1971,19 @@ impl TextEngine for PangoTextEngine {
             return Size::new(Points(width), Points(from_pango(bottom)));
         }
         let mut iter = prepared.layout.iter();
+        let ellipsized = prepared.layout.is_ellipsized();
+        let mut grown = 0;
         for n in 0..shown {
             if n > 0 && !iter.next_line() {
                 break;
             }
             let (_, logical) = iter.line_extents();
             width = width.max(logical.width());
-            bottom = iter.line_yrange().1;
+            if ellipsized {
+                let (above, below) = ellipsis_growth(&mut iter, prepared.strut_box);
+                grown += above + below;
+            }
+            bottom = iter.line_yrange().1 - grown;
         }
         let mut width = from_pango(width).ceil();
         if let Some(max) = max_width
@@ -1939,6 +2120,9 @@ impl TextEngine for PangoTextEngine {
             }
         }
         let mut iter = layout.iter();
+        let ellipsized = layout.is_ellipsized();
+        // How much the lines above grew by their ellipses.
+        let mut grown = 0;
         for n in 0..if fast.is_some() { 0 } else { shown } {
             if n > 0 && !iter.next_line() {
                 break;
@@ -1948,7 +2132,17 @@ impl TextEngine for PangoTextEngine {
             };
             let (_, logical) = iter.line_extents();
             let (top, bottom) = iter.line_yrange();
-            let baseline = from_pango(iter.baseline());
+            let (above, below) = if ellipsized {
+                ellipsis_growth(&mut iter, prepared.strut_box)
+            } else {
+                (0, 0)
+            };
+            let ascender = from_pango(iter.baseline() - logical.y() - above);
+            let descender = from_pango(logical.y() + logical.height() - iter.baseline() - below);
+            let top = top - grown;
+            let baseline = from_pango(iter.baseline() - grown - above);
+            grown += above + below;
+            let bottom = bottom - grown;
             let first = out.runs.len();
             let mut x = from_pango(logical.x()) + dx;
             // Cap and x height of the line's largest font.
@@ -2048,8 +2242,8 @@ impl TextEngine for PangoTextEngine {
                     y: Points(top),
                     width: Points(from_pango(logical.width()) - freed),
                     height: Points(bottom - top),
-                    ascender: Points(baseline - from_pango(logical.y())),
-                    descender: Points(from_pango(logical.y() + logical.height()) - baseline),
+                    ascender: Points(ascender),
+                    descender: Points(descender),
                     cap_height: Points(cap_height),
                     x_height: Points(x_height),
                 },
@@ -2127,6 +2321,14 @@ impl TextEngine for PangoTextEngine {
         }
     }
 
+    fn rasterize(&self, text: &AttributedText) -> Option<nsh_core::TextCoverage> {
+        // Small text in as many pixels as large: strokes thinner than a
+        // pixel have no edges to measure.
+        let size = text.spans.first()?.style.font_size.0;
+        let scale = (96.0 / size).clamp(1.0, 16.0);
+        coverage::first_line(&self.prepare(text).layout, scale)
+    }
+
     fn register_font(&self, data: &[u8]) -> Result<(), String> {
         let font = parse_font(data)?;
         let has_family = family_names(&font).next().is_some();
@@ -2145,6 +2347,7 @@ impl TextEngine for PangoTextEngine {
         self.ltr.changed();
         self.rtl.changed();
         self.fonts.borrow_mut().clear();
+        self.line_heights.borrow_mut().clear();
         Ok(())
     }
 }
@@ -2182,6 +2385,17 @@ mod fontconfig {
             buffer: *const u8,
             complain: c_int,
         ) -> c_int;
+        pub(super) fn FcPatternAddBool(
+            pattern: *mut c_void,
+            object: *const c_char,
+            value: c_int,
+        ) -> c_int;
+        pub(super) fn FcPatternGetBool(
+            pattern: *mut c_void,
+            object: *const c_char,
+            n: c_int,
+            value: *mut c_int,
+        ) -> c_int;
         pub(super) fn FcPatternGetString(
             pattern: *mut c_void,
             object: *const c_char,
@@ -2189,6 +2403,9 @@ mod fontconfig {
             value: *mut *const u8,
         ) -> c_int;
     }
+
+    /// `PangoFcSubstituteFunc`: a pattern and the user data.
+    pub(super) type Substitute = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
     #[link(name = "pangoft2-1.0")]
     unsafe extern "C" {
@@ -2198,28 +2415,37 @@ mod fontconfig {
         #[cfg(test)]
         pub(super) fn pango_fc_font_map_get_config(map: *mut c_void) -> *mut c_void;
         pub(super) fn pango_fc_font_map_set_config(map: *mut c_void, config: *mut c_void);
+        pub(super) fn pango_fc_font_map_set_default_substitute(
+            map: *mut c_void,
+            substitute: Option<Substitute>,
+            data: *mut c_void,
+            destroy: Option<unsafe extern "C" fn(*mut c_void)>,
+        );
         pub(super) fn pango_ft2_font_map_new() -> *mut c_void;
         pub(super) fn pango_ft2_font_map_set_resolution(map: *mut c_void, dpi_x: f64, dpi_y: f64);
     }
 }
 
+/// `map` as the `PangoFcFontMap` it is, alive while `map` is; `None` where
+/// it does not use Fontconfig.
+fn fc_font_map(map: &pango::FontMap) -> Option<*mut c_void> {
+    let ptr: *mut pango::ffi::PangoFontMap = map.to_glib_none().0;
+    // SAFETY: a GType query, then an instance check on the live `map`.
+    let is_fc = unsafe {
+        let fc_type = fontconfig::pango_fc_font_map_get_type();
+        gtk::glib::gobject_ffi::g_type_check_instance_is_a(ptr.cast(), fc_type as _) != 0
+    };
+    is_fc.then_some(ptr.cast())
+}
+
 /// Give this map the configuration of the system fonts and `files`, shared
 /// by every map given the same files ([`app_font_config`]).
 fn set_font_files(map: &pango::FontMap, files: &[PathBuf]) -> Result<(), String> {
-    let ptr: *mut pango::ffi::PangoFontMap = map.to_glib_none().0;
-    // SAFETY: a GType query with no arguments.
-    let fc_type = unsafe { fontconfig::pango_fc_font_map_get_type() };
-    // SAFETY: `ptr` is a live GObject instance (the borrowed `map`).
-    let is_fc = unsafe {
-        gtk::glib::gobject_ffi::g_type_check_instance_is_a(ptr.cast(), fc_type as _) != 0
-    };
-    if !is_fc {
-        return Err("the font map does not use Fontconfig".to_owned());
-    }
+    let ptr = fc_font_map(map).ok_or("the font map does not use Fontconfig")?;
     let config = app_font_config(files)?;
     // SAFETY: `ptr` is a PangoFcFontMap. set_config takes its own reference
     // and invalidates the map's caches; ours is released on return.
-    unsafe { fontconfig::pango_fc_font_map_set_config(ptr.cast(), config.0) };
+    unsafe { fontconfig::pango_fc_font_map_set_config(ptr, config.0) };
     Ok(())
 }
 
@@ -2291,8 +2517,9 @@ fn app_font_config(files: &[PathBuf]) -> Result<FontConfig, String> {
     Ok(config)
 }
 
-/// The file Fontconfig loaded `font` from, if it is a Fontconfig font.
-fn font_file_of(font: &pango::Font) -> Option<String> {
+/// The Fontconfig pattern of `font`, alive while it is; `None` when it is
+/// not a Fontconfig font.
+fn fc_pattern(font: &pango::Font) -> Option<*mut c_void> {
     let ptr: *mut pango::ffi::PangoFont = font.to_glib_none().0;
     // SAFETY: a GType query, then an instance check on the live `font`.
     let is_fc = unsafe {
@@ -2302,13 +2529,18 @@ fn font_file_of(font: &pango::Font) -> Option<String> {
     if !is_fc {
         return None;
     }
-    // SAFETY: `ptr` is a PangoFcFont; the pattern is owned by it and the
-    // string by the pattern, both alive while `font` is.
+    // SAFETY: `ptr` is a PangoFcFont, which owns its pattern.
+    let pattern = unsafe { fontconfig::pango_fc_font_get_pattern(ptr.cast()) };
+    (!pattern.is_null()).then_some(pattern)
+}
+
+/// The file Fontconfig loaded `font` from, if it is a Fontconfig font.
+fn font_file_of(font: &pango::Font) -> Option<String> {
+    let pattern = fc_pattern(font)?;
+    // SAFETY: the pattern owns the string; both are alive while `font` is.
     unsafe {
-        let pattern = fontconfig::pango_fc_font_get_pattern(ptr.cast());
         let mut file = std::ptr::null();
-        if pattern.is_null()
-            || fontconfig::FcPatternGetString(pattern, c"file".as_ptr(), 0, &mut file) != 0
+        if fontconfig::FcPatternGetString(pattern, c"file".as_ptr(), 0, &mut file) != 0
             || file.is_null()
         {
             return None;
@@ -2368,16 +2600,12 @@ fn single_file_font_map(file: &str) -> Option<pango::FontMap> {
         return None;
     }
     let map: pango::FontMap = pangocairo::FontMap::new().upcast();
-    let ptr: *mut pango::ffi::PangoFontMap = map.to_glib_none().0;
-    // SAFETY: as in set_font_files; pangocairo's map on Linux is a
-    // PangoFcFontMap (checked), which takes its own reference.
-    unsafe {
-        let fc_type = fontconfig::pango_fc_font_map_get_type();
-        if gtk::glib::gobject_ffi::g_type_check_instance_is_a(ptr.cast(), fc_type as _) == 0 {
-            return None;
-        }
-        fontconfig::pango_fc_font_map_set_config(ptr.cast(), config.0);
-    }
+    // SAFETY: as in set_font_files.
+    unsafe { fontconfig::pango_fc_font_map_set_config(fc_font_map(&map)?, config.0) };
+    set_unhinted(
+        &map,
+        font_rendering().hint_style == pangocairo::cairo::HintStyle::None,
+    );
     Some(map)
 }
 
@@ -2423,7 +2651,7 @@ fn should_use_single_file_map(expected_file: &str, resolved_file: Option<&str>) 
 fn main_font(desc: &Arc<str>) -> Option<pango::Font> {
     MAIN_FONTS.with_borrow_mut(|fonts| {
         let fonts = fonts.get_or_insert_with(|| MainFonts {
-            context: context(&pangocairo::FontMap::default(), font_rendering(), true),
+            context: drawing_context(),
             fonts: FxHashMap::default(),
             files_contexts: FxHashMap::default(),
             files: 0,
@@ -2484,8 +2712,11 @@ pub(crate) struct DrawnText {
     pub(crate) content: Bounds<Points>,
     /// The engine's layout of it.
     pub(crate) layout: TextLayout,
-    /// The render node, built on first draw.
-    node: OnceCell<Option<gsk::RenderNode>>,
+    /// The render node, built on first draw, and the device pixels per
+    /// point it was built for.
+    node: RefCell<Option<(f32, Option<gsk::RenderNode>)>>,
+    /// See [`Reach`].
+    reach: OnceCell<Reach>,
     /// Selection geometry reused across redraws, including selectable views.
     selection_rects: RefCell<Vec<Bounds<Points>>>,
     /// The selection of selectable text, kept across new content.
@@ -2522,7 +2753,8 @@ pub(crate) fn set(
         text: text.clone(),
         content,
         layout: layout.clone(),
-        node: OnceCell::new(),
+        node: RefCell::default(),
+        reach: OnceCell::new(),
         selection_rects: RefCell::new(Vec::new()),
         selection,
     });
@@ -2539,46 +2771,115 @@ pub(crate) fn selectable(state: &ViewState) -> bool {
     state.text.as_ref().is_some_and(|t| t.text.is_selectable())
 }
 
-/// Draws a text view's text.
-/// How far below the bottom of its frame a text's underlines may reach
-/// (points; 0 without underlines), at most: a font's underline, an
-/// `underlineOffset` or a thick `decorationThickness` can pass the line's
-/// descent, and its view widens the clip and damage of its content by
-/// this much, as a browser draws decorations outside the box
-/// (`overflow: hidden` still cuts them). Counted from the baseline, more
-/// than it can pass the frame by.
-pub(crate) fn underline_overflow(state: &ViewState) -> f32 {
-    let Some(drawn) = &state.text else { return 0.0 };
-    let underlined = || {
-        drawn
-            .text
-            .spans
-            .iter()
-            .filter(|s| s.style.decoration.underline)
-    };
-    if underlined().next().is_none() {
-        return 0.0;
-    }
-    let Some(layout) = drawn.layout.downcast::<LinuxLayout>() else {
-        return 0.0;
-    };
-    // The font's line: its bottom below the baseline, a point more for the
-    // thickness rounded to pixels (more than it can pass the frame by).
-    let font = layout
-        .runs
-        .iter()
-        .map(|run| run.font.underline.1 - run.font.underline.0 + 1.0)
-        .fold(0.0, f32::max);
-    // An explicit `underlineOffset` or `decorationThickness` may reach
-    // further.
-    underlined().fold(font, |most, s| {
-        let thickness = s.style.decoration_thickness.map_or(font, |t| t.0 + 1.0);
-        let offset = s.style.underline_offset.map_or(font, |o| o.0);
-        most.max(offset.max(0.0) + thickness)
-    })
+/// How far the glyphs and underlines of a text may be drawn past its lines'
+/// boxes: a line height tighter than the font, a `glyph_raise`, the overhang
+/// of an italic. In points from the content's origin, each as left, top,
+/// right and bottom.
+#[derive(Clone, Copy, Debug)]
+struct Reach {
+    /// Around the lines' boxes.
+    boxes: [f32; 4],
+    /// Around what is drawn, at most: each font's ascent and descent.
+    ink: [f32; 4],
 }
 
-pub(crate) fn draw(snapshot: &gtk::Snapshot, state: &ViewState) {
+impl Reach {
+    fn new(text: &AttributedText, layout: &LinuxLayout) -> Self {
+        let around = |a: [f32; 4], b: [f32; 4]| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        };
+        let raises = text.spans.iter().map(|s| s.style.glyph_raise.0);
+        let (up, down) = raises.fold((0.0f32, 0.0f32), |(up, down), raise| {
+            (up.max(raise), down.max(-raise))
+        });
+        // An `underlineOffset` or a thick `decorationThickness` reaches
+        // further below the baseline than the font's underline, itself
+        // rounded to a pixel's thickness.
+        let underlined = text.spans.iter().filter(|s| s.style.decoration.underline);
+        let underline = underlined.fold(None, |most: Option<f32>, s| {
+            let style = &s.style;
+            let below = style.underline_offset.map_or(0.0, |o| o.0.max(0.0))
+                + style.decoration_thickness.map_or(0.0, |t| t.0);
+            Some(most.unwrap_or(0.0).max(below))
+        });
+        let mut reach: Option<Reach> = None;
+        for line in &layout.lines {
+            let info = &line.info;
+            let (left, top) = (info.x.0, info.y.0);
+            let (right, bottom) = (left + info.width.0, top + info.height.0);
+            let boxed = [left, top, right, bottom];
+            let mut ink = boxed;
+            for run in &layout.runs[line.runs.clone()] {
+                let font = &run.font;
+                let mut below = font.extents.1 + down;
+                if let Some(underline) = underline {
+                    below = below.max(underline + font.underline.1 - font.underline.0 + 1.0);
+                }
+                let overhang = font.size / 2.0;
+                ink = around(
+                    ink,
+                    [
+                        left - overhang,
+                        run.baseline - font.extents.0 - up,
+                        right + overhang,
+                        run.baseline + below,
+                    ],
+                );
+            }
+            reach = Some(match reach {
+                Some(r) => Reach {
+                    boxes: around(r.boxes, boxed),
+                    ink: around(r.ink, ink),
+                },
+                None => Reach { boxes: boxed, ink },
+            });
+        }
+        reach.unwrap_or(Reach {
+            boxes: [0.0; 4],
+            ink: [0.0; 4],
+        })
+    }
+}
+
+/// How far past the left, top, right and bottom of its frame a text's
+/// glyphs and underlines may be drawn (points): its view widens the clip and
+/// the damage of its content by this much, as a browser draws them outside
+/// the box (`overflow: hidden` still cuts them). Nothing on a side the lines
+/// themselves pass the frame on, as text cut at its box does there.
+pub(crate) fn overflow(state: &ViewState) -> [f32; 4] {
+    /// Frames are rounded to device pixels, lines are not.
+    const ROUNDING: f32 = 1.0;
+    let Some(drawn) = &state.text else {
+        return [0.0; 4];
+    };
+    let Some(layout) = drawn.layout.downcast::<LinuxLayout>() else {
+        return [0.0; 4];
+    };
+    let Reach { boxes, ink } = drawn.reach.get_or_init(|| Reach::new(&drawn.text, layout));
+    let (x, y) = (drawn.content.origin.x.0, drawn.content.origin.y.0);
+    let size = state.frame.size;
+    let past = |inside: f32, ink: f32| {
+        if inside < -ROUNDING {
+            0.0
+        } else {
+            ink.max(0.0)
+        }
+    };
+    [
+        past(x + boxes[0], -(x + ink[0])),
+        past(y + boxes[1], -(y + ink[1])),
+        past(size.width.0 - x - boxes[2], x + ink[2] - size.width.0),
+        past(size.height.0 - y - boxes[3], y + ink[3] - size.height.0),
+    ]
+}
+
+/// Draws a text view's text at `scale` device pixels per point.
+pub(crate) fn draw(snapshot: &gtk::Snapshot, state: &ViewState, scale: f32) {
     let Some(drawn) = &state.text else { return };
     if drawn.text.has_backgrounds()
         && let Some(layout) = drawn.layout.downcast::<LinuxLayout>()
@@ -2616,11 +2917,15 @@ pub(crate) fn draw(snapshot: &gtk::Snapshot, state: &ViewState) {
             );
         }
     }
-    let node = drawn.node.get_or_init(|| {
-        let layout = drawn.layout.downcast::<LinuxLayout>()?;
-        build(&drawn.text, layout, drawn.content)
-    });
-    let Some(node) = node else { return };
+    let mut cached = drawn.node.borrow_mut();
+    if cached.as_ref().is_none_or(|&(built, _)| built != scale) {
+        let layout = drawn.layout.downcast::<LinuxLayout>();
+        let node = layout.and_then(|l| build(&drawn.text, l, drawn.content, scale));
+        *cached = Some((scale, node));
+    }
+    let Some((_, Some(node))) = &*cached else {
+        return;
+    };
     // An animated color (`AnimationProp::Color`) or a transition of the
     // text's color recolors the cached glyphs, keeping their coverage,
     // rather than building them again on every frame.
@@ -2659,12 +2964,15 @@ pub(crate) fn draw(snapshot: &gtk::Snapshot, state: &ViewState) {
     }
 }
 
-/// The render node of a laid out text: glyph runs split where the color
-/// or decoration changes, decorations, the shadow.
+/// The render node of a laid out text at `scale` device pixels per point:
+/// glyph runs split where the color or decoration changes, decorations, the
+/// shadow. Views are on whole device pixels, so what is rounded to them here
+/// stays on them.
 fn build(
     text: &AttributedText,
     layout: &LinuxLayout,
     content: Bounds<Points>,
+    scale: f32,
 ) -> Option<gsk::RenderNode> {
     if layout.runs.is_empty() {
         return None;
@@ -2679,7 +2987,7 @@ fn build(
         )]);
     }
     let default = ResolvedTextStyle::default();
-    let px = device_pixel();
+    let snap = |v: f32| crate::view::snap(v, scale);
     // One underline per line: a line set in several fonts (a CJK fallback
     // beside Latin) draws it at its lowest top and thickest, as one
     // continuous line rather than steps at each font change.
@@ -2723,20 +3031,10 @@ fn build(
             let mut string = pango::GlyphString::new();
             string.set_size(glyphs.len() as i32);
             let mut width = 0;
-            // Glyphs start on whole device pixels (rounding the pen, so the
-            // run keeps its laid out width): GSK rasterizes a glyph once
-            // per sub-pixel phase it is drawn at, and up to four phases made
-            // the first frame's glyph work several times what it needs.
-            let origin = (x / px).round() * px;
-            let mut pen = x - origin;
-            let mut snapped = 0.0f32;
             for (info, g) in string.glyph_info_mut().iter_mut().zip(glyphs) {
                 info.set_glyph(g.id);
                 let geometry = info.geometry_mut();
-                pen += from_pango(g.width);
-                let next = (pen / px).round() * px;
-                geometry.set_width(pango::units_from_double(f64::from(next - snapped)));
-                snapped = next;
+                geometry.set_width(g.width);
                 geometry.set_x_offset(g.x_offset);
                 geometry.set_y_offset(g.y_offset);
                 // SAFETY: `as_ptr` points at the `PangoGlyphInfo` this
@@ -2745,11 +3043,14 @@ fn build(
                 width += g.width;
             }
             let width = from_pango(width);
+            // Only the glyphs: lines, backgrounds, the caret and the
+            // selection stay where they are without the raise.
+            let raise = snap(style.glyph_raise.0);
             if let Some(node) = gsk::TextNode::new(
                 &font,
                 &string,
                 &crate::decor::rgba(style.color),
-                &graphene::Point::new(origin, baseline),
+                &graphene::Point::new(x, snap(baseline) - raise),
             ) {
                 snapshot.append_node(node);
             }
@@ -2767,6 +3068,7 @@ fn build(
                         size: run.font.size,
                         glyphs,
                         x,
+                        raise,
                     }),
                 });
             }
@@ -2781,7 +3083,7 @@ fn build(
         |p| ((p.span, p.baseline), Points(p.x), Points(p.x + p.width)),
         |run, left, right| {
             for piece in run {
-                decorate(&snapshot, piece, (left.0, (right - left).0));
+                decorate(&snapshot, piece, (left.0, (right - left).0), scale);
             }
         },
     );
@@ -2789,27 +3091,6 @@ fn build(
         snapshot.pop();
     }
     snapshot.to_node()
-}
-
-/// One device pixel in points on the monitor with the fewest pixels per
-/// point: decorations at least this thick (and this far apart) stay
-/// legible wherever the text shows. Text nodes are built once and shared
-/// by every scale, so this cannot be the window's own.
-fn device_pixel() -> f32 {
-    let Some(display) = gtk::gdk::Display::default() else {
-        return 1.0;
-    };
-    let monitors = display.monitors();
-    let scale = (0..monitors.n_items())
-        .filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>())
-        .map(|m| m.scale())
-        .filter(|s| *s > 0.0)
-        .fold(f64::INFINITY, f64::min);
-    if scale.is_finite() {
-        (1.0 / scale) as f32
-    } else {
-        1.0
-    }
 }
 
 /// A run's stretch of one span, whose decoration lines `build` draws once it
@@ -2836,6 +3117,8 @@ struct UnderInk<'a> {
     size: f32,
     glyphs: &'a [Glyph],
     x: f32,
+    /// How far above the baseline they are drawn.
+    raise: f32,
 }
 
 /// Font, glyph, band top and bottom (bits).
@@ -2859,7 +3142,7 @@ impl UnderInk<'_> {
     /// `thickness` thick, widened by the clearance (`nsh_core::SkipInk`):
     /// the gaps to leave in it, in no order.
     fn gaps(&self, top: f32, thickness: f32) -> Vec<(f32, f32)> {
-        let band = nsh_core::SkipInk::band(top, thickness, self.size);
+        let band = nsh_core::SkipInk::band(top + self.raise, thickness, self.size);
         let mut gaps = Vec::new();
         let mut pen = self.x;
         for g in self.glyphs {
@@ -2945,7 +3228,7 @@ fn glyph_band(font: &pango::Font, glyph: u32, band: &nsh_core::SkipInk) -> Optio
 /// ink of the glyphs drawn over it crosses it, as CoreText and browsers
 /// draw one (`text-decoration-skip-ink: auto`): the descenders of
 /// `g j p q y` stand in a gap instead of running through the line.
-fn decorate(snapshot: &gtk::Snapshot, piece: &DecorationPiece<'_>, extent: (f32, f32)) {
+fn decorate(snapshot: &gtk::Snapshot, piece: &DecorationPiece<'_>, extent: (f32, f32), scale: f32) {
     let &DecorationPiece {
         style,
         font,
@@ -2959,7 +3242,7 @@ fn decorate(snapshot: &gtk::Snapshot, piece: &DecorationPiece<'_>, extent: (f32,
     if !d.underline && !d.line_through || width <= 0.0 {
         return;
     }
-    let px = device_pixel();
+    let px = if scale > 0.0 { 1.0 / scale } else { 1.0 };
     let pixels = |v: f32| (v / px).round().max(1.0) * px;
     let color = crate::decor::rgba(style.decoration_color.unwrap_or(style.color));
     let line = |top: f32, thickness: f32, ink: Option<&UnderInk<'_>>| {
@@ -4707,7 +4990,7 @@ mod tests {
                 let l = layout.downcast::<LinuxLayout>().unwrap();
                 let content =
                     Bounds::new(nsh_core::geometry::point(Points(0.0), Points(0.0)), size);
-                let node = build(&t, l, content).expect("a node");
+                let node = build(&t, l, content, 1.0).expect("a node");
                 (drawn_glyphs(&node), node)
             };
             let (shown, _) = built(false);
@@ -5151,13 +5434,178 @@ mod tests {
         assert_eq!(separator_len(""), 0);
     }
 
+    /// An engine with a variable font registered, which has but an H, and
+    /// the text style of it.
+    fn variable() -> (PangoTextEngine, ResolvedTextStyle) {
+        let engine = PangoTextEngine::new("sans-serif".into());
+        engine
+            .register_font(include_bytes!(
+                "../../nsh-platform-web/tests/fonts/AdwaitaSans-Var-Subset.ttf"
+            ))
+            .unwrap();
+        let style = ResolvedTextStyle {
+            font_family: Some(nsh_core::FontFamily::new("Adwaita Sans")),
+            font_size: Points(20.0),
+            ..Default::default()
+        };
+        (engine, style)
+    }
+
+    /// Weights between the named ones are laid out and drawn as they are.
     #[test]
-    fn weights() {
-        assert_eq!(weight(100), pango::Weight::Thin);
-        assert_eq!(weight(400), pango::Weight::Normal);
-        assert_eq!(weight(450), pango::Weight::Medium);
-        assert_eq!(weight(700), pango::Weight::Bold);
-        assert_eq!(weight(900), pango::Weight::Heavy);
+    fn a_variable_family_takes_the_exact_weight() {
+        crate::gtk_test::run(|| {
+            let (engine, style) = variable();
+            let widths = [400, 450, 500, 525, 590, 600].map(|font_weight| {
+                let t = text(&[(
+                    "HHH",
+                    ResolvedTextStyle {
+                        font_weight,
+                        font_size: Points(200.0),
+                        ..style
+                    },
+                )]);
+                let prepared = engine.prepare(&t);
+                let layout = engine.layout(&prepared, engine.measure(&prepared, None));
+                let run = &layout.downcast::<LinuxLayout>().unwrap().runs[0];
+                let laid_out: i32 = run.glyphs.iter().map(|g| g.width).sum();
+                let font = main_font(&run.font.desc).expect("the drawn font");
+                let drawn = run.glyphs.iter();
+                let drawn: i32 = drawn.map(|g| font.glyph_extents(g.id).1.width()).sum();
+                assert!((laid_out - drawn).abs() <= 16, "{laid_out} {drawn}");
+                laid_out
+            });
+            assert!(widths.is_sorted_by(|a, b| a < b), "{widths:?}");
+        });
+    }
+
+    /// A raise moves the glyphs by whole device pixels, and neither the
+    /// lines nor an underline.
+    #[test]
+    fn a_glyph_raise_moves_glyphs_by_whole_pixels_and_nothing_else() {
+        crate::gtk_test::run(|| {
+            let (engine, style) = variable();
+            let built = |raise: f32, scale: f32| {
+                let t = text(&[(
+                    "HHH",
+                    ResolvedTextStyle {
+                        glyph_raise: Points(raise),
+                        line_height: Points(23.0),
+                        decoration: nsh_core::TextDecoration {
+                            underline: true,
+                            line_through: false,
+                        },
+                        ..style
+                    },
+                )]);
+                let prepared = engine.prepare(&t);
+                let size = engine.measure(&prepared, None);
+                let layout = engine.layout(&prepared, size);
+                let origin = nsh_core::geometry::point(Points(0.0), Points(0.0));
+                let l = layout.downcast::<LinuxLayout>().unwrap();
+                let node = build(&t, l, Bounds::new(origin, size), scale).unwrap();
+                let node = node.downcast::<gsk::ContainerNode>().unwrap();
+                let (mut glyphs, mut rest) = (Vec::new(), Vec::new());
+                for n in (0..node.n_children()).map(|i| node.child(i)) {
+                    match n.downcast_ref::<gsk::TextNode>() {
+                        Some(n) => glyphs.push(n.offset().y()),
+                        None => rest.push(n.bounds()),
+                    }
+                }
+                (glyphs[0], rest, size)
+            };
+            for scale in [1.0, 1.25, 2.0] {
+                let (y, rest, size) = built(0.0, scale);
+                assert!((y * scale).fract().abs() < 1e-3, "{y} at {scale}");
+                for raise in [0.7, 1.3] {
+                    let (raised, rest_raised, size_raised) = built(raise, scale);
+                    let moved = (y - raised) * scale;
+                    assert!((moved - (raise * scale).round()).abs() < 1e-3, "{moved}");
+                    assert_eq!((&rest_raised, size_raised), (&rest, size));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn rasterized_text_is_what_its_weight_covers() {
+        let (engine, style) = variable();
+        let covered = |font_weight: u16, font_size: f32| {
+            let c = engine
+                .rasterize(&text(&[(
+                    "HHH",
+                    ResolvedTextStyle {
+                        font_weight,
+                        font_size: Points(font_size),
+                        ..style
+                    },
+                )]))
+                .unwrap();
+            assert_eq!(c.alpha.len(), c.width * c.height);
+            // The letters stand on the baseline, clear of the edges.
+            let mut rows = c.alpha.chunks(c.width);
+            let last = rows.rposition(|row| row.iter().any(|&a| a > 0));
+            assert_eq!(last, Some(c.baseline as usize - 1));
+            let clear = (font_size / 2.0 * c.scale) as usize;
+            assert!(c.alpha[..clear * c.width].iter().all(|&a| a == 0));
+            let ink: f32 = c.alpha.iter().map(|&a| f32::from(a) / 255.0).sum();
+            ink / (c.scale * font_size).powi(2)
+        };
+        let [regular, medium, bold] = [400, 550, 700].map(|w| covered(w, 96.0));
+        assert!(regular < medium && medium < bold);
+        assert!((covered(400, 48.0) - regular).abs() < 0.01);
+        assert_eq!(engine.rasterize(&text(&[(" ", style)])), None);
+    }
+
+    /// A line of a written height keeps it, and its baseline, in any language
+    /// (whose metrics are other fonts') and where an ellipsis replaces text
+    /// in a taller font.
+    #[test]
+    fn languages_and_ellipses_leave_a_line_box_alone() {
+        let (engine, style) = variable();
+        let style = ResolvedTextStyle {
+            font_size: Points(15.0),
+            line_height: Points(16.0),
+            ..style
+        };
+        let other = ResolvedTextStyle {
+            font_family: Some(nsh_core::FontFamily::new("Noto Sans CJK SC")),
+            ..style
+        };
+        let line = |locale: Option<&str>, width: Option<f32>| {
+            let mut text = text(&[("HH ", style), ("\u{6c38}\u{56fd}\u{7684}\u{660e}", other)]);
+            text.paragraph_strut = Some(style);
+            text.locale = locale.and_then(nsh_core::platform::Locale::parse);
+            text.max_lines = 1;
+            text.ellipsize = EllipsizeMode::Tail;
+            let prepared = engine.prepare(&text);
+            let size = engine.measure(&prepared, width.map(Points));
+            let layout = engine.layout(&prepared, size);
+            let layout = layout.downcast::<LinuxLayout>().unwrap();
+            (size.height.0, layout.lines[0].baseline)
+        };
+        let expected = line(None, None);
+        assert_eq!(expected.0, 16.0);
+        for locale in ["en", "ja", "zh-Hans", "zh-Hant-HK", "ko"] {
+            assert_eq!(line(Some(locale), None), expected, "{locale}");
+        }
+        assert_eq!(line(None, Some(55.0)), expected);
+    }
+
+    /// Chinese is known to Fontconfig by region alone.
+    #[test]
+    fn chinese_scripts_are_regions() {
+        for (tag, expected) in [
+            ("zh-Hans", "zh-cn"),
+            ("zh-Hans-HK", "zh-cn"),
+            ("zh-Hant", "zh-tw"),
+            ("zh-Hant-HK", "zh-hk"),
+            ("zh-TW", "zh-tw"),
+            ("ja-JP", "ja-jp"),
+        ] {
+            let locale = nsh_core::platform::Locale::parse(tag).unwrap();
+            assert_eq!(language(locale).to_string(), expected, "{tag}");
+        }
     }
 
     #[test]
@@ -5491,8 +5939,9 @@ mod font_rendering_tests {
 
     use super::*;
 
-    /// By default layout is unhinted and drawing slightly hinted; hinted
-    /// metrics (manual font rendering) hint and round layout too.
+    /// By default neither layout nor drawing is hinted, though drawing asks
+    /// for whole-pixel baselines ([`font_options`]); hinted metrics (manual
+    /// font rendering) hint and round layout too.
     #[test]
     fn layout_follows_hint_metrics() {
         let default = FontRendering::default();
