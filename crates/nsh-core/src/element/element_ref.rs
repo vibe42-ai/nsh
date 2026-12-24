@@ -520,6 +520,32 @@ impl ElementRef {
         self.send(Command::CancelPress);
     }
 
+    /// Whether `finger` is down on a drag source and has neither dragged it
+    /// nor swiped; it stays so as the finger lifts, until the next press
+    /// (`nsh-base`'s context menu, which a drag takes the finger from).
+    #[doc(hidden)]
+    pub fn drag_waits(&self, finger: u32) -> bool {
+        self.reach(|_, executor| executor.drag_press.get())
+            .flatten()
+            .is_some_and(|press| press.finger == finger)
+    }
+
+    /// The hold of `finger` came due: on a drag source it picks the source
+    /// up, so moving it drags from now on, and `true` is returned.
+    #[doc(hidden)]
+    pub fn lift_drag(&self, finger: u32) -> bool {
+        let lifts = self.drag_waits(finger);
+        if lifts {
+            self.reach(|_, executor| {
+                executor.drag_press.set(Some(super::task::DragPress {
+                    finger,
+                    lifted: true,
+                }));
+            });
+        }
+        lifts
+    }
+
     /// Unfocuses an input, or takes the keyboard focus off a view that
     /// takes presses.
     pub fn blur(&self) {

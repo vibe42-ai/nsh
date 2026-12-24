@@ -2872,6 +2872,10 @@ pub fn ContextMenu(props: ContextMenuProps, cx: Scope<ContextMenuEvents>) -> imp
     // The armed hold: its timer, where the finger went down, and the
     // Start's timestamp (ms on the touch's own clock).
     let hold = stored(None::<(Spawned<()>, Point<Points>, f64)>);
+    // The finger held on a drag source inside the trigger or around it: the
+    // hold picks the source up, and the menu opens as the finger lifts in
+    // place.
+    let dragger = stored(None::<u32>);
     let opener = change.clone();
     let disabled = props.disabled;
     view()
@@ -2948,7 +2952,13 @@ pub fn ContextMenu(props: ContextMenuProps, cx: Scope<ContextMenuEvents>) -> imp
                         // taken, with no timer.
                         TouchPhase::Start if takes && !opens_itself() => {
                             let page = at.unwrap_or_default();
+                            let finger = e.points[0].id;
+                            dragger.replace(anchor.drag_waits(finger).then_some(finger));
                             let task = set_timeout(HOLD, move || {
+                                if anchor.lift_drag(finger) {
+                                    haptic(Haptic::Impact(HapticImpact::Light));
+                                    return;
+                                }
                                 if let Some((_, page, _)) = hold.replace(None) {
                                     held(page);
                                 }
@@ -2976,7 +2986,9 @@ pub fn ContextMenu(props: ContextMenuProps, cx: Scope<ContextMenuEvents>) -> imp
                         TouchPhase::End => {
                             if let Some((old, page, start)) = hold.replace(None) {
                                 old.cancel();
-                                if e.timestamp - start >= HOLD.as_secs_f64() * 1000.0 {
+                                // A drag took the finger: it dropped.
+                                let dragged = dragger.get().is_some_and(|f| !anchor.drag_waits(f));
+                                if !dragged && e.timestamp - start >= HOLD.as_secs_f64() * 1000.0 {
                                     held(page);
                                 }
                             }

@@ -241,6 +241,46 @@ fn a_finger_drags_after_a_long_press_but_on_a_desktop() {
 }
 
 #[test]
+fn a_finger_that_strays_while_it_is_held_still_drags() {
+    let clock = crate::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let _clock = clock.enter();
+    let mut c = board();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::Ios,
+        idiom: crate::platform::Idiom::Phone,
+        ..crate::element::Environment::default()
+    });
+    use PointerType::Touch;
+    let waits = |c: &Core<FakeEngine>| c.components.executor.drag_press.get();
+    send(&mut c, TouchPhase::Start, Touch, 10.0);
+    send(&mut c, TouchPhase::Move, Touch, 17.0);
+    assert!(waits(&c).is_some());
+    // What a context menu around the source tells as the hold comes due.
+    c.components
+        .executor
+        .drag_press
+        .set(waits(&c).map(|press| crate::element::task::DragPress {
+            lifted: true,
+            ..press
+        }));
+    // Measured from where the finger was held.
+    send(&mut c, TouchPhase::Move, Touch, 19.0);
+    assert!(data(&c, 2).is_empty());
+    send(&mut c, TouchPhase::Move, Touch, 60.0);
+    assert_eq!(data(&c, 2), ["dragging"]);
+    assert!(waits(&c).is_none());
+    assert!(
+        !(c.commands.iter()).any(|(_, command)| matches!(command, Command::Haptic(_))),
+        "the menu told the finger already"
+    );
+    send(&mut c, TouchPhase::End, Touch, 60.0);
+    // A swipe is no drag's press either.
+    send(&mut c, TouchPhase::Start, Touch, 10.0);
+    send(&mut c, TouchPhase::Move, Touch, 60.0);
+    assert!(waits(&c).is_none());
+}
+
+#[test]
 fn escape_cancels_the_drag_and_a_cancelled_touch_too() {
     let mut c = board();
     use PointerType::Mouse;

@@ -19,7 +19,10 @@
 //! [`DRAG_SLOP`] (on a desktop any press's), a finger's once it moves after
 //! a long press, so a click
 //! is still a press, a right click still opens a menu and a swipe still
-//! scrolls. A finger's starts with a light haptic. The drag then takes the gesture: the press under it ends with
+//! scrolls. A finger's starts with a light haptic. Inside a context menu's
+//! trigger the hold is the menu's to tell ([`crate::element::ElementRef::lift_drag`]):
+//! the finger moving then drags, and lifting it in place opens the menu.
+//! The drag then takes the gesture: the press under it ends with
 //! no `onPress` ([`Core::cancel_press`]), a Rust responder lets go and the
 //! native scroll views around stop taking it ([`super::touch::Side::Drag`]).
 //!
@@ -76,7 +79,7 @@ use crate::{
     drag::{self, CanDrop, DragEvent, DragValue},
     element::{
         JsEvent,
-        task::{Action, Task, act_after, spawn_raw},
+        task::{Action, DragPress, Task, act_after, spawn_raw},
     },
     geometry::{Bounds, Point, Points, point},
     ops::OverlayProp,
@@ -86,6 +89,8 @@ use crate::{
 
 /// How far a pointer moves on a drag source before it drags it.
 pub(super) const DRAG_SLOP: f32 = 4.0;
+/// How far a finger may stray while it is held before it swipes instead.
+const HOLD_SLOP: f32 = 10.0;
 
 /// How often a drag looks again at what is under the pointer and steps the
 /// scroll view near whose edge it is: about a frame.
@@ -153,7 +158,9 @@ struct MadePreview {
 struct Pending {
     source: NodeId,
     finger: u32,
+    /// Where it was pressed; a finger's, where it was last while held.
     from: Point<Points>,
+    pressed: Point<Points>,
     since: crate::time::Instant,
     pointer: PointerType,
 }
@@ -190,6 +197,7 @@ impl<M: TextEngine> Core<M> {
     /// drag, and the drag going on follows its finger.
     pub(super) fn drag_touches(&mut self, touch: &TouchEvent) {
         if self.drag.is_idle() {
+            self.components.executor.drag_press.set(None);
             return;
         }
         match touch.phase {
@@ -197,6 +205,7 @@ impl<M: TextEngine> Core<M> {
                 if self.drag.active.is_some() {
                     return;
                 }
+                self.components.executor.drag_press.set(None);
                 // One finger, the first: a second one is no drag.
                 let mut changed = touch.points.iter().filter(|p| p.changed);
                 let (Some(p), None) = (changed.next(), changed.next()) else {
@@ -219,9 +228,20 @@ impl<M: TextEngine> Core<M> {
                             source,
                             finger: p.id,
                             from: p.page,
+                            pressed: p.page,
                             since: crate::time::now(),
                             pointer: p.pointer_type,
                         });
+                // On a desktop a finger drags at once, as a mouse does.
+                if let Some(pending) = &self.drag.pending
+                    && pending.pointer == PointerType::Touch
+                    && !self.drags_at_once()
+                {
+                    self.components.executor.drag_press.set(Some(DragPress {
+                        finger: pending.finger,
+                        lifted: false,
+                    }));
+                }
             }
             TouchPhase::Move => {
                 if let Some(finger) = self.drag.active.as_ref().map(|d| d.finger) {
@@ -230,32 +250,43 @@ impl<M: TextEngine> Core<M> {
                     }
                     return;
                 }
-                let Some(pending) = &self.drag.pending else {
+                let at_once = self.drags_at_once();
+                let press = &self.components.executor.drag_press;
+                let told = press.get().is_some_and(|press| press.lifted);
+                let Some(pending) = &mut self.drag.pending else {
                     return;
                 };
                 let Some(p) = touch.points.iter().find(|p| p.id == pending.finger) else {
                     return;
                 };
-                let moved = (p.page.x - pending.from.x)
-                    .0
-                    .hypot((p.page.y - pending.from.y).0);
-                if moved < DRAG_SLOP {
-                    return;
-                }
-                let pending = self.drag.pending.take().expect("pending");
-                let held = crate::time::now().saturating_duration_since(pending.since)
-                    >= Duration::from_millis(crate::input::LONG_PRESS as u64);
-                // A finger moving at once swipes: the scroll view takes it.
+                let far = |from: Point<Points>| (p.page.x - from.x).0.hypot((p.page.y - from.y).0);
                 // On a desktop any press drags past the slop, as a mouse's.
-                let desktop =
-                    (self.components.environment.idiom).desktop_on(self.components.environment.os);
-                if pending.pointer == PointerType::Touch && !held && !desktop {
+                let finger = pending.pointer == PointerType::Touch && !at_once;
+                let held = told
+                    || crate::time::now().saturating_duration_since(pending.since)
+                        >= Duration::from_millis(crate::input::LONG_PRESS as u64);
+                if finger && !held {
+                    // A finger moving at once swipes: the scroll view takes
+                    // it. One that strays as it is held does not.
+                    if far(pending.pressed) < HOLD_SLOP {
+                        pending.from = p.page;
+                    } else {
+                        self.drag.pending = None;
+                        press.set(None);
+                    }
                     return;
                 }
-                let lifted = pending.pointer == PointerType::Touch && !desktop;
+                if far(pending.from) < DRAG_SLOP {
+                    return;
+                }
+                press.set(None);
+                let Some(pending) = self.drag.pending.take() else {
+                    return;
+                };
                 self.start_drag(pending, p, touch);
-                // Nothing under the finger shows that it holds the view now.
-                if lifted && self.drag.active.is_some() {
+                // Nothing under the finger shows that it holds the view now;
+                // the menu around it told as the hold came due.
+                if finger && !told && self.drag.active.is_some() {
                     self.commands.push((
                         ROOT_ID,
                         Command::Haptic(Haptic::Impact(HapticImpact::Light)),
@@ -286,6 +317,11 @@ impl<M: TextEngine> Core<M> {
     fn enabled_view(&self, id: NodeId) -> Option<Key> {
         let key = self.key(id).ok()?;
         (self.nodes[key as usize].states & crate::tailwind::state::DISABLED == 0).then_some(key)
+    }
+
+    /// On a desktop a finger's press drags as a mouse's does, without a hold.
+    fn drags_at_once(&self) -> bool {
+        (self.components.environment.idiom).desktop_on(self.components.environment.os)
     }
 
     fn start_drag(&mut self, pending: Pending, about: &TouchPoint, touch: &TouchEvent) {
