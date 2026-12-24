@@ -244,6 +244,11 @@ Things that were found the hard way. Read the section of the area you change bef
   Preserve those faces at the standard weights; only intermediate weights and explicitly named variable
   families need the OpenType coordinate. Use the face's selection through a generic family, not its private
   family name, to distinguish the two.
+- **CoreText narrows a full-width mark before a character of another font, and gives the half back a run later**: the
+  system's CJK fonts kern "、" and "，" against the mark after them. With the Latin of a sentence in an app's own font,
+  "claude、codex 这类" had no space after the mark and two spaces' worth before 这 (macOS 27, iOS 27). A zero
+  `kCTKernAttributeName` on such a mark keeps its width (`core_text::marks_before_another_font`); no OpenType feature
+  setting does.
 - **A CoreText truncation token can be taller than the source text**: a last line consisting of CJK fallback
   glyphs can have less ascent or descent than its Latin ellipsis, even in one style. A measurement that skips
   truncating must bound both the rest of the source line and the marked token. A font containing U+2026 can
