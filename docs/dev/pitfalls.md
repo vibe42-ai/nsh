@@ -249,6 +249,11 @@ Things that were found the hard way. Read the section of the area you change bef
   "claude、codex 这类" had no space after the mark and two spaces' worth before 这 (macOS 27, iOS 27). A zero
   `kCTKernAttributeName` on such a mark keeps its width (`core_text::marks_before_another_font`); no OpenType feature
   setting does.
+- **CoreText widens the first space between Latin and CJK text when a text starts in a font that is not the system's**:
+  it parts the two scripts by an eighth of the size where no space does, but there it adds that to the space too, so
+  "Chat 视图" had a wider gap than "打开 Chat 视图" (macOS 27, iOS 27). No attribute or feature setting turns it off: a
+  negative `kCTKernAttributeName` on that space takes back what a measurement finds added
+  (`core_text::first_space_before_cjk`).
 - **A CoreText truncation token can be taller than the source text**: a last line consisting of CJK fallback
   glyphs can have less ascent or descent than its Latin ellipsis, even in one style. A measurement that skips
   truncating must bound both the rest of the source line and the marked token. A font containing U+2026 can

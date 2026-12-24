@@ -1113,6 +1113,16 @@ impl CoreTextEngine {
             );
         }
         CFMutableAttributedString::end_editing(s);
+        if let Some((space, kern)) =
+            nsh_platform_apple::core_text::first_space_before_cjk(text, &string)
+        {
+            let range = CFRange {
+                location: space,
+                length: 1,
+            };
+            let kern = CFNumber::new_cgfloat(kern);
+            set(range, unsafe { kCTKernAttributeName }, kern.as_ref());
+        }
         // Italic text CoreText takes from fallback fonts without an italic
         // face (CJK in the system font) leans like the rest.
         for span in text.spans.iter().filter(|span| span.style.italic) {
@@ -2388,6 +2398,36 @@ mod hit_regressions {
         let (mark, space) = (x[2] - x[1], x[8] - x[7]);
         assert!(mark > 17.0, "the mark is {mark} wide: {x:?}");
         assert!(space < 10.0, "the space is {space} wide: {x:?}");
+    }
+
+    /// The first space between Latin and CJK text is as wide as the next.
+    #[test]
+    fn spaces_before_cjk_text_are_as_wide_wherever_they_are() {
+        let engine = CoreTextEngine::default();
+        let mut text = AttributedText::default();
+        text.locale = Locale::parse("zh-Hans");
+        for (s, family) in [
+            ("Chat ", "Helvetica"),
+            ("视图", "system-ui"),
+            (" Chat ", "Helvetica"),
+            ("视图", "system-ui"),
+        ] {
+            text.push(
+                s,
+                ResolvedTextStyle {
+                    font_family: Some(FontFamily::new(family)),
+                    font_size: Points(14.0),
+                    ..Default::default()
+                },
+            );
+        }
+        let string = engine.attributed_string(&text, &Default::default(), None);
+        // SAFETY: the string is live for the call.
+        let line = unsafe { CTLine::with_attributed_string(&string) };
+        // SAFETY: the secondary offset may be null.
+        let x = |i| unsafe { line.offset_for_string_index(i, std::ptr::null_mut()) };
+        let (first, next) = (x(5) - x(4), x(13) - x(12));
+        assert!((first - next).abs() < 0.01, "{first} and {next}");
     }
 
     fn layout(text: &str, ellipsize: Option<EllipsizeMode>) -> (CoreTextEngine, TextLayout) {

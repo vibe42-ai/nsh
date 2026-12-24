@@ -2284,6 +2284,57 @@ pub fn marks_before_another_font(text: &nsh_core::AttributedText) -> Vec<CFIndex
     marks
 }
 
+/// The space before the first CJK character of `text` (its UTF-16 offset)
+/// and the `kCTKernAttributeName` that keeps it as wide as the others, when
+/// CoreText widens it; `string` is the text with its fonts and spacing.
+///
+/// CoreText parts Latin from CJK text itself. Next to a space it does not,
+/// except where a text starts in a font that is not the system's: there it
+/// widens the first such space all the same, so "Chat 视图" had a wider gap
+/// than "打开 Chat 视图". No attribute turns that off, and how much it adds
+/// depends on the font's size, so it is measured.
+pub fn first_space_before_cjk(
+    text: &nsh_core::AttributedText,
+    string: &CFAttributedString,
+) -> Option<(CFIndex, CGFloat)> {
+    let mut at = 0;
+    let mut before = None;
+    let mut chars = text.text.chars();
+    let first = loop {
+        let c = chars.next()?;
+        if is_cjk(c) {
+            break c.len_utf16() as CFIndex;
+        }
+        at += c.len_utf16();
+        before = Some(c);
+    };
+    let next = text
+        .spans
+        .iter()
+        .position(|span| span.start as usize == at)?;
+    let span = &text.spans[next.checked_sub(1)?];
+    if before != Some(' ') || span.style.font_family == text.spans[next].style.font_family {
+        return None;
+    }
+    let space = at as CFIndex - 1;
+    // Where the space ends in the text's first `length` characters.
+    let end = |length: CFIndex| {
+        let range = CFRange {
+            location: 0,
+            length,
+        };
+        // SAFETY: a valid string and a range of it; the secondary offset may
+        // be null.
+        unsafe {
+            let part = CFAttributedString::with_substring(None, Some(string), range)?;
+            let line = CTLine::with_attributed_string(&part);
+            Some(line.offset_for_string_index(space + 1, std::ptr::null_mut()))
+        }
+    };
+    let added = end(space + 1 + first)? - end(space + 1)?;
+    (added > 0.01).then(|| (space, CGFloat::from(span.style.letter_spacing.0) - added))
+}
+
 /// The UTF-16 ranges of `text` to give `kCTLanguageAttributeName` for a
 /// text in `language` (a BCP 47 language subtag).
 ///

@@ -942,6 +942,16 @@ impl CoreTextEngine {
             }
         }
         CFMutableAttributedString::end_editing(s);
+        if let Some((space, kern)) =
+            nsh_platform_apple::core_text::first_space_before_cjk(text, &string)
+        {
+            let range = CFRange {
+                location: space,
+                length: 1,
+            };
+            let kern = CFNumber::new_cgfloat(kern);
+            set(range, unsafe { kCTKernAttributeName }, kern.as_ref());
+        }
         // Italic text CoreText takes from fallback fonts without an italic
         // face (CJK in the system font) leans like the rest.
         for span in text.spans.iter().filter(|span| span.style.italic) {
