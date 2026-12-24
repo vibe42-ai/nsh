@@ -10,7 +10,7 @@ use nsh_core::{
 use nsh_platform_apple::{
     core_text::{
         TruncationGrowthCache, background_key, decoration_key, ellipsis_key,
-        ellipsis_reaching_past, ellipsis_token, fixed_line_tops, has_shifted_run,
+        ellipsis_reaching_past, ellipsis_token, fixed_line_tops, glyph_raise_key, has_shifted_run,
         is_near_natural_line_height, line_ends_paragraph, measure_last_line_deficit,
         paragraph_is_rtl, placed_line_ascent, reaches_past, slant_fallbacks, starts_rtl,
         strikethrough_key, strut_ascent, styled_face, truncated_line_growth, truncated_line_x,
@@ -1025,6 +1025,10 @@ impl CoreTextEngine {
                     shift.as_ref(),
                 );
             }
+            if style.glyph_raise != Points::ZERO {
+                let raise = CFNumber::new_cgfloat(style.glyph_raise.0 as CGFloat);
+                set(range, glyph_raise_key(), raise.as_ref());
+            }
             let decoration = cg_color(style.decoration_color.unwrap_or(style.color));
             let custom = style.decoration_style != nsh_core::DecorationStyle::Solid
                 || style.decoration_thickness.is_some()
@@ -2018,6 +2022,26 @@ impl TextEngine for CoreTextEngine {
                 .into_iter()
                 .map(|(rect, ..)| bounds_of(rect)),
         );
+    }
+
+    fn rasterize(&self, text: &AttributedText) -> Option<nsh_core::TextCoverage> {
+        // Small text in as many pixels as large: strokes thinner than a
+        // pixel have no edges to measure.
+        let size = text.spans.first()?.style.font_size.0 as CGFloat;
+        let scale = (96.0 / size).clamp(1.0, 16.0);
+        let string = self.attributed_string_with_tallest(
+            text,
+            &nsh_core::AttachmentAlignments::default(),
+            None,
+            0.0,
+        );
+        // SAFETY: a valid attributed string, and the line made of it.
+        unsafe {
+            nsh_platform_apple::core_text::line_coverage(
+                &CTLine::with_attributed_string(string.as_ref()),
+                scale,
+            )
+        }
     }
 
     fn register_font(&self, data: &[u8]) -> Result<(), String> {

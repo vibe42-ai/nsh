@@ -999,9 +999,8 @@ impl TextView {
         for line in &text.lines {
             // Nothing of a hidden run is drawn.
             let clipped = hidden.is_some_and(|t| clip_hidden(cx, line, t));
-            CGContext::set_text_position(c, line.origin.x, line.origin.y);
-            // SAFETY: a valid line and context.
-            unsafe { line.line.draw(cx) };
+            // SAFETY: a line of the text engine's string and a valid context.
+            unsafe { nsh_platform_apple::core_text::draw_line(cx, &line.line, line.origin) };
             if text.strikethrough {
                 draw_decorations(cx, line);
             }

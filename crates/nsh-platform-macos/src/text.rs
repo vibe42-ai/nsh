@@ -1848,6 +1848,26 @@ impl TextEngine for CoreTextEngine {
         }
     }
 
+    fn rasterize(&self, text: &AttributedText) -> Option<nsh_core::TextCoverage> {
+        // Small text in as many pixels as large: strokes thinner than a
+        // pixel have no edges to measure.
+        let size = text.spans.first()?.style.font_size.0 as CGFloat;
+        let scale = (96.0 / size).clamp(1.0, 16.0);
+        let string = self.attributed_string_with_tallest(
+            text,
+            &nsh_core::AttachmentAlignments::default(),
+            None,
+            0.0,
+        );
+        // SAFETY: a valid attributed string, and the line made of it.
+        unsafe {
+            nsh_platform_apple::core_text::line_coverage(
+                &CTLine::with_attributed_string(string.as_ref()),
+                scale,
+            )
+        }
+    }
+
     fn register_font(&self, data: &[u8]) -> Result<(), String> {
         // CoreText registers fonts synchronously only from files: write the
         // data to a content-addressed file first.
@@ -4405,7 +4425,11 @@ fn draw_glyphs(cx: &CGContext, line: &LaidLine, stretches: &mut Stretches<'_>) {
                 // (`core_text::oblique`). Glyph positions are relative to
                 // the line's origin.
                 CGContext::set_text_matrix(c, run.text_matrix());
-                CGContext::set_text_position(c, line.origin.x, line.origin.y);
+                let raise = nsh_platform_apple::core_text::raise_in_pixels(
+                    cx,
+                    style.glyph_raise.0 as CGFloat,
+                );
+                CGContext::set_text_position(c, line.origin.x, line.origin.y + raise);
                 // `antialiased` (`fontSmoothing`, as Safari draws
                 // `-webkit-font-smoothing`): the glyphs without the font
                 // smoothing that darkens their stems, which the context
@@ -9336,5 +9360,110 @@ mod cjk_beside_latin {
                 }
             }
         }
+    }
+
+    /// The rows of a 2x picture `text` has ink in, first and last.
+    fn ink_rows(text: &AttributedText) -> (usize, usize) {
+        let engine = CoreTextEngine::default();
+        let prepared = engine.prepare(text);
+        let size = engine.measure(&prepared, None);
+        let layout = engine.layout(&prepared, size);
+        let (width, height) = (
+            (size.width.0 * 2.0).ceil() as usize,
+            (size.height.0 * 2.0).ceil() as usize,
+        );
+        let mut pixels = vec![0u8; width * height * 4];
+        let space = objc2_core_graphics::CGColorSpace::new_device_rgb().unwrap();
+        // SAFETY: `pixels` holds `height` rows of `width` RGBA pixels and
+        // outlives the context.
+        let context = unsafe {
+            objc2_core_graphics::CGBitmapContextCreate(
+                pixels.as_mut_ptr().cast(),
+                width,
+                height,
+                8,
+                width * 4,
+                Some(&space),
+                objc2_core_graphics::CGImageAlphaInfo::PremultipliedLast.0,
+            )
+        }
+        .unwrap();
+        let c = Some(&*context);
+        CGContext::translate_ctm(c, 0.0, height as CGFloat);
+        CGContext::scale_ctm(c, 2.0, -2.0);
+        paint(
+            &context,
+            text,
+            layout.downcast::<CoreTextLayout>().unwrap(),
+            Bounds::new(Point::default(), size),
+            None,
+            None,
+        );
+        drop(context);
+        let inked = |row: &[u8]| row.chunks_exact(4).any(|pixel| pixel[3] > 0);
+        let rows: Vec<usize> = (0..height)
+            .filter(|y| inked(&pixels[y * width * 4..(y + 1) * width * 4]))
+            .collect();
+        (rows[0], rows[rows.len() - 1])
+    }
+
+    #[test]
+    fn a_glyph_raise_moves_glyphs_by_whole_pixels_and_nothing_else() {
+        let plain = style("PingFang SC", 20.0, 26.0);
+        let drawn = |raise: f32| {
+            let mut text = AttributedText::default();
+            text.push(
+                "永国",
+                ResolvedTextStyle {
+                    glyph_raise: Points(raise),
+                    ..plain
+                },
+            );
+            ink_rows(&text)
+        };
+        let (top, bottom) = drawn(0.0);
+        // Less than half of one of the two pixels a point has.
+        assert_eq!(drawn(0.2), (top, bottom));
+        assert_eq!(drawn(0.4), (top - 1, bottom - 1));
+        assert_eq!(drawn(1.0), (top - 2, bottom - 2));
+    }
+
+    /// Heavier text covers more, and text of any size the same share of its
+    /// ems, with the baseline where its glyphs stand.
+    #[test]
+    fn rasterized_text_covers_what_its_weight_and_size_do() {
+        let engine = CoreTextEngine::default();
+        // The ink in ems, how much is above the baseline and how much below.
+        let ink = |weight: u16, size: f32| {
+            let mut text = AttributedText::default();
+            text.push(
+                "永国的明信片",
+                ResolvedTextStyle {
+                    font_weight: weight,
+                    ..style("PingFang SC", size, 0.0)
+                },
+            );
+            let drawn = engine.rasterize(&text).unwrap();
+            assert_eq!(drawn.alpha.len(), drawn.width * drawn.height);
+            let em = drawn.scale * size;
+            let covered: f32 = drawn.alpha.iter().map(|&a| f32::from(a) / 255.0).sum();
+            let rows: Vec<usize> = (0..drawn.height)
+                .filter(|y| {
+                    drawn.alpha[y * drawn.width..][..drawn.width]
+                        .iter()
+                        .any(|&a| a > 127)
+                })
+                .collect();
+            let above = (drawn.baseline - rows[0] as f32) / em;
+            let below = (rows[rows.len() - 1] as f32 + 1.0 - drawn.baseline) / em;
+            (covered / (em * em), above, below)
+        };
+        let (regular, above, below) = ink(400, 96.0);
+        let (semibold, ..) = ink(600, 96.0);
+        assert!(semibold > regular * 1.2, "{regular} {semibold}");
+        let (small, ..) = ink(400, 12.0);
+        assert!((small / regular - 1.0).abs() < 0.02, "{regular} {small}");
+        assert!(above > 0.7 && above < 1.0, "{above}");
+        assert!(below > 0.04 && below < 0.2, "{below}");
     }
 }
