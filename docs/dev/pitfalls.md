@@ -929,6 +929,10 @@ Things that were found the hard way. Read the section of the area you change bef
   `startScroll` and duration), and any command stops the glide in flight.
 - **Android, safe area**: `NshView` reports only the parts of the system bars / keyboard that overlap it (like UIKit's
   `safeAreaInsets`), so embedded views below a toolbar get no top inset. Overlays use the same overlap (`topInset()`).
+- **Android, a floating keyboard has an inset**: a keyboard dragged off the bottom edge (Gboard's floating mode) stays
+  visible to `WindowInsets.isVisible(ime())`, and `getInsets(ime())` keeps the navigation bar's height at the bottom.
+  Taken as a keyboard, it hid what the app hides for one and padded pages by the bar again. `SafeInsets.keyboard` counts
+  only an inset past the system bars, so its height is 0, as an undocked keyboard's is on iPadOS.
 - **Android, dev assets come over plain HTTP**, which apps block by default (API 28+): the dev host APK allows cleartext
   only to `127.0.0.1` via `android:networkSecurityConfig` (`res/xml/nsh_dev_network_security.xml`) unless `nsh.json` sets
   `android.usesCleartextTraffic` to `true`, which emits `android:usesCleartextTraffic="true"` instead; `nsh-dev.aar` sets

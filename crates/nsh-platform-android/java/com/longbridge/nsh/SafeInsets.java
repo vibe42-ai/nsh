@@ -83,6 +83,23 @@ final class SafeInsets {
     }
 
     /**
+     * How far the software keyboard covers the window from its bottom edge (px), the system bars under it included:
+     * {@code 0} for one that covers no more than the bars do. A floating keyboard lies over the content like a window
+     * of its own, and its inset is the navigation bar's alone. {@code bars}: their height, hidden or not, as the
+     * keyboard brings a hidden navigation bar back.
+     */
+    static int keyboard(int ime, int bars) {
+        return ime > bars ? ime : 0;
+    }
+
+    /** {@link #keyboard(int, int)} of {@code insets}, on Android 11 and later. */
+    @android.annotation.TargetApi(30)
+    static int keyboard(WindowInsets insets) {
+        return keyboard(insets.getInsets(WindowInsets.Type.ime()).bottom,
+                insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars()).bottom);
+    }
+
+    /**
      * Resolves safe-area insets from {@code insets} (px: top, right, bottom, left).
      * Returns zeros when {@code insets} is null.
      */

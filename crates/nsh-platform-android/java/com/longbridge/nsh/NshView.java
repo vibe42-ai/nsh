@@ -1155,7 +1155,7 @@ public class NshView extends FrameLayout {
         if (insets != null) {
             int[] bars = SafeInsets.from(insets);
             int keyboardBottom = Build.VERSION.SDK_INT >= 30
-                    ? insets.getInsets(WindowInsets.Type.ime()).bottom
+                    ? SafeInsets.keyboard(insets)
                     : 0;
             int[] gaps = gaps();
             int gapLeft = gaps[0], gapTop = gaps[1], gapRight = gaps[2], gapBottom = gaps[3];
