@@ -45,6 +45,20 @@ public final class CoverDecodeTest {
         check("an exact covering decode stays within the byte limit",
                 (long) exact[0] * exact[1] * 4 <= CoverDecode.MAX_BYTES && exact[0] >= 4_500);
 
+        // A 24 × 24 icon drawn for a 42 pixel view, then shown twice as large.
+        check("a vector image is drawn again for a larger view", CoverDecode.outgrown(42, 42, 0, 0, 84, 84, 84));
+        check("a vector image keeps its drawing in a view no larger", !CoverDecode.outgrown(42, 42, 0, 0, 42, 42, 42));
+        check("a downsampled image is decoded again for a larger view",
+                CoverDecode.outgrown(390, 260, 1560, 1040, 780, 0, 0));
+        check("an image with the pixels the larger view shows is not decoded again",
+                !CoverDecode.outgrown(1560, 1040, 3120, 2080, 780, 0, 0));
+        check("an image decoded at its own size is not decoded again",
+                !CoverDecode.outgrown(200, 100, 200, 100, 780, 780, 390));
+        check("a covering image that still fills the view is not decoded again",
+                !CoverDecode.outgrown(300, 200, 1200, 800, 300, 300, 100));
+        check("a covering image is decoded again for a view of another shape it no longer fills",
+                CoverDecode.outgrown(300, 200, 1200, 800, 300, 100, 300));
+
         System.out.println("CoverDecodeTest: PASS");
     }
 

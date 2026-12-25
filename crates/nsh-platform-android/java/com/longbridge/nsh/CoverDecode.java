@@ -25,6 +25,19 @@ final class CoverDecode {
     }
 
     /**
+     * Whether a view {@code maxPx} long on its longer side, {@code coverWidth} × {@code coverHeight} pixels when the
+     * image covers it (both 0: it does not), shows more pixels than the {@code decodedWidth} × {@code decodedHeight}
+     * bitmap has. {@code width} × {@code height}: the source's size, which a decode never passes, or 0 × 0 for a
+     * vector image, drawn with its shorter side {@code maxPx} long.
+     */
+    static boolean outgrown(
+            int decodedWidth, int decodedHeight, int width, int height, int maxPx, int coverWidth, int coverHeight) {
+        if (width <= 0 || height <= 0) return Math.min(decodedWidth, decodedHeight) < maxPx;
+        int decoded = Math.max(decodedWidth, decodedHeight);
+        return decoded < Math.max(width, height) && decoded < side(maxPx, coverWidth, coverHeight, width, height);
+    }
+
+    /**
      * The power-of-two sample size that keeps a {@code width} × {@code height} image at least {@link #side} long. A
      * covering decode, which can ask for more than the view's side, also stays within {@link #MAX_SIDE} and
      * {@link #MAX_BYTES} (ARGB_8888).

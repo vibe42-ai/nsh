@@ -65,7 +65,7 @@ public final class ImageBudgetRegression extends Instrumentation {
         ImageBox[] views = new ImageBox[2];
         onUi(() -> {
             for (int i = 0; i < views.length; i++) {
-                views[i] = new ImageBox(getTargetContext(), i + 1, null, null);
+                views[i] = new ImageBox(getTargetContext(), i + 1, null, null, null);
                 views[i].layout(0, 0, 16, 16);
                 views[i].setImage(first, 0);
             }
@@ -143,14 +143,14 @@ public final class ImageBudgetRegression extends Instrumentation {
         onUi(() -> {
             FrameLayout parent = new FrameLayout(page);
             page.setContentView(parent);
-            views[0] = new ImageBox(page, 1, null, null);
+            views[0] = new ImageBox(page, 1, null, null, null);
             parent.addView(views[0], 16, 16);
             require(views[0].isShown(), "the first image starts visible");
             views[0].setImage(placeholder, 0);
             views[0].setImage(source, fade);
             parent.setVisibility(View.INVISIBLE);
             // A new child under an already hidden parent may receive no visibility callback.
-            views[1] = new ImageBox(page, 2, null, null);
+            views[1] = new ImageBox(page, 2, null, null, null);
             parent.addView(views[1], 16, 16);
             require(views[1].isAttachedToWindow() && !views[1].isShown(), "the second image starts hidden");
             views[1].setImage(placeholder, 0);

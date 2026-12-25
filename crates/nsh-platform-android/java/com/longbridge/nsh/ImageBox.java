@@ -90,7 +90,14 @@ final class ImageBox extends View implements Node {
     int requestedPx;
     /** The cover box the pending load decodes for (both 0: none), as {@link Images#request} takes it. */
     int coverWidth, coverHeight;
+    /** The view's size in pixels, where a layout animation takes it. */
+    int boxWidth, boxHeight;
+    /** What the shown image was asked for, as {@link #requestedPx}, {@link #coverWidth} and {@link #coverHeight}. */
+    int shownPx, shownCoverWidth, shownCoverHeight;
+    /** The pending larger decode of the shown image (0: none), as {@link #requestedPx} and its cover box. */
+    int enlargePx, enlargeCoverWidth, enlargeCoverHeight;
     final Images.Callback callback;
+    final Images.Callback enlargeCallback;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Matrix matrix = new Matrix();
     private Path path;
@@ -101,11 +108,17 @@ final class ImageBox extends View implements Node {
     }
     private final android.graphics.RectF dest = new android.graphics.RectF();
 
-    ImageBox(Context context, int id, Images.Callback callback, Images.Callback placeholderCallback) {
+    ImageBox(
+            Context context,
+            int id,
+            Images.Callback callback,
+            Images.Callback placeholderCallback,
+            Images.Callback enlargeCallback) {
         super(context);
         this.id = id;
         this.callback = callback;
         this.placeholderCallback = placeholderCallback;
+        this.enlargeCallback = enlargeCallback;
         decor.bordersAbove = true;
         setBackground(decor);
     }
@@ -270,6 +283,29 @@ final class ImageBox extends View implements Node {
         fading = image == null ? 0 : fadeMs;
         fadeStart = SystemClock.uptimeMillis();
         if (hidden) expireHiddenFade();
+        invalidate();
+    }
+
+    /**
+     * Whether the shown bitmap is too small for a view {@code maxPx} long, {@code width} × {@code height} pixels when
+     * the image covers it (both 0: it does not). What the limits of a decode kept small is not asked for again. An
+     * animated image keeps its size: another copy would play from its start.
+     */
+    boolean outgrown(int maxPx, int width, int height) {
+        if (current == null || !(current.content instanceof Bitmap)) return false;
+        if (maxPx <= shownPx && width <= shownCoverWidth && height <= shownCoverHeight) return false;
+        Bitmap bitmap = (Bitmap) current.content;
+        boolean vector = current.vector;
+        return CoverDecode.outgrown(bitmap.getWidth(), bitmap.getHeight(), vector ? 0 : current.width,
+                vector ? 0 : current.height, maxPx, width, height);
+    }
+
+    /** Shows the same image decoded larger: a fade it is in goes on. */
+    void enlarge(Images.Image decoded) {
+        Images.Image next = decoded.retain();
+        if (current != null) current.release();
+        current = next;
+        paint.setShader(shader((Bitmap) decoded.content));
         invalidate();
     }
 

@@ -378,7 +378,7 @@ public final class TouchRoutingRegression extends Instrumentation {
             f.bottom = 100 * dp;
             popup.addView(label);
             // A text, an image and a stack view over the backdrop, below the popup, each taking no touches.
-            covers = new View[] {new TextBox(this, mounter, 6), new ImageBox(this, 7, null, null), new StackBox(this, mounter, 8)};
+            covers = new View[] {new TextBox(this, mounter, 6), new ImageBox(this, 7, null, null, null), new StackBox(this, mounter, 8)};
             for (int i = 0; i < covers.length; i++) {
                 f = Box.frame(covers[i]);
                 f.left = 250 * dp;

@@ -1029,7 +1029,7 @@ final class Mounter {
                                     new Object[] {(double) loaded, (double) total});
                         }
                     }
-                }, (image, error) -> placeholderDone(self[0], image));
+                }, (image, error) -> placeholderDone(self[0], image), (image, error) -> enlarged(self[0], image));
                 self[0].mounter = this;
                 v = self[0];
                 break;
@@ -1602,7 +1602,13 @@ final class Mounter {
             Box.place(v);
         }
         if (!stacks.isEmpty() && wasEmpty != (to[2] <= to[0] || to[3] <= to[1])) bottomBarDirty = true;
-        if (v instanceof ImageBox) loadImage((ImageBox) v);
+        if (v instanceof ImageBox) {
+            ImageBox image = (ImageBox) v;
+            image.boxWidth = to[2] - to[0];
+            image.boxHeight = to[3] - to[1];
+            loadImage(image);
+            enlargeImage(image);
+        }
     }
 
     private Decor decor(View v) {
@@ -3244,6 +3250,7 @@ final class Mounter {
         image.pixelSource = pixelSource;
         image.pixelPlaceholder = pixelPlaceholder;
         loadImage(image);
+        enlargeImage(image);
     }
 
     private void loadImage(ImageBox image) {
@@ -3290,7 +3297,7 @@ final class Mounter {
             Images.Image cached = images.request(
                     image.uri, maxPx, coverWidth, coverHeight, image.blurPx, image.pixelSource, image.callback);
             if (cached != null) {
-                image.requestedPx = 0;
+                shown(image);
                 image.setImage(cached, 0);
                 image.imageShown = true;
                 image.imageSettled = true;
@@ -3318,7 +3325,53 @@ final class Mounter {
         }
     }
 
+    /** The pending source load is what shows: a larger view decodes it again ({@link #enlargeImage}). */
+    private static void shown(ImageBox image) {
+        image.shownPx = image.requestedPx;
+        image.shownCoverWidth = image.coverWidth;
+        image.shownCoverHeight = image.coverHeight;
+        image.requestedPx = 0;
+    }
+
+    /**
+     * Decodes the shown image again when its view has grown past it (a larger interface scale, a window or a pane
+     * made wider), the smaller one showing meanwhile. The same image, so there are no new load events.
+     */
+    private void enlargeImage(ImageBox image) {
+        if (!image.imageShown || image.pixelSource || image.requestedPx != 0 || image.enlargePx != 0) return;
+        // No size: hidden, not smaller.
+        if (image.boxWidth <= 0 || image.boxHeight <= 0) return;
+        int maxPx = Math.max(image.boxWidth, image.boxHeight);
+        boolean cover = image.resizeMode == 0;
+        int coverWidth = cover ? image.boxWidth : 0, coverHeight = cover ? image.boxHeight : 0;
+        if (!image.outgrown(maxPx, coverWidth, coverHeight)) return;
+        image.enlargePx = maxPx;
+        image.enlargeCoverWidth = coverWidth;
+        image.enlargeCoverHeight = coverHeight;
+        Images.Image cached =
+                images.request(image.uri, maxPx, coverWidth, coverHeight, image.blurPx, false, image.enlargeCallback);
+        if (cached != null) enlarged(image, cached);
+    }
+
+    /** The larger decode arrived (null: it failed, and the smaller one stays). The view may have grown meanwhile. */
+    private void enlarged(ImageBox image, Images.Image result) {
+        int maxPx = image.enlargePx;
+        image.enlargePx = 0;
+        if (views.get(image.id) != image || result == null) return;
+        if (!(result.content instanceof android.graphics.Bitmap)) return;
+        image.shownPx = maxPx;
+        image.shownCoverWidth = image.enlargeCoverWidth;
+        image.shownCoverHeight = image.enlargeCoverHeight;
+        image.enlarge(result);
+        enlargeImage(image);
+    }
+
     private void cancelImage(ImageBox image) {
+        if (image.uri != null && image.enlargePx != 0) {
+            images.cancel(image.uri, image.enlargePx, image.enlargeCoverWidth, image.enlargeCoverHeight, image.blurPx,
+                    false, image.enlargeCallback);
+        }
+        image.enlargePx = 0;
         if (image.uri != null && image.requestedPx != 0) {
             images.cancel(image.uri, image.requestedPx, image.coverWidth, image.coverHeight, image.blurPx,
                     image.pixelSource, image.callback);
@@ -3334,7 +3387,7 @@ final class Mounter {
     }
 
     private void imageDone(ImageBox image, Images.Image result, String error) {
-        image.requestedPx = 0;
+        shown(image);
         image.imageSettled = true;
         int id = image.id;
         if (views.get(id) != image) return;
@@ -3346,6 +3399,7 @@ final class Mounter {
             image.imageShown = true;
             image.placeholderSettled = true;
             loaded(image, result);
+            enlargeImage(image);
         } else {
             // The placeholder (if any) stays.
             if (wants(id, Native.ERROR)) event(id, Native.ERROR, error, 0, 0, 0);
