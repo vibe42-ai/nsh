@@ -1226,6 +1226,25 @@ final class Mounter {
             Dynamic d = statics.get(childId);
             if (d != null) applyDynamic(child, d);
         }
+        // Among its siblings: it stays in the window.
+        if (group instanceof Box && child.getParent() == group) {
+            ((Box) group).restack(child, beforeId >= 0 ? views.get(beforeId) : null);
+        } else {
+            move(group, child, beforeId);
+        }
+        // Cells of a mirrored list flip back.
+        int mirror = parent instanceof ScrollBox && mirrors.get(parentId) == 1 ? 2 : 0;
+        if (mirrors.get(childId) != mirror) {
+            if (mirror == 0) mirrors.delete(childId);
+            else mirrors.put(childId, mirror);
+            Dynamic d = statics.get(childId);
+            applyDynamic(child, d != null ? d : new Dynamic());
+        }
+        if (parent instanceof ScrollBox) markStickyDirty((ScrollBox) parent);
+    }
+
+    /** Puts {@code child}, new or another box's, into {@code group}. */
+    private void move(ViewGroup group, View child, int beforeId) {
         // Moved with the focus inside (the views of a layout-only parent that gets an Android view, #5929):
         // removing it gives the focus to the window's root, and the keys typed next with it. The focus is
         // taken back once the view is in again, a move the app does not hear (`moving`).
@@ -1252,15 +1271,6 @@ final class Mounter {
                 heard.onFocusChange(focus, false);
             }
         }
-        // Cells of a mirrored list flip back.
-        int mirror = parent instanceof ScrollBox && mirrors.get(parentId) == 1 ? 2 : 0;
-        if (mirrors.get(childId) != mirror) {
-            if (mirror == 0) mirrors.delete(childId);
-            else mirrors.put(childId, mirror);
-            Dynamic d = statics.get(childId);
-            applyDynamic(child, d != null ? d : new Dynamic());
-        }
-        if (parent instanceof ScrollBox) markStickyDirty((ScrollBox) parent);
     }
 
     private static void add(ViewGroup group, View child, int index) {

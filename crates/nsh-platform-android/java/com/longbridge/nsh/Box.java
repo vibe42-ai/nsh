@@ -645,6 +645,17 @@ class Box extends ViewGroup implements Node, NshView.ShaderFrames {
     private int spilling;
     private static final android.graphics.RectF BOUNDS = new android.graphics.RectF();
 
+    /**
+     * Moves {@code child}, one of this box's children, before {@code before} (last without one), keeping it in the
+     * window. Taking it out and adding it again, as a view new to the box is, draws a web view or a surface in it anew
+     * (a blank frame), ends what animates in it, and cancels the press on it.
+     */
+    void restack(View child, View before) {
+        detachViewFromParent(child);
+        attachViewToParent(child, before != null ? indexOfChild(before) : -1, child.getLayoutParams());
+        invalidate();
+    }
+
     @Override
     public void onViewAdded(View child) {
         super.onViewAdded(child);

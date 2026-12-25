@@ -646,6 +646,11 @@ Things that were found the hard way. Read the section of the area you change bef
   moved back while its transition class goes away would end where that transition led and stay there. The next one
   starts from the running one's last frame (`transitionLooks`), not from the style before it, which the view never
   reached. `tests/transition-cut.test.tsx` checks the first.
+- **Android, a view moved among its siblings**: `removeView` then `addView` takes it out of the window for a moment. A
+  web view or a surface in it is drawn anew (a blank frame), animations its views run end, and the press on it is
+  canceled, so a box that raises its `zIndex` on `onPressDown` never heard `onPress`. `Mounter.insert` reorders a child
+  its box already has with `Box.restack` (`detachViewFromParent`, `attachViewToParent`); only a view new to the box
+  goes through the window. `tests/restack.test.tsx` checks the page and the press.
 - **Android, transforms animated every frame and accessibility**: View's transform setters report a subtree change to
   accessibility whenever the value moves, so a transform set every frame keeps a screen reader receiving content
   changes (and `uiautomator dump` never finds the window idle) for as long as a spinner turns. The platform's own
