@@ -1215,8 +1215,7 @@ public class NshView extends FrameLayout {
             // `hardwareKeyboard()`: one with keys, and not folded away behind the screen.
             c.keyboard != Configuration.KEYBOARD_NOKEYS && c.keyboard != Configuration.KEYBOARD_UNDEFINED
                     && c.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO ? 1 : 0,
-            // `platform.foldable`: `PackageManager.FEATURE_SENSOR_HINGE_ANGLE`, API 30.
-            getContext().getPackageManager().hasSystemFeature("android.hardware.sensor.hinge_angle") ? 1 : 0,
+            folds() ? 1 : 0,
         }, dark, locale.toLanguageTag(), timeZone,
                 // The user's list (an app's own language first, Android 13's
                 // per-app language included), after the embedding app's own.
@@ -1237,6 +1236,23 @@ public class NshView extends FrameLayout {
         // Screens report their own insets only when their options change, so
         // a page already shown would keep the old safe area.
         if (!java.util.Arrays.equals(previous, safe)) mounter.reportAllScreenInsets();
+    }
+
+    /** {@link #folds}'s answer, once asked: the device's own, the same for every view. */
+    private static Boolean folds;
+
+    /**
+     * `platform.foldable`: the device has a hinge angle sensor ({@code Sensor.TYPE_HINGE_ANGLE}, API 30). The sensor
+     * itself, not the system feature that names it, which a device can leave out (the emulator's foldables do).
+     */
+    private boolean folds() {
+        if (folds == null) {
+            android.hardware.SensorManager sensors =
+                    (android.hardware.SensorManager) getContext().getSystemService(Context.SENSOR_SERVICE);
+            folds = Build.VERSION.SDK_INT >= 30 && sensors != null
+                    && !sensors.getSensorList(android.hardware.Sensor.TYPE_HINGE_ANGLE).isEmpty();
+        }
+        return folds;
     }
 
     /**
