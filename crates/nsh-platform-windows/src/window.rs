@@ -2295,6 +2295,9 @@ fn touch_or_pen(
         WM_POINTERCAPTURECHANGED => PointerKind::Cancel,
         _ => PointerKind::Move,
     };
+    if kind == PointerKind::Down {
+        crate::touch_keyboard::touched(surface);
+    }
     let time = surface.clock();
     let sample = pen_sample(id, info.pointerType.0 == 3, hwnd, scale, time);
     crate::input::set_pen_sample(id + 2, Some(sample));
