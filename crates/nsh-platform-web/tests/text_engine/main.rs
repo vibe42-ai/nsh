@@ -42,7 +42,8 @@ mod ffi {
     fn width_for(font: &str, features: &str, text: &str) -> f32 {
         // Fonts differ in width, so a style's change shows.
         text.chars().count() as f32 * (8.0 + (font.len() % 3) as f32)
-            + if features == "normal" {
+            // Letter-spaced text has no ligatures, as no text does here.
+            + if matches!(features, "normal" | "\"clig\" 0, \"liga\" 0") {
                 0.0
             } else {
                 text.chars().count() as f32 * 3.0
@@ -102,9 +103,14 @@ mod ffi {
         // A face the browser has no metrics for yet answers zeros.
         if font.contains("unloaded") {
             (0.0, 0.0)
+        } else if font.contains("tall") {
+            (17.0, 6.0)
         } else {
             (12.0, 4.0)
         }
+    }
+    pub(crate) fn draw_text(_: &str, _: f32, _: f32, _: &str) -> Option<nsh_core::TextCoverage> {
+        None
     }
     pub(crate) fn font_x_height(_font: &str) -> f32 {
         8.0

@@ -10,10 +10,10 @@
 //! (`DrawGlyphRun`) where the engine put them, so what was measured is what
 //! is drawn, and hit-tests them for selections and links.
 //!
-//! Line heights follow Pango's (and so the Linux backend's) model rather
-//! than DirectWrite's: each span is as tall as its own font's ascent and
-//! descent (a fallback font for CJK or emoji does not grow the line), an
-//! explicit `lineHeight` spreads evenly above and below it, and an
+//! Without a `lineHeight`, each span is as tall as its own font's ascent and
+//! descent (a fallback font for CJK or emoji does not grow the line). With
+//! one, the line is that tall and its baseline is where the paragraph's own
+//! font puts it, whatever fonts its spans are set in ([`SpanBox`]). An
 //! attachment stands on the baseline. DirectWrite only breaks lines: it
 //! lays them out on a fixed pitch ([`PITCH`]), which makes its own height
 //! limit cut after exactly `numberOfLines` lines, and the lines are stacked
@@ -25,12 +25,13 @@
 //! (`TextEngine::draws_colors_from_text`).
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::VecDeque,
     ffi::c_void,
     rc::{Rc, Weak},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -41,10 +42,10 @@ use nsh_core::{
     Points, ResolvedTextStyle, Size, TextAlign, TextEngine, TextLayout, TextLine, TextPosition,
     TextSpan, geometry::px,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use windows::{
     Win32::{
-        Foundation::{DWRITE_E_NOCOLOR, HANDLE, HWND},
+        Foundation::{DWRITE_E_NOCOLOR, HWND, RECT},
         Graphics::{
             Direct2D::{
                 CLSID_D2D1Shadow,
@@ -55,37 +56,42 @@ use windows::{
                 D2D1_LINE_JOIN_ROUND, D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_VECTOR4,
                 D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, D2D1_SHADOW_PROP_COLOR,
                 D2D1_STROKE_STYLE_PROPERTIES1, D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
-                ID2D1DeviceContext, ID2D1Effect, ID2D1SolidColorBrush, ID2D1StrokeStyle1,
+                D2D1_TEXT_ANTIALIAS_MODE_ALIASED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                ID2D1CommandList, ID2D1DeviceContext, ID2D1Effect, ID2D1SolidColorBrush,
+                ID2D1StrokeStyle1,
             },
             DirectWrite::{
-                DWRITE_BREAK_CONDITION, DWRITE_BREAK_CONDITION_NEUTRAL, DWRITE_FONT_FEATURE,
-                DWRITE_FONT_FEATURE_TAG, DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL,
-                DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_WEIGHT, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
-                DWRITE_GLYPH_RUN_DESCRIPTION, DWRITE_GRID_FIT_MODE_DEFAULT,
-                DWRITE_HIT_TEST_METRICS, DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES,
-                DWRITE_INLINE_OBJECT_METRICS, DWRITE_LINE_METRICS,
+                DWRITE_BREAK_CONDITION, DWRITE_BREAK_CONDITION_NEUTRAL,
+                DWRITE_FONT_AXIS_TAG_WEIGHT, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FEATURE,
+                DWRITE_FONT_FEATURE_TAG, DWRITE_FONT_METRICS, DWRITE_FONT_METRICS1,
+                DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC,
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_GLYPH_OFFSET,
+                DWRITE_GLYPH_RUN, DWRITE_GLYPH_RUN_DESCRIPTION, DWRITE_GRID_FIT_MODE_DEFAULT,
+                DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED,
+                DWRITE_HIT_TEST_METRICS, DWRITE_INLINE_OBJECT_METRICS, DWRITE_LINE_METRICS,
                 DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_MATRIX, DWRITE_MEASURING_MODE,
                 DWRITE_MEASURING_MODE_NATURAL, DWRITE_OVERHANG_METRICS, DWRITE_PIXEL_GEOMETRY_FLAT,
                 DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
                 DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_RENDERING_MODE_ALIASED,
-                DWRITE_RENDERING_MODE_DEFAULT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
-                DWRITE_STRIKETHROUGH, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_STRIKETHROUGH,
+                DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
                 DWRITE_TEXT_ALIGNMENT_JUSTIFIED, DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+                DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TEXTURE_ALIASED_1x1,
                 DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                 DWRITE_TRIMMING_GRANULARITY_NONE, DWRITE_UNDERLINE, DWRITE_UNICODE_RANGE,
                 DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_NO_WRAP,
                 IDWriteFactory2, IDWriteFactory5, IDWriteFont, IDWriteFontCollection,
-                IDWriteFontCollection1, IDWriteFontFace, IDWriteFontFace2, IDWriteFontFallback,
-                IDWriteFontFile, IDWriteInMemoryFontFileLoader, IDWriteInlineObject,
-                IDWriteInlineObject_Impl, IDWriteNumberSubstitution, IDWritePixelSnapping_Impl,
-                IDWriteRenderingParams, IDWriteRenderingParams1, IDWriteRenderingParams2,
-                IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl, IDWriteTextFormat,
-                IDWriteTextFormat1, IDWriteTextLayout, IDWriteTextLayout1, IDWriteTextRenderer,
-                IDWriteTextRenderer_Impl, IDWriteTypography,
+                IDWriteFontCollection1, IDWriteFontFace, IDWriteFontFace1, IDWriteFontFace2,
+                IDWriteFontFace5, IDWriteFontFallback, IDWriteFontFile,
+                IDWriteInMemoryFontFileLoader, IDWriteInlineObject, IDWriteInlineObject_Impl,
+                IDWriteNumberSubstitution, IDWritePixelSnapping_Impl, IDWriteRenderingParams,
+                IDWriteRenderingParams1, IDWriteRenderingParams2, IDWriteTextAnalysisSource,
+                IDWriteTextAnalysisSource_Impl, IDWriteTextFormat, IDWriteTextFormat1,
+                IDWriteTextFormat3, IDWriteTextLayout, IDWriteTextLayout1, IDWriteTextLayout4,
+                IDWriteTextRenderer, IDWriteTextRenderer_Impl, IDWriteTypography,
             },
-            Gdi::{AddFontMemResourceEx, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+            Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
         },
     },
     core::{BOOL, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement},
@@ -155,20 +161,12 @@ struct Registry {
     files: Vec<(u64, IDWriteFontFile)>,
     /// A collection of all of them.
     collection: Option<IDWriteFontCollection1>,
-    /// Process-private GDI font handles for windowless RichEdit (`<Input>`),
-    /// kept alive for the process lifetime.
-    gdi_handles: Vec<HANDLE>,
-    /// Lowercased family names successfully loaded into GDI via
-    /// `AddFontMemResourceEx`.
-    gdi_families: Option<FxHashSet<String>>,
 }
 
 static REGISTRY: Mutex<Shared<Registry>> = Mutex::new(Shared(Registry {
     loader: None,
     files: Vec::new(),
     collection: None,
-    gdi_handles: Vec::new(),
-    gdi_families: None,
 }));
 
 /// Bumped when a font is registered: engines resolve families again.
@@ -186,6 +184,30 @@ fn hash(data: &[u8]) -> u64 {
     hasher.finish()
 }
 
+/// `font` without the flag that has it scaled to whole pixels per em (bit 3
+/// of `head`'s flags, which fonts set for their hinting): DirectWrite would
+/// draw 13 points at 150% with the glyphs of 20 pixels at the advances of
+/// 19.5.
+fn at_fractional_sizes(font: &[u8]) -> Cow<'_, [u8]> {
+    fn flags(font: &[u8]) -> Option<usize> {
+        let u32_at = |at: usize| Some(u32::from_be_bytes(*font.get(at..)?.first_chunk()?));
+        let tables = u16::from_be_bytes(*font.get(4..)?.first_chunk()?);
+        let head = (0..usize::from(tables))
+            .map(|i| 12 + 16 * i)
+            .find(|&at| font.get(at..at + 4) == Some(b"head"))?;
+        let low = usize::try_from(u32_at(head + 8)?).ok()?.checked_add(17)?;
+        (font.get(low)? & 8 != 0).then_some(low)
+    }
+    let Some(at) = flags(font) else {
+        return Cow::Borrowed(font);
+    };
+    let mut font = font.to_vec();
+    if let Some(flags) = font.get_mut(at) {
+        *flags &= !8;
+    }
+    Cow::Owned(font)
+}
+
 /// Adds the font in `data` to the registry's collection.
 fn add_font(data: &[u8]) -> Result<(), String> {
     let factory: IDWriteFactory5 = crate::gfx::dwrite()
@@ -197,10 +219,10 @@ fn add_font(data: &[u8]) -> Result<(), String> {
     if r.files.iter().any(|(k, _)| *k == key) {
         return Ok(());
     }
+    let data = &*at_fractional_sizes(data);
     // SAFETY: COM calls on live objects; without an owner object
     // DirectWrite copies the font data, which only has to live through the
-    // call. `AddFontMemResourceEx` likewise copies `data` into session memory
-    // and writes the installed count to our local `u32`.
+    // call.
     unsafe {
         if r.loader.is_none() {
             let loader = factory
@@ -235,43 +257,9 @@ fn add_font(data: &[u8]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         r.files.push((key, file));
         r.collection = Some(collection);
-        // Also expose the decoded TrueType/OpenType bytes to GDI so windowless
-        // RichEdit (`<Input>`) can resolve process-private memory fonts. A GDI
-        // rejection never fails DirectWrite registration.
-        if let Ok(len) = u32::try_from(data.len()) {
-            let mut installed = 0u32;
-            let handle = AddFontMemResourceEx(
-                data.as_ptr().cast(),
-                len,
-                None,
-                (&raw mut installed).cast_const(),
-            );
-            if !handle.is_invalid() && installed > 0 {
-                r.gdi_handles.push(handle);
-                if let Ok(font) = parse_font(data) {
-                    let set = r.gdi_families.get_or_insert_with(FxHashSet::default);
-                    for s in font_family_names(&font) {
-                        set.insert(s.to_lowercase());
-                    }
-                }
-            } else {
-                log::debug!("GDI AddFontMemResourceEx could not register custom font");
-            }
-        }
     }
     FONT_GENERATION.fetch_add(1, Ordering::Release);
     Ok(())
-}
-
-/// Whether `family` was successfully registered in GDI via
-/// `AddFontMemResourceEx`.
-fn has_gdi_family(family: &str) -> bool {
-    let registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    registry
-        .0
-        .gdi_families
-        .as_ref()
-        .is_some_and(|set| set.contains(&family.to_lowercase()))
 }
 
 /// The registered fonts' collection.
@@ -350,6 +338,120 @@ fn font_style(italic: bool) -> DWRITE_FONT_STYLE {
     } else {
         DWRITE_FONT_STYLE_NORMAL
     }
+}
+
+/// A variable font. A font weight alone picks the nearest of its named
+/// weights; [`Variable::set_weight`] sets text at exactly the one asked for.
+#[derive(Debug, Clone)]
+pub(crate) struct Variable(IDWriteFontFace);
+
+impl Variable {
+    /// `font`, if it is one (`None` before Windows 10 1803, which has no
+    /// font axes).
+    fn of(font: &IDWriteFont) -> Option<Self> {
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            let face = font.CreateFontFace().ok()?;
+            let variable = face.cast::<IDWriteFontFace5>().ok()?.HasVariations();
+            variable.as_bool().then_some(Variable(face))
+        }
+    }
+
+    /// Whether it has a glyph for `c`.
+    fn has(&self, c: char) -> bool {
+        let (c, mut glyph) = (u32::from(c), 0u16);
+        // SAFETY: a COM call on a live face with one character and one glyph.
+        unsafe { self.0.GetGlyphIndices(&c, 1, &mut glyph) }.is_ok() && glyph != 0
+    }
+
+    /// Its face at exactly `weight`.
+    fn at(&self, weight: u16) -> Option<IDWriteFontFace> {
+        // SAFETY: COM calls on live objects with a local array.
+        unsafe {
+            let face: IDWriteFontFace5 = self.0.cast().ok()?;
+            let mut axes =
+                vec![DWRITE_FONT_AXIS_VALUE::default(); face.GetFontAxisValueCount() as usize];
+            face.GetFontAxisValues(&mut axes).ok()?;
+            for axis in &mut axes {
+                if axis.axisTag == DWRITE_FONT_AXIS_TAG_WEIGHT {
+                    axis.value = f32::from(weight);
+                }
+            }
+            let resource = face.GetFontResource().ok()?;
+            resource
+                .CreateFontFace(self.0.GetSimulations(), &axes)
+                .ok()?
+                .cast()
+                .ok()
+        }
+    }
+
+    /// Sets the characters of `r` in `layout`, whose text is `units`, that
+    /// the font has at exactly `weight`. Not the others: axes make
+    /// DirectWrite embolden the regular weight of a static fallback font
+    /// instead of taking its bold one.
+    fn set_weight(
+        &self,
+        layout: &IDWriteTextLayout4,
+        units: &[u16],
+        weight: u16,
+        r: DWRITE_TEXT_RANGE,
+    ) {
+        let axis = [DWRITE_FONT_AXIS_VALUE {
+            axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+            value: f32::from(weight),
+        }];
+        let end = (r.startPosition as usize + r.length as usize).min(units.len());
+        let (mut chars, mut starts) = (Vec::new(), Vec::new());
+        let mut at = r.startPosition as usize;
+        while at < end {
+            let (next, cp) = decode_next_scalar(units, at).unwrap_or((at + 1, 0));
+            chars.push(cp);
+            starts.push(at as u32);
+            at = next;
+        }
+        let mut glyphs = vec![0u16; chars.len()];
+        // SAFETY: a COM call on a live face with as many glyphs as characters.
+        let found = unsafe {
+            self.0
+                .GetGlyphIndices(chars.as_ptr(), chars.len() as u32, glyphs.as_mut_ptr())
+        };
+        if found.is_err() {
+            return;
+        }
+        let set = |from: u32, to: u32| {
+            // SAFETY: a COM call on a live layout with a local array.
+            let _ = unsafe { layout.SetFontAxisValues(&axis, range(from, to)) };
+        };
+        let mut open: Option<u32> = None;
+        for ((&cp, &at), &glyph) in chars.iter().zip(&starts).zip(&glyphs) {
+            // A mark is set as the character it is on.
+            if glyph == 0 && !joins_cluster(cp) {
+                if let Some(from) = open.take() {
+                    set(from, at);
+                }
+            } else if glyph != 0 && open.is_none() {
+                open = Some(at);
+            }
+        }
+        if let Some(from) = open {
+            set(from, end as u32);
+        }
+    }
+}
+
+/// Whether `cp` belongs to the character before it: a combining mark, a
+/// joiner or a variation selector.
+fn joins_cluster(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200C..=0x200D
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+    )
 }
 
 /// Vertical metrics of a font, in ems.
@@ -906,69 +1008,25 @@ fn find_font(
     name: &str,
     weight: u16,
     italic: bool,
-) -> Option<Metrics> {
+) -> Option<(Metrics, Option<Variable>)> {
     let font = find_matching_font(collection, name, weight, italic)?;
     let mut m = DWRITE_FONT_METRICS::default();
     // SAFETY: COM call on a live font with a local out value.
     unsafe { font.GetMetrics(&mut m) };
-    Some(Metrics::of(&m))
-}
-
-/// The Win32/GDI family name (Name ID 1) of `font`, if present: GDI
-/// (`AddFontMemResourceEx`) indexes non-RIBBI weights under this name rather
-/// than the DirectWrite typographic family name (Name ID 16).
-fn win32_family_name(font: &IDWriteFont) -> Option<String> {
-    let mut strings = None;
-    let mut exists = BOOL(0);
-    // SAFETY: COM calls on live objects with local out values and sized buffers.
-    unsafe {
-        font.GetInformationalStrings(
-            DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES,
-            &mut strings,
-            &mut exists,
-        )
-        .ok()?;
-        if !exists.as_bool() {
-            return None;
-        }
-        let strings = strings?;
-        if strings.GetCount() == 0 {
-            return None;
-        }
-        let mut index = 0u32;
-        let mut found = BOOL(0);
-        if strings
-            .FindLocaleName(&HSTRING::from("en-us"), &mut index, &mut found)
-            .is_err()
-            || !found.as_bool()
-        {
-            index = 0;
-        }
-        let len = strings.GetStringLength(index).ok()? as usize;
-        if len == 0 {
-            return None;
-        }
-        let mut buf = vec![0u16; len + 1];
-        strings.GetString(index, &mut buf).ok()?;
-        Some(String::from_utf16_lossy(&buf[..len]))
-    }
+    Some((Metrics::of(&m), Variable::of(&font)))
 }
 
 /// A `fontFamily` list resolved for a text input (`<Input>`).
 pub(crate) struct ResolvedFamily {
     /// The primary family name for DirectWrite `CreateTextFormat`.
     pub(crate) name: HSTRING,
-    /// The face name for RichEdit `CHARFORMAT2W.szFaceName`.
-    pub(crate) gdi_name: String,
-    /// True when `gdi_name` is an app-registered memory font loaded via GDI
-    /// `AddFontMemResourceEx` (RichEdit must render in GDI mode because
-    /// `TXTBIT_D2DDWRITE` only sees DirectWrite's system font collection).
-    pub(crate) gdi_custom: bool,
     /// The custom font collection when the primary family is app-registered.
     pub(crate) collection: Option<IDWriteFontCollection>,
     /// Any remaining installed/registered families in the stack as DirectWrite
     /// fallback (`None`: the system's alone).
     pub(crate) fallback: Option<IDWriteFontFallback>,
+    /// The primary family's font, if that is a variable one.
+    pub(crate) variable: Option<Variable>,
 }
 
 /// Builds a DirectWrite fallback chain over `families` followed by the
@@ -1026,40 +1084,23 @@ pub(crate) fn resolve_family(family: Option<&str>, weight: u16, italic: bool) ->
         Some(name) => family_names(name, &ui),
         None => vec![ui.to_string()],
     };
-    let find = |name: &str| -> Option<(String, String, bool)> {
+    let find = |name: &str| -> Option<(String, bool)> {
         if let Some(c) = &custom
-            && let Some(font) = find_matching_font(c, name, weight, italic)
+            && find_matching_font(c, name, weight, italic).is_some()
         {
-            let gdi = win32_family_name(&font).unwrap_or_else(|| name.to_owned());
-            return Some((name.to_owned(), gdi, true));
+            return Some((name.to_owned(), true));
         }
         find_matching_font(system.as_ref()?, name, weight, italic)?;
-        Some((name.to_owned(), name.to_owned(), false))
+        Some((name.to_owned(), false))
     };
-    let (primary, mut gdi_name, is_custom) = names
+    let (primary, is_custom) = names
         .iter()
         .find_map(|n| find(n))
         .or_else(|| names.iter().find_map(|n| alias(n).and_then(find)))
-        .unwrap_or_else(|| (ui.to_string(), ui.to_string(), false));
-    let mut gdi_custom = is_custom && (has_gdi_family(&gdi_name) || has_gdi_family(&primary));
-    // If DirectWrite accepted the custom font but GDI rejected it, keep the
-    // custom font for DirectWrite (`CreateTextFormat`) while giving RichEdit
-    // the next installed system family in the stack (or the UI font).
-    if is_custom && !gdi_custom {
-        let find_system = |name: &str| -> Option<String> {
-            find_matching_font(system.as_ref()?, name, weight, italic)?;
-            Some(name.to_owned())
-        };
-        gdi_name = names
-            .iter()
-            .find_map(|n| find_system(n))
-            .or_else(|| names.iter().find_map(|n| alias(n).and_then(find_system)))
-            .unwrap_or_else(|| ui.to_string());
-        gdi_custom = false;
-    }
+        .unwrap_or_else(|| (ui.to_string(), false));
     let primary_h = HSTRING::from(&primary);
     let mut others: Vec<(HSTRING, bool)> = Vec::new();
-    for (found, _, registered) in names
+    for (found, registered) in names
         .iter()
         .filter_map(|n| find(n).or_else(|| alias(n).and_then(find)))
     {
@@ -1069,12 +1110,15 @@ pub(crate) fn resolve_family(family: Option<&str>, weight: u16, italic: bool) ->
         }
     }
     let fallback = build_fallback(&factory, &others, custom.as_ref());
+    let variable = if is_custom { &custom } else { &system }
+        .as_ref()
+        .and_then(|c| find_matching_font(c, &primary, weight, italic))
+        .and_then(|font| Variable::of(&font));
     ResolvedFamily {
         name: primary_h,
-        gdi_name,
-        gdi_custom,
         collection: if is_custom { custom } else { None },
         fallback,
+        variable,
     }
 }
 
@@ -1107,7 +1151,7 @@ fn dwrite_family_name(font: &IDWriteFont) -> Option<String> {
     }
 }
 
-/// Text for DirectWrite's font fallback ([`fallback_faces`]): one
+/// Text for DirectWrite's font fallback ([`FieldFonts::first`]): one
 /// left-to-right paragraph in one locale.
 #[implement(IDWriteTextAnalysisSource)]
 struct FallbackSource {
@@ -1188,101 +1232,166 @@ impl IDWriteTextAnalysisSource_Impl for FallbackSource_Impl {
     }
 }
 
-/// The runs of `text` (UTF-16) the first installed family of `family`
-/// lacks, each with the family name of the font DirectWrite falls back
-/// to for it, the way Text draws them: the rest of the stack, then the
-/// system's fallback for `locale` (empty: the user's). `(start, length,
-/// face)`, adjacent runs of one face merged.
-///
-/// RichEdit (`<Input>`) takes a single face and binds Han characters to it
-/// whenever it covers a CJK character set, so a Japanese face showed boxes
-/// for Simplified Chinese characters it has no glyph for (#6452).
-pub(crate) fn fallback_faces(
-    text: &[u16],
-    family: &ResolvedFamily,
+/// The font of each character of a field: the one text in its style has for
+/// it. RichEdit asks for them ([`crate::richedit`]).
+pub(crate) struct FieldFonts {
+    family: HSTRING,
+    collection: Option<IDWriteFontCollection>,
+    /// The family's own font, at exactly the weight asked for.
+    own: Option<IDWriteFontFace>,
+    fallback: Option<IDWriteFontFallback>,
     weight: u16,
     italic: bool,
-    locale: &str,
-) -> Vec<(u32, u32, String)> {
-    let mut out: Vec<(u32, u32, String)> = Vec::new();
-    // Nothing to fall back for in ASCII (the common case: no COM calls).
-    if text.iter().all(|&u| u < 0x80) {
-        return out;
+    /// NUL-terminated.
+    locale: Vec<u16>,
+}
+
+impl Default for FieldFonts {
+    /// The system's UI font.
+    fn default() -> Self {
+        Self::new(&resolve_family(None, 400, false), 400, false, "")
     }
-    let factory = crate::gfx::dwrite();
-    // SAFETY: COM calls on live objects with local out values; the source
-    // holds its text for the calls.
-    unsafe {
-        let fallback = match &family.fallback {
-            Some(f) => f.clone(),
-            None => match factory.GetSystemFontFallback() {
-                Ok(f) => f,
-                Err(_) => return out,
-            },
-        };
+}
+
+impl FieldFonts {
+    /// The most of a text [`FieldFonts::first`] looks at in one go: RichEdit
+    /// asks for what is left of a paragraph after each run.
+    const RUN: usize = 512;
+
+    pub(crate) fn new(family: &ResolvedFamily, weight: u16, italic: bool, locale: &str) -> Self {
+        let factory = crate::gfx::dwrite();
         // `MapCharacters` looks the base family up only in the collection
-        // it is given: unlike a text format's, a missing collection is not
-        // the system's, and every character then went to the fallback
-        // (ASCII included), so a field's own face lost the text it covers.
-        let collection = match &family.collection {
-            Some(c) => Some(c.clone()),
-            None => {
-                let mut system = None;
-                let _ = factory.GetSystemFontCollection(&mut system, false);
-                system
-            }
+        // it is given: unlike a text format's, a missing one is not the
+        // system's.
+        let collection = family.collection.clone().or_else(|| {
+            let mut system = None;
+            // SAFETY: a COM call with a local out value.
+            let _ = unsafe { factory.GetSystemFontCollection(&mut system, false) };
+            system
+        });
+        // SAFETY: COM calls on live objects.
+        let own = || unsafe {
+            let font = find_matching_font(
+                collection.as_ref()?,
+                &family.name.to_string_lossy(),
+                weight,
+                italic,
+            )?;
+            font.CreateFontFace().ok()
         };
-        let mut locale_w: Vec<u16> = locale.encode_utf16().collect();
-        locale_w.push(0);
+        let own = match &family.variable {
+            Some(variable) => variable.at(weight),
+            None => own(),
+        };
+        FieldFonts {
+            family: family.name.clone(),
+            own,
+            // SAFETY: a COM call on the live factory.
+            fallback: family
+                .fallback
+                .clone()
+                .or_else(|| unsafe { factory.GetSystemFontFallback() }.ok()),
+            collection,
+            weight,
+            italic,
+            locale: locale.encode_utf16().chain([0]).collect(),
+        }
+    }
+
+    /// The name of the family, the first of its list the system or the app
+    /// has.
+    pub(crate) fn family(&self) -> &[u16] {
+        &self.family
+    }
+
+    /// The font `text` (UTF-16) starts in, and how many of its units are in
+    /// it.
+    pub(crate) fn first(&self, text: &[u16]) -> Option<(IDWriteFontFace, u32)> {
+        // Not in the middle of a character.
+        let joined = |at: usize| {
+            text.get(at - 1) == Some(&ZWJ)
+                || text
+                    .get(at)
+                    .is_some_and(|&u| (0xDC00..=0xDFFF).contains(&u) || joins_cluster(u.into()))
+        };
+        let end = (Self::RUN..text.len()).find(|&at| !joined(at));
+        let text = text.get(..end.unwrap_or(text.len()))?;
+        let len = text.len() as u32;
+        // ASCII is in the family's own font (the common case).
+        if let Some(own) = &self.own
+            && text.iter().all(|&u| u < 0x80)
+        {
+            return Some((own.clone(), len));
+        }
         let source: IDWriteTextAnalysisSource = FallbackSource {
             text: text.to_vec(),
-            locale: locale_w,
+            locale: self.locale.clone(),
         }
         .into();
-        let len = text.len() as u32;
-        let primary = family.name.to_string_lossy().to_lowercase();
-        let gdi = family.gdi_name.to_lowercase();
-        let mut pos = 0u32;
-        while pos < len {
-            let mut mapped = 0u32;
-            let mut font: Option<IDWriteFont> = None;
-            let mut scale = 1.0f32;
-            if fallback
+        let (mut mapped, mut font, mut scale) = (0u32, None, 1.0f32);
+        // SAFETY: COM calls on live objects with local out values; the source
+        // holds its text for the call.
+        unsafe {
+            self.fallback
+                .as_ref()?
                 .MapCharacters(
                     &source,
-                    pos,
-                    len - pos,
-                    collection.as_ref(),
-                    &family.name,
-                    DWRITE_FONT_WEIGHT(i32::from(weight)),
-                    font_style(italic),
+                    0,
+                    len,
+                    self.collection.as_ref(),
+                    &self.family,
+                    DWRITE_FONT_WEIGHT(i32::from(self.weight)),
+                    font_style(self.italic),
                     DWRITE_FONT_STRETCH_NORMAL,
                     &mut mapped,
                     &mut font,
                     &mut scale,
                 )
-                .is_err()
-                || mapped == 0
-            {
-                break;
-            }
-            if let Some(font) = font
-                && let Some(name) = dwrite_family_name(&font)
-            {
-                let lower = name.to_lowercase();
-                if lower != primary && lower != gdi {
-                    match out.last_mut() {
-                        Some((start, n, face)) if *start + *n == pos && *face == name => {
-                            *n += mapped;
-                        }
-                        _ => out.push((pos, mapped, name)),
-                    }
-                }
-            }
-            pos += mapped;
+                .ok()?;
         }
+        let mapped = mapped.clamp(1, len.max(1));
+        let own = self.own.as_ref();
+        let Some(font) = font else {
+            return Some((own?.clone(), mapped));
+        };
+        if let Some(own) = own
+            && dwrite_family_name(&font).is_some_and(|name| {
+                name.to_lowercase() == self.family.to_string_lossy().to_lowercase()
+            })
+        {
+            return Some((own.clone(), mapped));
+        }
+        // SAFETY: a COM call on a live font.
+        Some((unsafe { font.CreateFontFace() }.ok()?, mapped))
     }
-    out
+}
+
+/// The faces fields were drawn in, by the number RichEdit knows each by (its
+/// place here, from one). RichEdit keeps what it made of a number, so one
+/// always means the same face.
+static FIELD_FACES: Mutex<Shared<Vec<IDWriteFontFace>>> = Mutex::new(Shared(Vec::new()));
+
+/// The number of `face` for RichEdit.
+pub(crate) fn field_face_id(face: &IDWriteFontFace) -> u32 {
+    let mut faces = FIELD_FACES.lock().unwrap_or_else(|e| e.into_inner());
+    let same = |other: &IDWriteFontFace| {
+        other.as_raw() == face.as_raw()
+            || face
+                .cast::<IDWriteFontFace5>()
+                // SAFETY: a COM call on live faces.
+                .is_ok_and(|face| unsafe { face.Equals(other) }.as_bool())
+    };
+    let at = faces.0.iter().position(same).unwrap_or_else(|| {
+        faces.0.push(face.clone());
+        faces.0.len() - 1
+    });
+    at as u32 + 1
+}
+
+/// The face RichEdit knows as `id`.
+pub(crate) fn field_face(id: u32) -> Option<IDWriteFontFace> {
+    let faces = FIELD_FACES.lock().unwrap_or_else(|e| e.into_inner());
+    faces.0.get((id as usize).checked_sub(1)?).cloned()
 }
 
 /// A `fontFamily` resolved to an installed (or registered) family.
@@ -1294,6 +1403,8 @@ struct Face {
     custom: bool,
     /// Its primary font's metrics.
     metrics: Metrics,
+    /// Its primary font, if that is a variable one.
+    variable: Option<Variable>,
     /// The other families of its `fontFamily` list the system has, which
     /// characters the first lacks are taken from before the system's
     /// fallback (`None`: the system's alone).
@@ -1314,6 +1425,9 @@ struct FontInfo {
     cap_x: (f32, f32),
     /// Ascent and descent (points), for span backgrounds.
     extents: (f32, f32),
+    /// How far its tallest and deepest glyphs reach above and below the
+    /// baseline (points), which may be past its ascent and descent.
+    reach: (f32, f32),
     /// It has color glyphs (emoji).
     color: bool,
 }
@@ -1435,6 +1549,21 @@ pub(crate) struct WinLayout {
     /// The attachments placed, to hit test lines that hold them (the text
     /// is not at hand there).
     inline: Vec<Inline>,
+    /// Where its ink ends, once asked for ([`WinLayout::reach`]).
+    reach: OnceLock<Reach>,
+}
+
+/// Where the ink of a layout ends (content coordinates): glyphs reach past
+/// lines set tighter than their font, and past the ends of a line by what
+/// they lean or swing out.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reach {
+    top: f32,
+    bottom: f32,
+    /// The right end of the longest line, and how far its glyphs may lean
+    /// out of it.
+    right: f32,
+    lean: f32,
 }
 
 // --- Recording ------------------------------------------------------------------------------
@@ -1697,8 +1826,13 @@ impl IDWriteInlineObject_Impl for Placeholder_Impl {
 
 // --- The engine ---------------------------------------------------------------------------
 
-/// A span's line box: its primary font's ascent and descent (points) and
-/// its `lineHeight` (0: the font's).
+/// A span's line box: the ascent and descent (points) its lines are placed
+/// by and its `lineHeight` (0: the font's).
+///
+/// Without a `lineHeight` they are its own font's. With one they are those of
+/// the paragraph's font at the span's size: a span in another family (a CJK
+/// one beside a Latin one) then neither moves the baseline nor grows the
+/// line, and one in another size only does by its size.
 #[derive(Debug, Clone, Copy)]
 struct SpanBox {
     start: u32,
@@ -1930,7 +2064,7 @@ fn is_trim_space(unit: Option<&u16>) -> bool {
 }
 
 /// The line metrics of a configured layout.
-fn line_metrics(layout: &IDWriteTextLayout, buf: &mut Vec<DWRITE_LINE_METRICS>) {
+pub(crate) fn line_metrics(layout: &IDWriteTextLayout, buf: &mut Vec<DWRITE_LINE_METRICS>) {
     if buf.is_empty() {
         buf.resize(4, DWRITE_LINE_METRICS::default());
     }
@@ -2179,9 +2313,10 @@ pub struct DWriteTextEngine {
     faces: RefCell<FxHashMap<FaceKey, Rc<Face>>>,
     /// Fonts runs are set in, by face and size.
     fonts: RefCell<FxHashMap<(usize, u32), Arc<FontInfo>>>,
-    /// Typographies by variant and explicit feature settings.
+    /// Typographies by variant, explicit feature settings and whether the
+    /// letters are spaced.
     typographies: RefCell<
-        FxHashMap<(nsh_core::FontVariant, nsh_core::FontFeatureSettings), IDWriteTypography>,
+        FxHashMap<(nsh_core::FontVariant, nsh_core::FontFeatureSettings, bool), IDWriteTypography>,
     >,
     /// The registered fonts as of [`FONT_GENERATION`].
     custom: RefCell<(u64, Option<IDWriteFontCollection>)>,
@@ -2251,14 +2386,43 @@ fn range(start: u32, end: u32) -> DWRITE_TEXT_RANGE {
     }
 }
 
+/// The features text has without asking. DirectWrite applies them by itself,
+/// but a typography stands in place of that set: one that only names tabular
+/// figures would lose the font's kerning.
+const DEFAULT_FEATURES: [[u8; 4]; 9] = [
+    *b"calt", *b"ccmp", *b"clig", *b"kern", *b"liga", *b"locl", *b"mark", *b"mkmk", *b"rlig",
+];
+
+/// The ligatures spaced letters go without, as in CoreText and browsers.
+const LIGATURES: [[u8; 4]; 2] = [*b"clig", *b"liga"];
+
+/// Whether text in `style` needs a typography: DirectWrite's own features
+/// are not what it asks for.
+fn needs_typography(style: &ResolvedTextStyle) -> bool {
+    style.font_variant.0 != 0
+        || style.font_feature_settings != Default::default()
+        || style.letter_spacing.0 != 0.0
+}
+
+/// The features `style` is set with: the default ones, without ligatures
+/// between spaced letters, and what it asks for over them.
 fn create_typography(
     factory: &IDWriteFactory2,
     style: &ResolvedTextStyle,
 ) -> Option<IDWriteTypography> {
+    let asked: Vec<_> = style
+        .font_feature_settings
+        .effective(style.font_variant)
+        .collect();
+    let spaced = style.letter_spacing.0 != 0.0;
+    let defaults = DEFAULT_FEATURES
+        .into_iter()
+        .filter(|tag| !asked.iter().any(|(t, _)| t == tag))
+        .map(|tag| (tag, u32::from(!(spaced && LIGATURES.contains(&tag)))));
     // SAFETY: COM calls on live objects.
     unsafe {
         let typography = factory.CreateTypography().ok()?;
-        for (tag, value) in style.font_feature_settings.effective(style.font_variant) {
+        for (tag, value) in defaults.chain(asked.iter().copied()) {
             let _ = typography.AddFontFeature(DWRITE_FONT_FEATURE {
                 nameTag: DWRITE_FONT_FEATURE_TAG(u32::from_le_bytes(tag)),
                 parameter: value,
@@ -2268,20 +2432,55 @@ fn create_typography(
     }
 }
 
-/// Inputs draw their placeholders with DirectWrite, separately from the
-/// native RichEdit body. Keep the legacy placeholder typography unchanged
-/// when only `fontVariant` is set.
-pub(crate) fn apply_placeholder_typography(
+/// Sets the weight and the features of `style` on a layout of `units` in
+/// that one style (canvas text, input placeholders), as paragraphs have
+/// them; `variable` is its family's ([`ResolvedFamily::variable`]).
+pub(crate) fn style_layout(
     layout: &IDWriteTextLayout,
+    units: &[u16],
     style: &ResolvedTextStyle,
-    len: u32,
+    variable: Option<&Variable>,
 ) {
-    if style.font_feature_settings != Default::default()
+    let all = range(0, units.len() as u32);
+    if let Some(variable) = variable
+        && let Ok(layout) = layout.cast::<IDWriteTextLayout4>()
+    {
+        variable.set_weight(&layout, units, style.font_weight, all);
+    }
+    if needs_typography(style)
         && let Some(typography) = create_typography(&crate::gfx::dwrite(), style)
     {
-        // SAFETY: COM calls on live objects with the placeholder's text range.
-        let _ = unsafe { layout.SetTypography(&typography, range(0, len)) };
+        // SAFETY: COM calls on live objects with the layout's text range.
+        let _ = unsafe { layout.SetTypography(&typography, all) };
     }
+}
+
+/// The ellipsis DirectWrite trims text in `format` with, at exactly `weight`
+/// in a `variable` font that has one, as the text is.
+pub(crate) fn trimming_sign(
+    format: &IDWriteTextFormat,
+    weight: u16,
+    variable: Option<&Variable>,
+) -> Option<IDWriteInlineObject> {
+    let axes = variable
+        .filter(|font| font.has('\u{2026}'))
+        .and_then(|_| format.cast::<IDWriteTextFormat3>().ok());
+    let set = |axis: &[DWRITE_FONT_AXIS_VALUE]| {
+        if let Some(format) = &axes {
+            // SAFETY: a COM call on a live format with a local array.
+            let _ = unsafe { format.SetFontAxisValues(axis) };
+        }
+    };
+    set(&[DWRITE_FONT_AXIS_VALUE {
+        axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+        value: f32::from(weight),
+    }]);
+    // SAFETY: a COM call on live objects.
+    let sign = unsafe { crate::gfx::dwrite().CreateEllipsisTrimmingSign(format) }.ok();
+    // The text's own weights are set where the font has its characters
+    // ([`Variable::set_weight`]).
+    set(&[]);
+    sign
 }
 
 impl DWriteTextEngine {
@@ -2339,12 +2538,20 @@ impl DWriteTextEngine {
         self.hot_reflow_clock.set(None);
     }
 
-    /// The height of a line in `style` when it sets no line height, as this
-    /// engine stacks lines: its font's ascent and descent, whatever font a
-    /// character falls back to.
-    pub(crate) fn natural_line_height(&self, style: &ResolvedTextStyle) -> f32 {
+    /// The height of a line in `style`, and how far down it the baseline is,
+    /// as this engine stacks lines: by its line height and its own font,
+    /// whatever font a character falls back to.
+    pub(crate) fn line_of(&self, style: &ResolvedTextStyle) -> (f32, f32) {
         let m = self.face(style).metrics;
-        (m.ascent + m.descent) * style.font_size.0
+        let (up, down) = SpanBox {
+            start: 0,
+            end: 0,
+            ascent: m.ascent * style.font_size.0,
+            descent: m.descent * style.font_size.0,
+            line_height: style.line_height.0,
+        }
+        .extents();
+        (up + down, up)
     }
 
     /// The registered fonts' collection, current.
@@ -2374,20 +2581,22 @@ impl DWriteTextEngine {
         let (weight, italic) = (style.font_weight, style.italic);
         let find = |name: &str| -> Option<Face> {
             if let Some(c) = &custom
-                && let Some(metrics) = find_font(c, name, weight, italic)
+                && let Some((metrics, variable)) = find_font(c, name, weight, italic)
             {
                 return Some(Face {
                     name: name.into(),
                     custom: true,
                     metrics,
+                    variable,
                     fallback: None,
                 });
             }
-            let metrics = find_font(self.system.as_ref()?, name, weight, italic)?;
+            let (metrics, variable) = find_font(self.system.as_ref()?, name, weight, italic)?;
             Some(Face {
                 name: name.into(),
                 custom: false,
                 metrics,
+                variable,
                 fallback: None,
             })
         };
@@ -2402,11 +2611,12 @@ impl DWriteTextEngine {
                     .system
                     .as_ref()
                     .and_then(|s| find_font(s, &self.ui_family, weight, italic))
-                    .unwrap_or(DEFAULT_METRICS);
+                    .map_or(DEFAULT_METRICS, |(metrics, _)| metrics);
                 Face {
                     name: names[0].as_str().into(),
                     custom: false,
                     metrics,
+                    variable: None,
                     fallback: None,
                 }
             });
@@ -2438,7 +2648,11 @@ impl DWriteTextEngine {
     }
 
     fn typography(&self, style: &ResolvedTextStyle) -> Option<IDWriteTypography> {
-        let key = (style.font_variant, style.font_feature_settings);
+        let key = (
+            style.font_variant,
+            style.font_feature_settings,
+            style.letter_spacing.0 != 0.0,
+        );
         if let Some(t) = self.typographies.borrow().get(&key) {
             return Some(t.clone());
         }
@@ -2523,7 +2737,7 @@ impl DWriteTextEngine {
                     delimiter: 0,
                     delimiterCount: 0,
                 };
-                let sign = self.factory.CreateEllipsisTrimmingSign(&format).ok();
+                let sign = trimming_sign(&format, base.font_weight, face.variable.as_ref());
                 let _ = format.SetTrimming(&trimming, sign.as_ref());
             }
             Some(format)
@@ -2544,6 +2758,7 @@ impl DWriteTextEngine {
                 .CreateTextLayout(block.text, format, UNBOUNDED_WIDTH, UNBOUNDED)
                 .ok()?;
             let spacing: Option<IDWriteTextLayout1> = layout.cast().ok();
+            let axes: Option<IDWriteTextLayout4> = layout.cast().ok();
             let apply = |r: DWRITE_TEXT_RANGE, style: &ResolvedTextStyle| {
                 if r.length == 0 {
                     return;
@@ -2562,12 +2777,15 @@ impl DWriteTextEngine {
                 let _ = layout.SetFontSize(style.font_size.0.max(0.1), r);
                 let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT(i32::from(style.font_weight)), r);
                 let _ = layout.SetFontStyle(font_style(style.italic), r);
+                if let (Some(variable), Some(axes)) = (&face.variable, &axes) {
+                    variable.set_weight(axes, block.text, style.font_weight, r);
+                }
                 if style.letter_spacing.0 != 0.0
                     && let Some(s) = &spacing
                 {
                     let _ = s.SetCharacterSpacing(0.0, style.letter_spacing.0, 0.0, r);
                 }
-                if (style.font_variant.0 != 0 || style.font_feature_settings != Default::default())
+                if needs_typography(style)
                     && let Some(typography) = self.typography(style)
                 {
                     let _ = layout.SetTypography(&typography, r);
@@ -2663,7 +2881,7 @@ impl DWriteTextEngine {
             return false;
         };
         let ellipsis_width = if p.ellipsis && p.paragraphs {
-            self.ellipsis_width(&format)
+            self.ellipsis_width(&format, &t.paragraph_strut_or_first())
         } else {
             0.0
         };
@@ -2713,8 +2931,8 @@ impl DWriteTextEngine {
         self.configure_layout(p, &dw.layout, width)
     }
 
-    /// The width of an ellipsis in `format`'s font.
-    fn ellipsis_width(&self, format: &IDWriteTextFormat) -> f32 {
+    /// The width of an ellipsis in `format`, that of `style`.
+    fn ellipsis_width(&self, format: &IDWriteTextFormat, style: &ResolvedTextStyle) -> f32 {
         // SAFETY: COM calls on live objects with a local out value.
         unsafe {
             let Ok(layout) =
@@ -2723,6 +2941,12 @@ impl DWriteTextEngine {
             else {
                 return 0.0;
             };
+            style_layout(
+                &layout,
+                &[0x2026],
+                style,
+                self.face(style).variable.as_ref(),
+            );
             let mut m = DWRITE_TEXT_METRICS::default();
             let _ = layout.GetMetrics(&mut m);
             m.widthIncludingTrailingWhitespace
@@ -2868,6 +3092,11 @@ impl DWriteTextEngine {
         let em = f32::from(m.designUnitsPerEm.max(1));
         let scale = size / em;
         let metrics = Metrics::of(&m);
+        let mut glyph_box = DWRITE_FONT_METRICS1::default();
+        if let Ok(face) = face.cast::<IDWriteFontFace1>() {
+            // SAFETY: a COM call on a live face with a local out value.
+            unsafe { face.GetMetrics(&mut glyph_box) };
+        }
         let info = Arc::new(FontInfo {
             face: Shared(face.clone()),
             size,
@@ -2884,6 +3113,10 @@ impl DWriteTextEngine {
             ),
             cap_x: (metrics.cap * size, metrics.x * size),
             extents: (metrics.ascent * size, metrics.descent * size),
+            reach: (
+                (metrics.ascent * size).max(f32::from(glyph_box.glyphBoxTop) * scale),
+                (metrics.descent * size).max(-f32::from(glyph_box.glyphBoxBottom) * scale),
+            ),
             color,
         });
         let mut fonts = self.fonts.borrow_mut();
@@ -3662,11 +3895,17 @@ impl DWriteTextEngine {
         let rtl = t
             .writing_direction
             .unwrap_or_else(|| first_strong(&t.text).unwrap_or(t.rtl));
+        let root_strut = t.paragraph_strut_or_first();
+        let root_metrics = self.face(&root_strut).metrics;
         let spans: Vec<SpanBox> = t
             .spans
             .iter()
             .map(|s| {
-                let m = self.face(&s.style).metrics;
+                let m = if s.style.line_height.0 > 0.0 {
+                    root_metrics
+                } else {
+                    self.face(&s.style).metrics
+                };
                 let size = s.style.font_size.0;
                 SpanBox {
                     start: s.start,
@@ -3677,9 +3916,8 @@ impl DWriteTextEngine {
                 }
             })
             .collect();
-        let root_strut = t.paragraph_strut_or_first();
         let base = {
-            let m = self.face(&root_strut).metrics;
+            let m = root_metrics;
             let size = root_strut.font_size.0;
             let (ascent, descent) = (m.ascent * size, m.descent * size);
             if root_strut.line_height.0 > 0.0 {
@@ -3758,8 +3996,23 @@ impl DWriteTextEngine {
     }
 }
 
+/// The most pixels [`TextEngine::rasterize`] draws.
+const MAX_COVERAGE: usize = 1 << 26;
+
 impl TextEngine for DWriteTextEngine {
     type Prepared = Prepared;
+
+    fn rasterize(&self, text: &AttributedText) -> Option<nsh_core::TextCoverage> {
+        // Small text in as many pixels as large: strokes thinner than a
+        // pixel have no edges to measure.
+        let size = text.spans.first()?.style.font_size.0;
+        let scale = (96.0 / size.max(0.1)).clamp(1.0, 16.0);
+        let prepared = self.prepare(text);
+        let measured = self.measure(&prepared, None);
+        self.layout(&prepared, measured)
+            .downcast::<WinLayout>()?
+            .coverage(&self.factory, scale)
+    }
 
     fn supports_input_font_features(&self) -> bool {
         // Native RichEdit inputs do not apply explicit OpenType features.
@@ -3987,24 +4240,17 @@ pub(crate) fn set(
     view.changed();
 }
 
-/// Minimum display gamma for DirectWrite text rendering. Windows' uncalibrated
-/// default (`1.8`) renders lighter and thinner than Chromium/Skia and macOS;
-/// `2.0` matches Chrome's effective optical weight on both light and dark
-/// backgrounds while preserving any higher value set in ClearType Tuner.
-const MIN_TEXT_GAMMA: f32 = 2.0;
-
-/// Minimum enhanced contrast for DirectWrite text rendering (ClearType and
-/// grayscale). Windows' uncalibrated default (`0.5` ClearType) washes out stem
-/// weight; `1.0` matches Chrome without over-bolding light-mode text while
-/// preserving any higher value set in ClearType Tuner.
-const MIN_TEXT_CONTRAST: f32 = 1.0;
+/// What DirectWrite's grayscale text has when nobody changed it
+/// (`GetEnhancedContrast`, `GetGrayscaleEnhancedContrast`).
+const DEFAULT_CONTRAST: f32 = 0.5;
+const DEFAULT_GRAYSCALE_CONTRAST: f32 = 1.0;
 
 thread_local! {
-    /// Cached DirectWrite rendering params per `(HMONITOR as isize, symmetric)`.
+    /// Cached DirectWrite rendering params per monitor (`HMONITOR as isize`).
     /// Kept thread-local so COM references release on the UI thread exit rather
     /// than inside `ExitProcess`, and cleared on `WM_SETTINGCHANGE`,
     /// `WM_DISPLAYCHANGE`, and device loss.
-    static RENDERING_PARAMS: RefCell<FxHashMap<(isize, bool), IDWriteRenderingParams>> =
+    static RENDERING_PARAMS: RefCell<FxHashMap<isize, IDWriteRenderingParams>> =
         RefCell::new(FxHashMap::default());
     /// Bumped whenever [`invalidate_rendering_params`] clears the cache so
     /// command-list caches (such as canvas recordings) know to re-record.
@@ -4027,8 +4273,8 @@ pub(crate) fn rendering_params_generation() -> u64 {
 ///
 /// `CreateRenderingParams` / `CreateMonitorRenderingParams` leave
 /// `GetRenderingMode()` as `DWRITE_RENDERING_MODE_DEFAULT` even when font
-/// smoothing is disabled, so overriding `DEFAULT` to `NATURAL_SYMMETRIC`
-/// checks `SPI_GETFONTSMOOTHING` explicitly to preserve aliased rendering.
+/// smoothing is disabled, so overriding it with `NATURAL_SYMMETRIC` checks
+/// `SPI_GETFONTSMOOTHING` explicitly to preserve aliased rendering.
 fn font_smoothing_enabled() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         SPI_GETFONTSMOOTHING, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
@@ -4047,25 +4293,27 @@ fn font_smoothing_enabled() -> bool {
     !ok || enabled.as_bool()
 }
 
-/// DirectWrite rendering params for the monitor displaying `hwnd` at `scale`
-/// pixels per point (or the default params when `hwnd` is invalid).
+/// DirectWrite rendering params for the monitor displaying `hwnd` (or the
+/// default params when `hwnd` is invalid).
 ///
-/// Starts from the monitor's ClearType Tuner settings (preserving gamma,
-/// contrast, grid-fit mode, and aliased mode when font smoothing is
-/// disabled) and applies minimum gamma and contrast floors matching
-/// Chromium/Skia. At HiDPI (`scale > 1.0`, i.e. 125% and above), smoothed
-/// text uses symmetric antialiasing (`DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC`)
-/// so curves and strokes stay smooth on both axes; at 100% DPI (`scale <= 1.0`),
-/// it leaves the mode as `DWRITE_RENDERING_MODE_DEFAULT` so DirectWrite follows
-/// each font's `gasp` table and keeps horizontal CJK/Latin strokes on crisp
-/// 1 px rows at small UI sizes.
+/// A pixel is as dark as the share of it a glyph's outline covers, at every
+/// scale: symmetric antialiasing without grid fitting, and neither a gamma
+/// nor a contrast that would thicken light text on dark and thin dark text on
+/// light. That is how CoreText draws text on Apple platforms, so an app's
+/// weights look alike on both ([`GRID_FIT_BELOW`] is where to choose
+/// otherwise for low scales).
 ///
-/// Text is grayscale-antialiased (ClearType level `0`, flat pixel geometry),
-/// as Windows 11's own title bars and WinUI text: subpixel ClearType leaves
-/// blue and red fringes on light text over dark backgrounds, and would differ
-/// from text drawn where ClearType has no background (translucent layers,
-/// canvas recordings), which is grayscale anyway.
-pub(crate) fn rendering_params(hwnd: HWND, scale: f32) -> Option<IDWriteRenderingParams> {
+/// What the user set on this computer stays: text without smoothing when
+/// "Smooth edges of screen fonts" is off, the grid fitting a monitor is told
+/// to use, and the contrast the ClearType Text Tuner added to the default.
+///
+/// Text is grayscale (ClearType level `0`, flat pixel geometry, and
+/// [`set_rendering`]'s antialias mode), as Windows 11's own title bars and
+/// WinUI text: subpixel ClearType leaves blue and red fringes on light text
+/// over dark backgrounds, and would differ from text drawn where ClearType
+/// has no background (translucent layers, canvas recordings), which is
+/// grayscale anyway.
+pub(crate) fn rendering_params(hwnd: HWND) -> Option<IDWriteRenderingParams> {
     let monitor = if hwnd.is_invalid() {
         HMONITOR::default()
     } else {
@@ -4073,19 +4321,90 @@ pub(crate) fn rendering_params(hwnd: HWND, scale: f32) -> Option<IDWriteRenderin
         // monitor handle (or null when unavailable).
         unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
     };
-    let symmetric = scale > 1.01;
-    let key = (monitor.0 as isize, symmetric);
+    let key = monitor.0 as isize;
     if let Some(cached) = RENDERING_PARAMS.with_borrow(|m| m.get(&key).cloned()) {
         return Some(cached);
     }
-    let params = build_rendering_params(monitor, symmetric)?;
+    let params = build_rendering_params(monitor)?;
     RENDERING_PARAMS.with_borrow_mut(|m| {
         m.insert(key, params.clone());
     });
     Some(params)
 }
 
-fn build_rendering_params(monitor: HMONITOR, symmetric: bool) -> Option<IDWriteRenderingParams> {
+/// Draws `dc`'s text with `params` ([`rendering_params`]), in grayscale:
+/// ClearType's own filter blurs glyphs sideways even at level `0`.
+pub(crate) fn set_rendering(dc: &ID2D1DeviceContext, params: Option<&IDWriteRenderingParams>) {
+    // SAFETY: COM calls on the live context and rendering params. Grayscale
+    // is incompatible with aliased params.
+    unsafe {
+        let aliased = params.is_some_and(|p| p.GetRenderingMode() == DWRITE_RENDERING_MODE_ALIASED);
+        dc.SetTextAntialiasMode(if aliased {
+            D2D1_TEXT_ANTIALIAS_MODE_ALIASED
+        } else {
+            D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+        });
+        dc.SetTextRenderingParams(params);
+    }
+}
+
+/// Runs `draw`, which draws text into `dc`, with the scale of its target in
+/// the transform and not in its DPI. Direct2D places glyphs on quarters of a
+/// pixel, but on halves in a target of about 180 DPI and more, where letters
+/// would sit unevenly. What else `draw` draws lands where it would have.
+pub(crate) fn on_quarter_pixels(dc: &ID2D1DeviceContext, draw: impl FnOnce()) {
+    const DPI: f32 = 96.0;
+    let (mut x, mut y) = (DPI, DPI);
+    let mut transform = Matrix3x2::identity();
+    // SAFETY: COM calls on the live context with local out values.
+    let recording = unsafe {
+        dc.GetDpi(&mut x, &mut y);
+        dc.GetTransform(&mut transform);
+        // A command list keeps transforms and no DPI: it is played at its
+        // player's.
+        dc.GetTarget()
+            .is_ok_and(|target| target.cast::<ID2D1CommandList>().is_ok())
+    };
+    if x <= DPI || x != y || recording {
+        return draw();
+    }
+    let scale = x / DPI;
+    let scaled = Matrix3x2 {
+        M11: transform.M11 * scale,
+        M12: transform.M12 * scale,
+        M21: transform.M21 * scale,
+        M22: transform.M22 * scale,
+        M31: transform.M31 * scale,
+        M32: transform.M32 * scale,
+    };
+    // SAFETY: COM calls on the live context, which gets its DPI and its
+    // transform back.
+    unsafe {
+        dc.SetDpi(DPI, DPI);
+        dc.SetTransform(&scaled);
+        draw();
+        dc.SetDpi(x, y);
+        dc.SetTransform(&transform);
+    }
+}
+
+/// Monitors of a smaller scale than this fit glyphs to the pixel grid
+/// (`1.25`: those at 100%). `0.0` is none of them: text keeps its shapes and
+/// weight and is softer at 100%, as CoreText has it on 1x displays.
+const GRID_FIT_BELOW: f32 = 0.0;
+
+/// Pixels per point of `monitor`.
+fn monitor_scale(monitor: HMONITOR) -> f32 {
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let (mut x, mut y) = (0u32, 0u32);
+    // SAFETY: a monitor handle, checked by the call, and local out values.
+    match unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } {
+        Ok(()) if x > 0 => x as f32 / 96.0,
+        _ => 1.0,
+    }
+}
+
+fn build_rendering_params(monitor: HMONITOR) -> Option<IDWriteRenderingParams> {
     let factory = crate::gfx::dwrite();
     // SAFETY: COM calls on the live free-threaded DirectWrite factory.
     unsafe {
@@ -4097,33 +4416,37 @@ fn build_rendering_params(monitor: HMONITOR, symmetric: bool) -> Option<IDWriteR
             factory.CreateRenderingParams()
         }
         .ok()?;
-        let gamma = base.GetGamma().max(MIN_TEXT_GAMMA);
-        let enhanced_contrast = base.GetEnhancedContrast().max(MIN_TEXT_CONTRAST);
-        let grayscale_contrast = base
-            .cast::<IDWriteRenderingParams1>()
-            .map_or(enhanced_contrast, |p1| p1.GetGrayscaleEnhancedContrast())
-            .max(MIN_TEXT_CONTRAST);
-        let base_mode = base.GetRenderingMode();
-        let grid_fit_mode = base
+        let added = (base.GetEnhancedContrast() - DEFAULT_CONTRAST).max(0.0);
+        let added = base.cast::<IDWriteRenderingParams1>().map_or(added, |p1| {
+            added.max(p1.GetGrayscaleEnhancedContrast() - DEFAULT_GRAYSCALE_CONTRAST)
+        });
+        let grid_fit_mode = match base
             .cast::<IDWriteRenderingParams2>()
-            .map_or(DWRITE_GRID_FIT_MODE_DEFAULT, |p2| p2.GetGridFitMode());
-        let rendering_mode =
-            if base_mode == DWRITE_RENDERING_MODE_ALIASED || !font_smoothing_enabled() {
-                DWRITE_RENDERING_MODE_ALIASED
-            } else if symmetric {
-                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
-            } else {
-                DWRITE_RENDERING_MODE_DEFAULT
-            };
+            .map(|p2| p2.GetGridFitMode())
+        {
+            Ok(DWRITE_GRID_FIT_MODE_ENABLED) => DWRITE_GRID_FIT_MODE_ENABLED,
+            _ if monitor_scale(monitor) < GRID_FIT_BELOW => DWRITE_GRID_FIT_MODE_ENABLED,
+            _ => DWRITE_GRID_FIT_MODE_DISABLED,
+        };
+        let aliased =
+            base.GetRenderingMode() == DWRITE_RENDERING_MODE_ALIASED || !font_smoothing_enabled();
         let custom = factory
             .CreateCustomRenderingParams(
-                gamma,
-                enhanced_contrast,
-                grayscale_contrast,
+                1.0,
+                added,
+                added,
                 0.0,
                 DWRITE_PIXEL_GEOMETRY_FLAT,
-                rendering_mode,
-                grid_fit_mode,
+                if aliased {
+                    DWRITE_RENDERING_MODE_ALIASED
+                } else {
+                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
+                },
+                if aliased {
+                    DWRITE_GRID_FIT_MODE_DEFAULT
+                } else {
+                    grid_fit_mode
+                },
             )
             .ok()?;
         Some(custom.into())
@@ -4271,6 +4594,12 @@ impl Painter<'_> {
         }
     }
 
+    /// How far above their baseline `style`'s glyphs are drawn: whole device
+    /// pixels, so that the raise neither blurs nor sharpens them.
+    fn raise(&self, style: &ResolvedTextStyle) -> f32 {
+        (style.glyph_raise.0 * self.scale).round() / self.scale
+    }
+
     fn color(&self, c: Color) -> &ID2D1SolidColorBrush {
         // SAFETY: a COM call on a live brush.
         unsafe { self.brush.SetColor(&crate::render::color_f(c)) };
@@ -4363,7 +4692,7 @@ impl Painter<'_> {
                                 &l.offsets,
                                 run.bidi,
                                 line_ox + run.x + l.dx,
-                                baseline + l.dy,
+                                baseline - self.raise(s) + l.dy,
                                 l.color.unwrap_or(s.color),
                             );
                         }
@@ -4456,7 +4785,7 @@ impl Painter<'_> {
                         &run.offsets[i..j],
                         run.bidi,
                         line_ox + origin,
-                        baseline,
+                        baseline - self.raise(s),
                         over.unwrap_or(s.color),
                     );
                     let left = if rtl { origin - w } else { origin };
@@ -4477,6 +4806,7 @@ impl Painter<'_> {
                                 offsets: &run.offsets[i..j],
                                 rtl,
                                 x: line_ox + origin,
+                                raise: self.raise(s),
                             }),
                         });
                     }
@@ -4646,6 +4976,8 @@ struct UnderInk<'a> {
     offsets: &'a [DWRITE_GLYPH_OFFSET],
     rtl: bool,
     x: f32,
+    /// How far above the baseline the underline counts from they stand.
+    raise: f32,
 }
 
 /// Face, glyph, size, band top and bottom (bits).
@@ -4664,7 +4996,7 @@ impl UnderInk<'_> {
     /// `thickness` thick, widened by the clearance (`nsh_core::SkipInk`):
     /// the gaps to leave in it, in no order.
     fn gaps(&self, top: f32, thickness: f32) -> Vec<(f32, f32)> {
-        let band = nsh_core::SkipInk::band(top, thickness, self.size);
+        let band = nsh_core::SkipInk::band(top + self.raise, thickness, self.size);
         let mut gaps = Vec::new();
         let mut pen = 0.0;
         for (k, &glyph) in self.glyphs.iter().enumerate() {
@@ -4758,6 +5090,44 @@ fn selection_tint(text: &AttributedText) -> Color {
     nsh_core::selection::highlight_color(base, nsh_core::geometry::percentage(0.3))
 }
 
+/// How far a view's text is drawn past its frame, by side.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Overflow {
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
+}
+
+/// How far `state`'s text is drawn past its frame, at most: the glyphs of
+/// lines set tighter than their font, raised ones, what leans out of a
+/// line's ends, and underlines, as a browser draws them outside the box
+/// (`overflow: hidden` still cuts them). A line that is longer than the
+/// frame is wide stays cut at its edges.
+pub(crate) fn overflow(state: &ViewState) -> Overflow {
+    let Some(drawn) = &state.text else {
+        return Overflow::default();
+    };
+    let Some(layout) = drawn.layout.downcast::<WinLayout>() else {
+        return Overflow::default();
+    };
+    let (origin, frame) = (drawn.content.origin, state.frame.size);
+    let reach = layout.reach(&drawn.text);
+    let lean = if reach.right <= drawn.content.size.width.0 + 1.0 {
+        reach.lean
+    } else {
+        0.0
+    };
+    Overflow {
+        left: (lean - origin.x.0).max(0.0),
+        top: (-reach.top - origin.y.0).max(0.0),
+        right: (origin.x.0 + reach.right + lean - frame.width.0).clamp(0.0, lean),
+        bottom: (origin.y.0 + reach.bottom - frame.height.0)
+            .max(0.0)
+            .max(underline_overflow(drawn, layout)),
+    }
+}
+
 /// How far below the bottom of its frame a text's underlines may reach
 /// (points; 0 without underlines), at most: a font's underline, an
 /// `underlineOffset` or a thick `decorationThickness` can pass the line's
@@ -4765,8 +5135,7 @@ fn selection_tint(text: &AttributedText) -> Color {
 /// a browser draws decorations outside the box (`overflow: hidden` still
 /// cuts them). Counted from the baseline, more than it can pass the frame
 /// by.
-pub(crate) fn underline_overflow(state: &ViewState) -> f32 {
-    let Some(drawn) = &state.text else { return 0.0 };
+fn underline_overflow(drawn: &DrawnText, layout: &WinLayout) -> f32 {
     let underlined = || {
         drawn
             .text
@@ -4777,9 +5146,6 @@ pub(crate) fn underline_overflow(state: &ViewState) -> f32 {
     if underlined().next().is_none() {
         return 0.0;
     }
-    let Some(layout) = drawn.layout.downcast::<WinLayout>() else {
-        return 0.0;
-    };
     // The font's line: its bottom below the baseline, a point more for the
     // thickness rounded to pixels (more than it can pass the frame by).
     let font = layout
@@ -4843,13 +5209,10 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         && !shadow.color.is_transparent()
     {
         if shadow.radius <= Points::ZERO {
-            painter.paint(
-                &drawn.text,
-                layout,
-                ox + shadow.offset_x.0,
-                oy + shadow.offset_y.0,
-                Some(shadow.color),
-            );
+            let (x, y) = (ox + shadow.offset_x.0, oy + shadow.offset_y.0);
+            on_quarter_pixels(cx.dc, || {
+                painter.paint(&drawn.text, layout, x, y, Some(shadow.color));
+            });
         } else {
             draw_shadow(cx, &res, drawn, layout, shadow);
         }
@@ -4860,7 +5223,9 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         .anim
         .color
         .or_else(|| state.live.as_ref()?.text_color());
-    painter.paint(&drawn.text, layout, ox, oy, color);
+    on_quarter_pixels(cx.dc, || {
+        painter.paint(&drawn.text, layout, ox, oy, color);
+    });
 }
 
 /// Draws a blurred text shadow from a cached glyph recording through
@@ -4894,7 +5259,7 @@ fn draw_shadow(
             (|| -> windows::core::Result<ID2D1Effect> {
                 let list = res.recorder.CreateCommandList()?;
                 res.recorder.SetTarget(&list);
-                res.recorder.SetTextRenderingParams(cx.text_params.as_ref());
+                set_rendering(&res.recorder, cx.text_params.as_ref());
                 res.recorder.BeginDraw();
                 res.recorder.SetTransform(&Matrix3x2::identity());
                 painter.paint(
@@ -5479,6 +5844,123 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
 }
 
 impl WinLayout {
+    /// Where the ink of its runs, set in `text`'s styles, ends.
+    fn reach(&self, text: &AttributedText) -> Reach {
+        *self.reach.get_or_init(|| {
+            let raises = || text.spans.iter().map(|s| s.style.glyph_raise.0);
+            let (up, down) = (raises().fold(0.0, f32::max), raises().fold(0.0, f32::min));
+            let mut reach = Reach::default();
+            for run in &self.runs {
+                let (above, below) = run.font.reach;
+                reach.top = reach.top.min(run.baseline - above - up);
+                reach.bottom = reach.bottom.max(run.baseline + below - down);
+                reach.lean = reach.lean.max(run.font.size / 2.0);
+            }
+            for line in &self.lines {
+                reach.right = reach.right.max((line.info.x + line.info.width).0);
+            }
+            reach
+        })
+    }
+
+    /// Its glyphs as the share of each pixel they cover, at `scale` pixels
+    /// per point, half an em clear of the edges; `None` without any.
+    fn coverage(&self, factory: &IDWriteFactory2, scale: f32) -> Option<nsh_core::TextCoverage> {
+        let line = self.lines.first()?;
+        let baseline = (line.info.y + line.info.ascender).0 * scale;
+        let mut drawn = Vec::with_capacity(self.runs.len());
+        let mut bounds: Option<RECT> = None;
+        let mut em = 0.0f32;
+        for run in &self.runs {
+            let size = run.font.size * scale;
+            em = em.max(size);
+            let advances: Vec<f32> = run.advances.iter().map(|a| a * scale).collect();
+            let offsets: Vec<DWRITE_GLYPH_OFFSET> = run
+                .offsets
+                .iter()
+                .map(|o| DWRITE_GLYPH_OFFSET {
+                    advanceOffset: o.advanceOffset * scale,
+                    ascenderOffset: o.ascenderOffset * scale,
+                })
+                .collect();
+            let glyphs = DWRITE_GLYPH_RUN {
+                // SAFETY: borrowed without a reference: the run does not
+                // outlive the face and never releases it (`ManuallyDrop`).
+                fontFace: unsafe { std::mem::transmute_copy(&run.font.face.0) },
+                fontEmSize: size,
+                glyphCount: run.glyphs.len() as u32,
+                glyphIndices: run.glyphs.as_ptr(),
+                glyphAdvances: advances.as_ptr(),
+                glyphOffsets: offsets.as_ptr(),
+                isSideways: false.into(),
+                bidiLevel: run.bidi,
+            };
+            // SAFETY: COM calls on live objects; the arrays outlive them.
+            let (analysis, ink) = unsafe {
+                let analysis = factory
+                    .CreateGlyphRunAnalysis(
+                        &glyphs,
+                        None,
+                        DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                        DWRITE_GRID_FIT_MODE_DISABLED,
+                        DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                        run.x * scale,
+                        run.baseline * scale,
+                    )
+                    .ok()?;
+                let ink = analysis
+                    .GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1)
+                    .ok()?;
+                (analysis, ink)
+            };
+            if ink.right <= ink.left || ink.bottom <= ink.top {
+                continue;
+            }
+            bounds = Some(bounds.map_or(ink, |b| RECT {
+                left: b.left.min(ink.left),
+                top: b.top.min(ink.top),
+                right: b.right.max(ink.right),
+                bottom: b.bottom.max(ink.bottom),
+            }));
+            drawn.push((analysis, ink));
+        }
+        let bounds = bounds?;
+        let margin = (em / 2.0).ceil() as i32;
+        let (left, top) = (bounds.left - margin, bounds.top - margin);
+        let width = usize::try_from(bounds.right + margin - left).ok()?;
+        let height = usize::try_from(bounds.bottom + margin - top).ok()?;
+        let pixels = width.checked_mul(height).filter(|n| *n <= MAX_COVERAGE)?;
+        let mut alpha = vec![0u8; pixels];
+        for (analysis, ink) in drawn {
+            let run_width = (ink.right - ink.left) as usize;
+            let mut texture = vec![0u8; run_width * (ink.bottom - ink.top) as usize];
+            // SAFETY: a COM call with a buffer of the bounds' size.
+            unsafe {
+                analysis
+                    .CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &ink, &mut texture)
+                    .ok()?;
+            }
+            let (x, y) = ((ink.left - left) as usize, (ink.top - top) as usize);
+            for (row, from) in alpha
+                .chunks_exact_mut(width)
+                .skip(y)
+                .zip(texture.chunks_exact(run_width))
+            {
+                for (to, from) in row.iter_mut().skip(x).zip(from) {
+                    *to = to.saturating_add(*from);
+                }
+            }
+        }
+        Some(nsh_core::TextCoverage {
+            width,
+            height,
+            baseline: baseline - top as f32,
+            scale,
+            alpha,
+        })
+    }
+
     /// The glyphs of `line` with their left edge and advance (content
     /// coordinates), cluster offset and whether their run is right to
     /// left.
@@ -5744,23 +6226,31 @@ mod tests {
     use super::*;
 
     /// #6452: Simplified Chinese characters a Japanese face has no glyph
-    /// for map to the fallback, as Text draws them; the rest stays in the
-    /// field's face.
+    /// for are in a fallback font in a field too, as Text draws them; the
+    /// rest stays in the field's.
     #[test]
-    fn fallback_faces_cover_what_the_first_face_lacks() {
+    fn fields_fall_back_as_text_does() {
         let family = resolve_family(Some("'MS Gothic', sans-serif"), 400, false);
-        if family.gdi_name != "MS Gothic" {
+        if family.name != "MS Gothic" {
             eprintln!("MS Gothic is not installed: skipped");
             return;
         }
+        let fonts = FieldFonts::new(&family, 400, false, "zh-CN");
+        let own = fonts.own.clone().expect("MS Gothic's face");
         // 请 (U+8BF7) is not in JIS; 我 is.
         let text: Vec<u16> = "a请b我".encode_utf16().collect();
-        let runs = fallback_faces(&text, &family, 400, false, "zh-CN");
-        assert_eq!(runs.len(), 1, "{runs:?}");
-        let (start, len, face) = &runs[0];
-        assert_eq!((*start, *len), (1, 1), "{runs:?}");
-        assert_ne!(face, "MS Gothic");
-        assert!(fallback_faces(&[0x61, 0x62], &family, 400, false, "").is_empty());
+        let mut runs = Vec::new();
+        let mut at = 0;
+        while at < text.len() {
+            let (face, len) = fonts.first(&text[at..]).expect("a face");
+            runs.push((len, field_face_id(&face) == field_face_id(&own)));
+            at += len as usize;
+        }
+        assert_eq!(runs, [(1, true), (1, false), (2, true)]);
+        // What is left of a long text is only looked at in part.
+        let (_, len) = fonts.first(&vec![0x8BF7; 100_000]).expect("a face");
+        assert!(len as usize <= FieldFonts::RUN);
+        assert_eq!(fonts.first(&[]).map(|(_, len)| len), Some(0));
     }
 
     #[test]
@@ -6112,7 +6602,7 @@ mod tests {
     }
 
     #[test]
-    fn input_placeholder_applies_explicit_font_features() {
+    fn single_style_layouts_apply_font_features() {
         let engine = engine();
         let width = |features: &str, variant| {
             let style = ResolvedTextStyle {
@@ -6131,7 +6621,7 @@ mod tests {
                     .CreateTextLayout(&units, &format, UNBOUNDED_WIDTH, UNBOUNDED)
             }
             .unwrap();
-            apply_placeholder_typography(&layout, &style, units.len() as u32);
+            style_layout(&layout, &units, &style, None);
             let mut metrics = DWRITE_TEXT_METRICS::default();
             // SAFETY: COM call with a local out value.
             unsafe { layout.GetMetrics(&mut metrics) }.unwrap();
@@ -6141,9 +6631,165 @@ mod tests {
         let normal = width("normal", 0);
         let proportional = width("'pnum' 1", 0);
         assert!(proportional < normal - 5.0, "{proportional} {normal}");
-        // Do not change the existing variant-only placeholder rendering.
-        assert_eq!(width("normal", variant), normal);
+        assert_eq!(width("normal", variant), proportional);
         assert_eq!(width("'pnum' 0", variant), normal);
+    }
+
+    /// A style in `family`, if it is installed.
+    fn in_family(family: &str, size: f32) -> Option<ResolvedTextStyle> {
+        let installed = resolve_family(Some(family), 400, false).name == family;
+        if !installed {
+            eprintln!("{family} is not installed: skipped");
+        }
+        installed.then(|| ResolvedTextStyle {
+            font_family: Some(nsh_core::FontFamily::new(family)),
+            ..plain(size)
+        })
+    }
+
+    #[test]
+    fn letter_spacing_keeps_kerning_and_drops_ligatures() {
+        let engine = engine();
+        let Some(style) = in_family("Calibri", 20.0) else {
+            return;
+        };
+        let measure = |s: &str, features: &str, spacing: f32| {
+            let style = ResolvedTextStyle {
+                letter_spacing: Points(spacing),
+                font_feature_settings: nsh_core::FontFeatureSettings::parse(features).unwrap(),
+                ..style
+            };
+            let prepared = engine.prepare(&text(&[(s, style)]));
+            let size = engine.measure(&prepared, None);
+            let layout = engine.layout(&prepared, size);
+            let layout = layout.downcast::<WinLayout>().unwrap();
+            let glyphs: usize = layout.runs.iter().map(|r| r.glyphs.len()).sum();
+            (size.width.0 - spacing * glyphs as f32, glyphs)
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+        let kerned = measure("AVATAR To", "normal", 0.0).0;
+        assert!(near(measure("AVATAR To", "normal", 1.0).0, kerned));
+        assert!(near(measure("AVATAR To", "'liga' 0", 0.0).0, kerned));
+        assert!(measure("AVATAR To", "'kern' 0", 0.0).0 > kerned + 1.0);
+        assert!(measure("office", "normal", 0.0).1 < 6);
+        assert_eq!(measure("office", "normal", 1.0).1, 6);
+        assert!(measure("office", "'liga' 1", 1.0).1 < 6);
+    }
+
+    /// Characters the paragraph's font lacks are in taller fonts than its
+    /// own: with a line height, they stay on the same lines.
+    #[test]
+    fn a_line_height_places_every_font_on_the_same_lines() {
+        let engine = engine();
+        let lines = |parts: &[(&str, ResolvedTextStyle)], strut| {
+            let mut t = text(parts);
+            t.paragraph_strut = Some(strut);
+            let prepared = engine.prepare(&t);
+            let size = engine.measure(&prepared, None);
+            let lines = engine.lines(&engine.layout(&prepared, size));
+            let lines: Vec<_> = lines
+                .iter()
+                .map(|l| (l.y.0, l.ascender.0, l.descender.0))
+                .collect();
+            (size.height, lines)
+        };
+        let with = |style, line_height| ResolvedTextStyle {
+            line_height: Points(line_height),
+            ..style
+        };
+        let Some(latin) = in_family("Segoe UI", 13.0) else {
+            return;
+        };
+        for family in ["Microsoft YaHei UI", "Yu Gothic UI", "Malgun Gothic"] {
+            let Some(cjk) = in_family(family, 13.0) else {
+                continue;
+            };
+            for line_height in [13.0, 14.3, 20.0] {
+                let (latin, cjk) = (with(latin, line_height), with(cjk, line_height));
+                let plain = lines(&[("Ag\nAg", latin)], latin);
+                assert!((plain.0.0 - line_height * 2.0).abs() < 0.01);
+                for parts in [
+                    &[("Ag 永国\n永国", cjk)][..],
+                    &[("Ag ", latin), ("永国\n永国", cjk)],
+                    &[("永国 한글\nかな", latin)],
+                ] {
+                    assert_eq!(lines(parts, latin), plain, "{family} {line_height}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_raise_moves_the_glyphs_alone() {
+        let engine = engine();
+        let laid = |raise| {
+            let style = ResolvedTextStyle {
+                glyph_raise: Points(raise),
+                line_height: Points(20.0),
+                ..plain(20.0)
+            };
+            let prepared = engine.prepare(&text(&[("Ag永", style)]));
+            let size = engine.measure(&prepared, None);
+            let layout = engine.layout(&prepared, size);
+            let reach = layout
+                .downcast::<WinLayout>()
+                .unwrap()
+                .reach(&text(&[("Ag永", style)]))
+                .top;
+            (size, engine.lines(&layout)[0].ascender, reach)
+        };
+        let (still, raised) = (laid(0.0), laid(2.0));
+        assert_eq!((still.0, still.1), (raised.0, raised.1));
+        assert!(
+            (still.2 - raised.2 - 2.0).abs() < 0.01,
+            "{still:?} {raised:?}"
+        );
+    }
+
+    /// The weight asked for, not the nearest a variable font names; a
+    /// static font keeps the one it has, as it is.
+    #[test]
+    fn variable_fonts_are_drawn_at_the_weight_asked_for() {
+        let engine = engine();
+        let ink = |style: ResolvedTextStyle, font_weight| {
+            let style = ResolvedTextStyle {
+                font_weight,
+                ..style
+            };
+            let drawn = engine.rasterize(&text(&[("Hamburg", style)])).unwrap();
+            drawn.alpha.iter().map(|&a| u64::from(a)).sum::<u64>()
+        };
+        if let Some(style) = in_family("Bahnschrift", 40.0) {
+            let drawn = [385, 400, 430, 525, 590].map(|weight| ink(style, weight));
+            assert!(drawn.is_sorted_by(|a, b| a < b), "{drawn:?}");
+        }
+        if let Some(style) = in_family("Malgun Gothic", 40.0) {
+            assert_eq!(ink(style, 385), ink(style, 400));
+            assert_eq!(ink(style, 590), ink(style, 700));
+        }
+    }
+
+    #[test]
+    fn rasterize_draws_a_line_clear_of_its_edges() {
+        let engine = engine();
+        for size in [13.0, 96.0, 200.0] {
+            let drawn = engine.rasterize(&text(&[("Hg", plain(size))])).unwrap();
+            assert_eq!(drawn.alpha.len(), drawn.width * drawn.height);
+            let margin = (size * drawn.scale / 2.0) as usize;
+            let rows: Vec<usize> = drawn
+                .alpha
+                .chunks_exact(drawn.width)
+                .enumerate()
+                .filter(|(_, row)| row.iter().any(|&a| a > 0))
+                .map(|(y, _)| y)
+                .collect();
+            let (first, last) = (rows[0], *rows.last().unwrap());
+            assert!(first >= margin && drawn.height - last > margin, "{size}");
+            let baseline = drawn.baseline as usize;
+            assert!(first < baseline && baseline < last, "{size}");
+        }
+        assert!(engine.rasterize(&text(&[(" ", plain(13.0))])).is_none());
+        assert!(engine.rasterize(&AttributedText::default()).is_none());
     }
 
     #[test]
@@ -6911,56 +7557,39 @@ mod tests {
         assert!(engine.caret_rect(&other, p).is_none());
     }
 
+    /// Pixels are as dark as glyphs cover them, unless the user set this
+    /// computer up otherwise.
     #[test]
-    fn rendering_params_use_grayscale_antialiasing_scale_modes_and_floors() {
+    fn rendering_params_draw_linear_coverage() {
         let factory = crate::gfx::dwrite();
         // SAFETY: COM calls on the live DirectWrite factory.
         let base = unsafe { factory.CreateRenderingParams() }.unwrap();
         let aliased = unsafe { base.GetRenderingMode() } == DWRITE_RENDERING_MODE_ALIASED
             || !font_smoothing_enabled();
-
-        let params_1x = rendering_params(HWND::default(), 1.0).expect("1x rendering params");
-        let params_hidpi = rendering_params(HWND::default(), 1.25).expect("1.25x rendering params");
+        let params = rendering_params(HWND::default()).expect("rendering params");
         // SAFETY: COM calls on live rendering params objects.
         unsafe {
-            for (params, expected_mode) in [
-                (
-                    &params_1x,
-                    if aliased {
-                        DWRITE_RENDERING_MODE_ALIASED
-                    } else {
-                        DWRITE_RENDERING_MODE_DEFAULT
-                    },
-                ),
-                (
-                    &params_hidpi,
-                    if aliased {
-                        DWRITE_RENDERING_MODE_ALIASED
-                    } else {
-                        DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
-                    },
-                ),
-            ] {
-                assert!(params.GetGamma() >= MIN_TEXT_GAMMA);
-                assert!(params.GetEnhancedContrast() >= MIN_TEXT_CONTRAST);
-                let p1: IDWriteRenderingParams1 = params.cast().unwrap();
-                assert!(p1.GetGrayscaleEnhancedContrast() >= MIN_TEXT_CONTRAST);
-                assert_eq!(params.GetPixelGeometry(), DWRITE_PIXEL_GEOMETRY_FLAT);
-                assert_eq!(params.GetClearTypeLevel(), 0.0);
-                assert_eq!(params.GetRenderingMode(), expected_mode);
-            }
+            let more = (base.GetEnhancedContrast() - DEFAULT_CONTRAST).max(0.0);
+            assert_eq!(params.GetGamma(), 1.0);
+            assert!(params.GetEnhancedContrast() >= more);
+            assert_eq!(params.GetPixelGeometry(), DWRITE_PIXEL_GEOMETRY_FLAT);
+            assert_eq!(params.GetClearTypeLevel(), 0.0);
+            assert_eq!(
+                params.GetRenderingMode(),
+                if aliased {
+                    DWRITE_RENDERING_MODE_ALIASED
+                } else {
+                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
+                }
+            );
         }
-        assert_ne!(params_1x.as_raw(), params_hidpi.as_raw());
-        // Cached on repeat calls per scale tier; rebuilt after invalidation.
-        let again_1x = rendering_params(HWND::default(), 1.0).unwrap();
-        assert_eq!(params_1x.as_raw(), again_1x.as_raw());
-        let again_hidpi = rendering_params(HWND::default(), 1.5).unwrap();
-        assert_eq!(params_hidpi.as_raw(), again_hidpi.as_raw());
+        let again = rendering_params(HWND::default()).unwrap();
+        assert_eq!(params.as_raw(), again.as_raw());
         let gen_before = rendering_params_generation();
         invalidate_rendering_params();
         assert_ne!(rendering_params_generation(), gen_before);
-        let rebuilt = rendering_params(HWND::default(), 1.0).unwrap();
-        assert_ne!(params_1x.as_raw(), rebuilt.as_raw());
+        let rebuilt = rendering_params(HWND::default()).unwrap();
+        assert_ne!(params.as_raw(), rebuilt.as_raw());
     }
 
     #[test]
@@ -7079,8 +7708,7 @@ mod tests {
                         .unwrap();
                     gfx.dc.SetTarget(&bmp);
                     gfx.dc.SetDpi(96.0 * scale, 96.0 * scale);
-                    gfx.dc
-                        .SetTextRenderingParams(rendering_params(HWND::default(), scale).as_ref());
+                    set_rendering(&gfx.dc, rendering_params(HWND::default()).as_ref());
                     gfx.dc.BeginDraw();
                     let transform = Matrix3x2 {
                         M11: 1.0,
@@ -7859,8 +8487,7 @@ mod tests {
                     .unwrap();
                 gfx.dc.SetTarget(&bmp);
                 gfx.dc.SetDpi(96.0, 96.0);
-                gfx.dc
-                    .SetTextRenderingParams(rendering_params(HWND::default(), 1.0).as_ref());
+                set_rendering(&gfx.dc, rendering_params(HWND::default()).as_ref());
                 gfx.dc.BeginDraw();
                 let transform = Matrix3x2::identity();
                 gfx.dc.SetTransform(&transform);
@@ -8049,8 +8676,7 @@ mod tests {
                     .unwrap();
                 gfx.dc.SetTarget(&bmp);
                 gfx.dc.SetDpi(96.0, 96.0);
-                gfx.dc
-                    .SetTextRenderingParams(rendering_params(HWND::default(), 1.0).as_ref());
+                set_rendering(&gfx.dc, rendering_params(HWND::default()).as_ref());
                 gfx.dc.BeginDraw();
                 gfx.dc.Clear(Some(&crate::render::color_f(Color::rgba(
                     255, 255, 255, 255,

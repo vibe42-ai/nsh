@@ -69,9 +69,9 @@ public final class PaddingGlueTest extends android.app.Instrumentation {
             encoded[o + 5] = 0;
         }
         int[] ints = {0, text.length(), 400, 0, 0xff000000, 0, -1, -1, 0, 0, 0};
-        float[] floats = {16, 0, 0, 0, 0, 0, 0, 0, 0};
+        float[] floats = java.util.Arrays.copyOf(new float[] {16}, TextLayouts.SPAN_FLOATS);
         TextLayouts.Prepared prepared = (TextLayouts.Prepared) TextLayouts.prepare(text, ints, floats, new String[0],
-                TextLayouts.ALIGN_LEFT, 0, 0, 2.5f, 0, 0, 0, 0, 0, encoded, null, 400, false, 16, 0);
+                TextLayouts.ALIGN_LEFT, 0, 0, 2.5f, 0, 0, 0, 0, 0, encoded, null, 400, false, 16, 0, null);
         return prepared.text;
     }
 

@@ -1,16 +1,20 @@
 use std::{ptr::NonNull, sync::OnceLock};
 
 use nsh_core::{
-    FamilyName, ResolvedTextStyle, TextAlign,
+    FamilyName, ResolvedTextStyle, TextAlign, TextCoverage,
     script::{is_cjk, is_cjk_form_punctuation},
 };
 use objc2_core_foundation::{
-    CFAttributedString, CFDictionary, CFIndex, CFMutableAttributedString, CFRange, CFRetained,
-    CFString, CFType, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize,
+    CFAttributedString, CFDictionary, CFIndex, CFMutableAttributedString, CFNumber, CFRange,
+    CFRetained, CFString, CFType, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize,
 };
-use objc2_core_graphics::{CGColor, CGContext, CGLineCap, CGPath};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGColor, CGContext, CGImageAlphaInfo, CGLineCap, CGPath,
+};
 use objc2_core_text::{
-    CTFont, CTFontSymbolicTraits, CTFrame, CTFramesetter, CTLine, CTRun, kCTFontAttributeName,
+    CTFont, CTFontSymbolicTraits, CTFrame, CTFramesetter, CTLine, CTLineBoundsOptions,
+    CTParagraphStyle, CTParagraphStyleSetting, CTParagraphStyleSpecifier, CTRun,
+    kCTBaselineOffsetAttributeName, kCTFontAttributeName, kCTParagraphStyleAttributeName,
     kCTRunDelegateAttributeName,
 };
 
@@ -59,6 +63,134 @@ pub fn background_key() -> &'static CFString {
 pub fn ellipsis_key() -> &'static CFString {
     static KEY: OnceLock<CFStringKey> = OnceLock::new();
     static_key(&KEY, "NshEllipsis")
+}
+
+/// Attribute carrying how far above the baseline a run's glyphs are drawn
+/// (`ResolvedTextStyle::glyph_raise`, a `CFNumber` in points), for
+/// [`draw_line`]. CoreText's own baseline offset would grow the line too.
+pub fn glyph_raise_key() -> &'static CFString {
+    static KEY: OnceLock<CFStringKey> = OnceLock::new();
+    static_key(&KEY, "NshGlyphRaise")
+}
+
+/// `raise` points as the nearest whole pixels of `cx`, in points: a baseline
+/// between pixels would blur the glyphs' horizontal strokes.
+pub fn raise_in_pixels(cx: &CGContext, raise: CGFloat) -> CGFloat {
+    if raise == 0.0 {
+        return 0.0;
+    }
+    let ctm = CGContext::ctm(Some(cx));
+    let scale = ctm.c.hypot(ctm.d);
+    if scale > 0.0 {
+        (raise * scale).round() / scale
+    } else {
+        raise
+    }
+}
+
+/// Draws `line` with its baseline starting at `origin` (y-up text space),
+/// the runs with a [`glyph_raise_key`] that far above it.
+///
+/// # Safety
+///
+/// `line` is a valid line of a string whose attributes have the types their
+/// keys require.
+pub unsafe fn draw_line(cx: &CGContext, line: &CTLine, origin: CGPoint) {
+    let c = Some(cx);
+    let matrix = CGContext::text_matrix(c);
+    let whole = CFRange {
+        location: 0,
+        length: 0,
+    };
+    // SAFETY: the line's own run array (of CTRuns) and their attribute
+    // dictionaries, keyed by strings.
+    unsafe {
+        let runs = line.glyph_runs();
+        for i in 0..runs.count() {
+            let run = &*runs.value_at_index(i).cast::<CTRun>();
+            let attributes = run.attributes();
+            let attributes: &CFDictionary<CFString, CFType> = attributes.cast_unchecked();
+            let raise = attributes
+                .get(glyph_raise_key())
+                .and_then(|n| n.downcast::<CFNumber>().ok())
+                .and_then(|n| n.as_cgfloat())
+                .map_or(0.0, |raise| raise_in_pixels(cx, raise));
+            // `CTRunDraw` draws in the context's text matrix, not its
+            // font's: the run's own, which holds a leaning font's shear.
+            CGContext::set_text_matrix(c, run.text_matrix());
+            CGContext::set_text_position(c, origin.x, origin.y + raise);
+            run.draw(cx, whole);
+        }
+    }
+    CGContext::set_text_matrix(c, matrix);
+}
+
+/// `line` drawn on nothing at `scale` pixels per point, for
+/// `TextEngine::rasterize`; `None` when it draws nothing or takes more than
+/// `MAX_COVERAGE` pixels.
+///
+/// # Safety
+///
+/// `line` is a valid line.
+pub unsafe fn line_coverage(line: &CTLine, scale: CGFloat) -> Option<TextCoverage> {
+    const MAX_COVERAGE: usize = 1 << 25;
+    // The outlines, which reach past the advances, and the line's box, for
+    // glyphs that are pictures.
+    // SAFETY: a valid line.
+    let (ink, line_box) = unsafe {
+        (
+            line.bounds_with_options(CTLineBoundsOptions::UseGlyphPathBounds),
+            line.bounds_with_options(CTLineBoundsOptions::empty()),
+        )
+    };
+    let edge =
+        |low: CGFloat, high: CGFloat| ((low * scale).floor() - 1.0, (high * scale).ceil() + 1.0);
+    let (left, right) = edge(
+        ink.origin.x.min(line_box.origin.x),
+        (ink.origin.x + ink.size.width).max(line_box.origin.x + line_box.size.width),
+    );
+    let (bottom, top) = edge(
+        ink.origin.y.min(line_box.origin.y),
+        (ink.origin.y + ink.size.height).max(line_box.origin.y + line_box.size.height),
+    );
+    let (width, height) = (right - left, top - bottom);
+    if !(width.is_finite() && height.is_finite() && width > 2.0 && height > 2.0) {
+        return None;
+    }
+    let (width, height) = (width as usize, height as usize);
+    let len = width
+        .checked_mul(height)
+        .filter(|&len| len <= MAX_COVERAGE)?;
+    let mut alpha = vec![0u8; len];
+    // SAFETY: `alpha` holds `height` rows of `width` bytes and outlives the
+    // context, dropped before it is read.
+    let context = unsafe {
+        CGBitmapContextCreate(
+            alpha.as_mut_ptr().cast(),
+            width,
+            height,
+            8,
+            width,
+            None,
+            CGImageAlphaInfo::Only.0,
+        )
+    }?;
+    let c = Some(&*context);
+    // Coverage alone, without the smoothing that darkens stems.
+    CGContext::set_should_smooth_fonts(c, false);
+    CGContext::translate_ctm(c, -left, -bottom);
+    CGContext::scale_ctm(c, scale, scale);
+    CGContext::set_text_position(c, 0.0, 0.0);
+    // SAFETY: a valid line and context.
+    unsafe { line.draw(&context) };
+    drop(context);
+    Some(TextCoverage {
+        width,
+        height,
+        baseline: top as f32,
+        scale: scale as f32,
+        alpha,
+    })
 }
 
 /// Whether `run` is an inline attachment's placeholder delegate run.
@@ -1680,6 +1812,88 @@ pub fn fixed_line_tops(
         }
     }
     tops
+}
+
+/// Distance from a line's top to the baseline CoreText gives a line of
+/// `font` alone under a fixed `line_height`: where every line of a paragraph
+/// in that font has its baseline, whatever fonts its characters fall back
+/// to. Laid out, as CoreText does not place it by the font's metrics alone
+/// (Helvetica's lines sit lower).
+pub fn strut_ascent(font: &CTFont, line_height: CGFloat) -> Option<CGFloat> {
+    const HEIGHT: CGFloat = 1.0e5;
+    let settings = [
+        CTParagraphStyleSpecifier::MinimumLineHeight,
+        CTParagraphStyleSpecifier::MaximumLineHeight,
+    ]
+    .map(|spec| CTParagraphStyleSetting {
+        spec,
+        valueSize: size_of::<CGFloat>(),
+        value: NonNull::from(&line_height).cast(),
+    });
+    // SAFETY: the settings point at `line_height`, of their size; the
+    // attributes have the types of their keys; the frame's own line and one
+    // origin into a one-point buffer.
+    unsafe {
+        let paragraph = CTParagraphStyle::new(settings.as_ptr(), settings.len());
+        let attributes = CFDictionary::<CFString, CFType>::from_slices(
+            &[kCTFontAttributeName, kCTParagraphStyleAttributeName],
+            &[font.as_ref(), paragraph.as_ref()],
+        );
+        let string = CFAttributedString::new(
+            None,
+            Some(&CFString::from_static_str("x")),
+            Some(attributes.as_opaque()),
+        )?;
+        let whole = CFRange {
+            location: 0,
+            length: 0,
+        };
+        let rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(HEIGHT, HEIGHT));
+        let path = CGPath::with_rect(rect, std::ptr::null());
+        let frame = CTFramesetter::with_attributed_string(&string).frame(whole, &path, None);
+        let lines = frame.lines();
+        if lines.count() == 0 {
+            return None;
+        }
+        let line = &*lines.value_at_index(0).cast::<CTLine>();
+        let mut origin = CGPoint::new(0.0, 0.0);
+        frame.line_origins(
+            CFRange {
+                location: 0,
+                length: 1,
+            },
+            NonNull::from(&mut origin),
+        );
+        let (mut ascent, mut descent, mut leading) = (0.0, 0.0, 0.0);
+        line.typographic_bounds(&mut ascent, &mut descent, &mut leading);
+        Some(placed_line_ascent(
+            ascent,
+            descent,
+            leading,
+            HEIGHT,
+            origin.y,
+            line_height,
+        ))
+    }
+}
+
+/// Whether `line` has a run moved off its baseline (`verticalAlign` on a
+/// span), which its line grew to hold.
+///
+/// # Safety
+///
+/// `line` is a valid line of a string keyed by strings.
+pub unsafe fn has_shifted_run(line: &CTLine) -> bool {
+    // SAFETY: the line's own run array (of CTRuns) and their attribute
+    // dictionaries.
+    unsafe {
+        let runs = line.glyph_runs();
+        (0..runs.count()).any(|i| {
+            let run = &*runs.value_at_index(i).cast::<CTRun>();
+            let key: *const CFString = kCTBaselineOffsetAttributeName;
+            run.attributes().contains_ptr_key(key.cast())
+        })
+    }
 }
 
 /// Distance from a line's top to CoreText's placed baseline under a fixed

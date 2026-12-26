@@ -3320,7 +3320,7 @@ final class Mounter {
 
     private void input(ByteBuffer b, Object[] objects) {
         View v = views.get(b.getInt());
-        float size = b.getFloat();
+        float size = b.getFloat(), lineHeight = b.getFloat();
         int weight = b.getInt();
         boolean italic = b.getInt() != 0;
         int color = b.getInt();
@@ -3346,7 +3346,7 @@ final class Mounter {
         boolean pasteInserts = b.getInt() != 0;
         int pasteMaxSize = b.getInt();
         boolean scrollbarVisible = b.getInt() != 0, reportScroll = b.getInt() != 0;
-        String fontFeatures = optString(b, objects);
+        String locale = optString(b, objects), fontFeatures = optString(b, objects);
         if (!(v instanceof InputBox)) return;
         if (autoFocus && !((InputBox) v).isConfigured()) focusAsked = true;
         ((InputBox) v).pasteInserts = pasteInserts;
@@ -3356,10 +3356,10 @@ final class Mounter {
         ((InputBox) v).setAutofill(autofill);
         ((InputBox) v).edit.setLayoutDirection(inputRtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         String family = familyIndex >= 0 ? (String) objects[familyIndex] : null;
-        ((InputBox) v).configure(size, weight, italic, color, family, spacing, align, placeholder,
+        ((InputBox) v).configure(size, lineHeight, weight, italic, color, family, spacing, align, placeholder,
                 hasPlaceholderColor, placeholderColor, secure, keyboard, returnKey, capitalize, autoCorrect,
                 multiline, maxLength, editable, autoFocus, selectOnFocus, hasSelection, selection, hasCaret, caret, submit,
-                inputRtl, fontFeatures);
+                inputRtl, locale, fontFeatures);
         // An editor's sink (no caret, no visible text: the editor draws
         // both) is a point wide. Wrapped there, its text is a character a
         // line, and each key breaks every line again on the UI thread

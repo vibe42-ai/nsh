@@ -31,6 +31,46 @@ pub(crate) fn css_font(style: &ResolvedTextStyle) -> String {
     )
 }
 
+/// The font text of `style` in language `locale` is measured in: its CSS
+/// font, after `@`, the language's tag and a space. Which font the browser
+/// falls back to, and so its metrics, can depend on the language.
+pub(crate) fn font_key(
+    style: &ResolvedTextStyle,
+    locale: Option<nsh_core::platform::Locale>,
+) -> String {
+    let font = css_font(style);
+    match locale {
+        Some(locale) => format!("@{} {font}", locale.as_str()),
+        None => font,
+    }
+}
+
+/// The CSS `font-kerning` of a style: the font's own, letter-spaced or not,
+/// unless the style turns it off, which Safari does not take from
+/// `font-feature-settings`.
+pub(crate) fn font_kerning(features: nsh_core::FontFeatureSettings) -> &'static str {
+    match features.get(*b"kern") {
+        Some(0) => "none",
+        _ => "normal",
+    }
+}
+
+/// The features `style`'s text is measured with: CSS turns the ligatures of
+/// letter-spaced text off.
+pub(crate) fn measured_features(style: &ResolvedTextStyle) -> nsh_core::FontFeatureSettings {
+    let features = style.font_feature_settings;
+    if style.letter_spacing.0 == 0.0 {
+        return features;
+    }
+    let set = if features == Default::default() {
+        String::new()
+    } else {
+        format!(", {}", features.css())
+    };
+    nsh_core::FontFeatureSettings::parse(&format!("\"liga\" 0, \"clig\" 0{set}"))
+        .unwrap_or(features)
+}
+
 /// The CSS `font-variant-numeric` of a style's variant (`None`: normal).
 /// Canvas text has no numeric variants, so text with one is measured in
 /// the DOM (`ffi::measure_numeric_text`).

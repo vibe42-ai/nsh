@@ -1338,12 +1338,12 @@ fn own_area(state: &ViewState) -> D2D_RECT_F {
     let (w, h) = (state.frame.size.width.0, state.frame.size.height.0);
     // A point more for the antialiased edges.
     let o = crate::decor::outset(state).max(crate::shader::overflow(state)) + 1.0;
+    let text = crate::text::overflow(state);
     let mut area = D2D_RECT_F {
-        left: -o,
-        top: -o,
-        right: w + o,
-        // Underlines below the line's descent reach under the frame.
-        bottom: h + o + crate::text::underline_overflow(state),
+        left: -o - text.left,
+        top: -o - text.top,
+        right: w + o + text.right,
+        bottom: h + o + text.bottom,
     };
     for native in &state.natives {
         let r = native.rect;
@@ -1390,11 +1390,12 @@ pub(crate) fn drawn_area(view: &NshView) -> Option<D2D_RECT_F> {
     let (w, h) = (state.frame.size.width.0, state.frame.size.height.0);
     // A point more for the antialiased edges.
     let o = crate::decor::outset(&state).max(crate::shader::overflow(&state)) + 1.0;
+    let text = crate::text::overflow(&state);
     let mut area = D2D_RECT_F {
-        left: -o,
-        top: -o,
-        right: w + o,
-        bottom: h + o + crate::text::underline_overflow(&state),
+        left: -o - text.left,
+        top: -o - text.top,
+        right: w + o + text.right,
+        bottom: h + o + text.bottom,
     };
     // A mask cuts what overflows the box, as a clip does.
     if state.clips() || crate::decor::masked(&state) {
@@ -1498,10 +1499,14 @@ pub(super) fn draw_content_inner(
         cx.push_clip_rounded(crate::geom::rect(0.0, 0.0, w, h), state.radii());
     } else if content {
         // The view's own content stays inside it, as a UIKit view's drawing
-        // stays in its backing store.
-        // Underlines below the line's descent may reach under it.
-        let below = crate::text::underline_overflow(&state);
-        cx.push_clip_rect(0.0, 0.0, w, h + below);
+        // stays in its backing store. The ink of text may reach past it.
+        let text = crate::text::overflow(&state);
+        cx.push_clip_rect(
+            -text.left,
+            -text.top,
+            w + text.left + text.right,
+            h + text.top + text.bottom,
+        );
     }
     if content {
         crate::text::draw(cx, &state);
@@ -1753,7 +1758,7 @@ pub(crate) fn draw_offscreen(
         unsafe {
             dc.SetTarget(target);
             dc.SetDpi(96.0 * scale, 96.0 * scale);
-            dc.SetTextRenderingParams(crate::text::rendering_params(params_hwnd, scale).as_ref());
+            crate::text::set_rendering(dc, crate::text::rendering_params(params_hwnd).as_ref());
             dc.BeginDraw();
             dc.SetTransform(&Matrix3x2::identity());
             dc.Clear(Some(&color_f(Color::TRANSPARENT)));
@@ -2812,7 +2817,7 @@ impl<'a> DrawSession<'a> {
         let opaque = unsafe {
             dc.SetTarget(target);
             dc.SetDpi(96.0 * scale, 96.0 * scale);
-            dc.SetTextRenderingParams(crate::text::rendering_params(hwnd, scale).as_ref());
+            crate::text::set_rendering(dc, crate::text::rendering_params(hwnd).as_ref());
             dc.BeginDraw();
             dc.SetTransform(&Matrix3x2::identity());
             if let Some(bg) = clear {
@@ -6380,7 +6385,7 @@ mod tests {
     }
 
     fn cleartype_enabled_on_host() -> bool {
-        crate::text::rendering_params(Default::default(), 1.0)
+        crate::text::rendering_params(Default::default())
             // SAFETY: COM call on live rendering params.
             .is_some_and(|p| unsafe {
                 use windows::Win32::Graphics::DirectWrite::{

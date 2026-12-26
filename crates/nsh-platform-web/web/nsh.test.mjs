@@ -7507,6 +7507,9 @@ test("an offscreen canvas replays its drawing at its scale and answers with the 
     ["clearRect", 7, 5, 1, 1],
     ["setTransform", 2, 0, 0, 2, 0, 0],
     ["save"],
+    // Its text as the page's text is drawn.
+    ["=fontKerning", "normal"],
+    ["=textRendering", "geometricPrecision"],
     ["=fillStyle", "#f00"],
     // Animated values draw at 0.
     ["fillRect", 1, 2, 3, 0],

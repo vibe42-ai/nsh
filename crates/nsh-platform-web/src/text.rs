@@ -14,7 +14,7 @@
 //! the runs and caret offsets stay in logical order.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
     sync::{Arc, OnceLock},
@@ -22,13 +22,14 @@ use std::{
 
 use nsh_core::{
     AttributedText, Bounds, EllipsizeMode, Point, Points, ResolvedTextStyle, Size, TextAlign,
-    TextEngine, TextLayout, TextLine, TextPosition, text_edit::next_cluster,
+    TextEngine, TextLayout, TextLine, TextPosition, script::is_cjk_form_punctuation,
+    text_edit::next_cluster,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-pub(crate) use self::css::{css_font, font_variant_numeric};
+pub(crate) use self::css::{css_font, font_kerning, font_variant_numeric};
 use self::{
-    css::{figure_width, measured_by_char},
+    css::{figure_width, font_key, measured_by_char, measured_features},
     hit::Stop,
 };
 use crate::ffi;
@@ -94,11 +95,7 @@ fn with_letter_spacing(run: &RunStyle, text: &str, advance: f32) -> f32 {
 
 #[inline]
 fn style_key(run: &RunStyle) -> StyleKey {
-    (
-        run.font.clone(),
-        run.numeric.clone(),
-        run.style.font_feature_settings,
-    )
+    (run.font.clone(), run.numeric.clone(), run.features)
 }
 
 #[derive(Default)]
@@ -112,6 +109,9 @@ pub(crate) struct WebTextEngine {
     /// The long texts prepared last, newest last: an edit of one keeps the
     /// pieces and lines outside what it changed ([`Recent`]).
     recent: RefCell<Vec<Recent>>,
+    /// Device pixels per point, which raised glyphs move by whole ones of
+    /// (0: not known yet, 1).
+    pixel_ratio: Cell<f32>,
 }
 
 impl WebTextEngine {
@@ -123,6 +123,34 @@ impl WebTextEngine {
         self.x_heights.borrow_mut().clear();
         // Their pieces' widths are stale too.
         self.recent.borrow_mut().clear();
+    }
+
+    pub(crate) fn set_pixel_ratio(&self, ratio: f32) {
+        self.pixel_ratio.set(ratio);
+    }
+
+    /// A style of a text in language `locale`, with its metrics.
+    fn run_style(
+        &self,
+        style: ResolvedTextStyle,
+        locale: Option<nsh_core::platform::Locale>,
+    ) -> RunStyle {
+        let font: Arc<str> = font_key(&style, locale).into();
+        let (ascent, descent) = self.metrics(&font, style.font_size.0);
+        let ratio = match self.pixel_ratio.get() {
+            ratio if ratio > 0.0 => ratio,
+            _ => 1.0,
+        };
+        RunStyle {
+            style,
+            font,
+            numeric: font_variant_numeric(style.font_variant).map(Into::into),
+            features: measured_features(&style),
+            ascent,
+            descent,
+            raise: (style.glyph_raise.0 * ratio).round() / ratio,
+            cjk: false,
+        }
     }
 
     fn x_height(&self, font: &Arc<str>, size: f32) -> f32 {
@@ -188,12 +216,12 @@ impl WebTextEngine {
     }
 
     fn run_width(&self, run: &RunStyle, text: &str) -> f32 {
-        let advance = self.width(
-            &run.font,
-            run.numeric.as_ref(),
-            run.style.font_feature_settings,
-            text,
-        );
+        // A figure has no ligatures to turn off.
+        let features = match measured_by_char(text) {
+            true => run.style.font_feature_settings,
+            false => run.features,
+        };
+        let advance = self.width(&run.font, run.numeric.as_ref(), features, text);
         with_letter_spacing(run, text, advance)
     }
 
@@ -501,8 +529,15 @@ pub(crate) struct RunStyle {
     pub(crate) font: Arc<str>,
     /// Its `font-variant-numeric`, which the width measurements take.
     numeric: Option<Arc<str>>,
+    /// The features it is measured with ([`measured_features`]).
+    features: nsh_core::FontFeatureSettings,
     pub(crate) ascent: f32,
     pub(crate) descent: f32,
+    /// How far above the baseline its glyphs are drawn, whole device pixels.
+    pub(crate) raise: f32,
+    /// Its span has Chinese, Japanese or Korean characters, and no line
+    /// height of its own.
+    cjk: bool,
 }
 
 impl RunStyle {
@@ -555,6 +590,44 @@ struct Atom {
     in_wide_word: bool,
 }
 
+/// The box every line of a paragraph has at least, that of its own style:
+/// CSS's strut.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Strut {
+    height: f32,
+    /// Its baseline, from its top.
+    above: f32,
+    font_size: f32,
+    /// The paragraph sets its line height.
+    fixed: bool,
+}
+
+impl Strut {
+    fn new(run: &RunStyle) -> Self {
+        let (height, lead) = run.line();
+        Self {
+            height,
+            above: lead + run.ascent,
+            font_size: run.style.font_size.0,
+            fixed: run.style.line_height.0 > 0.0,
+        }
+    }
+
+    /// Whether a line leaves the box of `run` out for the strut's: a CJK
+    /// font beside the paragraph's own sits higher or lower in the same line
+    /// height, which moves no baseline and grows no line. The same goes for
+    /// its natural height in a paragraph that sets none.
+    fn holds(&self, run: &RunStyle) -> bool {
+        let style = &run.style;
+        style.baseline_shift.0 == 0.0
+            && style.font_size.0 <= self.font_size + 0.01
+            && match self.fixed {
+                true => style.line_height.0 > 0.0 && style.line_height.0 <= self.height + 0.01,
+                false => style.line_height.0 == 0.0 && run.cjk,
+            }
+    }
+}
+
 /// What [`WebTextEngine::prepare`] makes.
 #[derive(Debug)]
 pub(crate) struct Prepared {
@@ -565,6 +638,9 @@ pub(crate) struct Prepared {
     /// cannot have changed them.
     base: Option<Base>,
     styles: Arc<[RunStyle]>,
+    /// The box of the paragraph's own style; none of a text made without
+    /// one ([`AttributedText::paragraph_strut`]).
+    strut: Option<Strut>,
     align: TextAlign,
     max_lines: u32,
     ellipsize: EllipsizeMode,
@@ -875,6 +951,7 @@ struct Recent {
     atoms: Rc<[Atom]>,
     lines: LinesCache,
     indent: f32,
+    strut: Option<Strut>,
 }
 
 /// An attachment's width, top above the baseline and extent above and
@@ -1213,7 +1290,7 @@ impl WebTextEngine {
         attachments: &[(u32, AttachmentBox)],
         styles: &[RunStyle],
         padding_glue: &[u32],
-        indent: f32,
+        box_of_line: (f32, Option<Strut>),
     ) -> Option<(Rc<[Atom]>, Option<Base>)> {
         if units.len() < RECENT_MIN_UNITS
             || !text
@@ -1228,7 +1305,7 @@ impl WebTextEngine {
         let (index, prefix, suffix) = recent
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.indent == indent)
+            .filter(|(_, r)| (r.indent, r.strut) == box_of_line)
             .map(|(i, r)| {
                 let (p, s) = common_ends(&r.units, units);
                 (i, p, s)
@@ -1623,15 +1700,16 @@ impl WebTextEngine {
             .zip(&filled.next)
             .map(|(line, &next)| {
                 let end = line.end;
-                let mut height = 0.0f32;
-                let mut above = 0.0f32;
+                let strut = p.strut.as_ref();
+                let mut height = strut.map_or(0.0, |s| s.height);
+                let mut above = strut.map_or(0.0, |s| s.above);
                 // Below the baseline, and whether an attachment reaches below
                 // it or above the text (the line is then as tall as its
                 // extents, as a replaced inline box grows a CSS line; lines
                 // of attachments on the baseline that fit keep their height).
-                let mut below = 0.0f32;
+                let mut below = height - above;
                 let mut reaches_below = false;
-                let mut text_above = 0.0f32;
+                let mut text_above = above;
                 let mut attachment_above = 0.0f32;
                 let range = if line.start < end {
                     line.start..end
@@ -1644,16 +1722,18 @@ impl WebTextEngine {
                 let mut shifted = false;
                 for atom in &atoms[range] {
                     let s = &p.styles[atom.style as usize];
-                    let (h, lead) = s.line();
-                    let shift = match atom.kind {
-                        AtomKind::Attachment(..) => 0.0,
-                        _ => s.style.baseline_shift.0,
-                    };
-                    shifted |= shift != 0.0;
-                    height = height.max(h);
-                    above = above.max(lead + s.ascent + shift);
-                    text_above = text_above.max(lead + s.ascent);
-                    below = below.max(h - lead - s.ascent - shift);
+                    if !strut.is_some_and(|strut| strut.holds(s)) {
+                        let (h, lead) = s.line();
+                        let shift = match atom.kind {
+                            AtomKind::Attachment(..) => 0.0,
+                            _ => s.style.baseline_shift.0,
+                        };
+                        shifted |= shift != 0.0;
+                        height = height.max(h);
+                        above = above.max(lead + s.ascent + shift);
+                        text_above = text_above.max(lead + s.ascent);
+                        below = below.max(h - lead - s.ascent - shift);
+                    }
                     if let AtomKind::Attachment(_, _, up, down) = atom.kind {
                         above = above.max(up);
                         attachment_above = attachment_above.max(up);
@@ -1707,7 +1787,7 @@ impl WebTextEngine {
                     let style = text
                         .span_at(a.index)
                         .map_or_else(Default::default, |s| s.style);
-                    let css: Arc<str> = css_font(&style).into();
+                    let css: Arc<str> = font_key(&style, text.locale).into();
                     let size = style.font_size.0;
                     let (ascent, descent) = self.metrics(&css, size);
                     nsh_core::FontExtent::new(
@@ -1726,21 +1806,31 @@ impl WebTextEngine {
         attachments.sort_by_key(|&(index, _)| index);
         let units: Vec<u16> = text.text.encode_utf16().collect();
         for span in &text.spans {
-            let style = span.style;
-            let font: Arc<str> = css_font(&style).into();
-            let numeric: Option<Arc<str>> =
-                font_variant_numeric(style.font_variant).map(Into::into);
-            let (ascent, descent) = self.metrics(&font, style.font_size.0);
+            let range = span.start as usize..(span.end as usize).min(units.len());
+            let chars = || {
+                char::decode_utf16(units.get(range.clone()).unwrap_or_default().iter().copied())
+                    .filter_map(Result::ok)
+            };
+            // Only `Strut::holds` asks, of a natural line height.
+            let cjk = span.style.line_height.0 <= 0.0
+                && (chars().any(wrap::is_cjk) || chars().all(is_cjk_form_punctuation));
             styles.push(RunStyle {
-                style,
-                font,
-                numeric,
-                ascent,
-                descent,
+                cjk,
+                ..self.run_style(span.style, text.locale)
             });
         }
+        let strut = text
+            .paragraph_strut
+            .map(|style| Strut::new(&self.run_style(style, text.locale)));
         let padding_glue = padding_glue(text);
-        let edit = self.edit_of_recent(&units, text, &attachments, &styles, &padding_glue, indent);
+        let edit = self.edit_of_recent(
+            &units,
+            text,
+            &attachments,
+            &styles,
+            &padding_glue,
+            (indent, strut),
+        );
         let (atoms, base) = match edit {
             Some(edit) => edit,
             None => {
@@ -1775,25 +1865,18 @@ impl WebTextEngine {
                 atoms: Rc::clone(&atoms),
                 lines: Rc::clone(&lines),
                 indent,
+                strut,
             });
         }
         if styles.is_empty() {
-            let style = ResolvedTextStyle::default();
-            let font: Arc<str> = css_font(&style).into();
-            let (ascent, descent) = self.metrics(&font, style.font_size.0);
-            styles.push(RunStyle {
-                style,
-                font,
-                numeric: None,
-                ascent,
-                descent,
-            });
+            styles.push(self.run_style(ResolvedTextStyle::default(), text.locale));
         }
         Prepared {
             atoms,
             lines,
             base,
             styles: styles.into(),
+            strut,
             align: text.align,
             max_lines: text.max_lines,
             ellipsize: text.ellipsize,
@@ -2288,6 +2371,16 @@ impl TextEngine for WebTextEngine {
             return;
         };
         hit::range_rects(&l.lines, |i| self.stops(l, i), range, out);
+    }
+
+    fn rasterize(&self, text: &AttributedText) -> Option<nsh_core::TextCoverage> {
+        let style = text.spans.first()?.style;
+        ffi::draw_text(
+            &font_key(&style, text.locale),
+            style.font_size.0,
+            style.letter_spacing.0,
+            &text.text,
+        )
     }
 
     fn register_font(&self, data: &[u8]) -> Result<(), String> {

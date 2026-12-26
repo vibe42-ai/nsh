@@ -145,3 +145,81 @@ fn a_lines_ascender_reaches_its_baseline() {
     assert_eq!(line(Some(20.0)), (14.0, 6.0, 20.0, 14.0));
     assert_eq!(line(Some(21.0)), (14.0, 7.0, 21.0, 14.0));
 }
+
+/// A paragraph in the stub's font (12 + 4), its Chinese in one 17 above and 6
+/// below the baseline: each of `parts`, with the paragraph's strut.
+fn beside_cjk(parts: &[(&str, bool)], line_height: f32) -> AttributedText {
+    let base = ResolvedTextStyle {
+        line_height: Points(line_height),
+        ..ResolvedTextStyle::default()
+    };
+    let cjk = ResolvedTextStyle {
+        font_family: Some(nsh_core::FontFamily::new("tall")),
+        ..base
+    };
+    let mut t = AttributedText {
+        paragraph_strut: Some(base),
+        ..Default::default()
+    };
+    for &(s, is_cjk) in parts {
+        t.push(s, if is_cjk { cjk } else { base });
+    }
+    t
+}
+
+#[test]
+fn a_cjk_font_moves_no_baseline_and_grows_no_line() {
+    let engine = WebTextEngine::default();
+    // Taller than both fonts, shorter than the CJK one, and each font's own.
+    for line_height in [30.0, 20.0, 14.0, 0.0] {
+        let line = |parts: &[(&str, bool)]| {
+            let p = engine.prepare(&beside_cjk(parts, line_height));
+            let size = engine.measure(&p, None);
+            let layout = engine.layout(&p, size);
+            // Where each run has its baseline, from the run's own top.
+            let baselines: Vec<f32> = layout
+                .downcast::<WebLayout>()
+                .unwrap()
+                .runs
+                .iter()
+                .zip(parts)
+                .map(|(r, &(_, cjk))| r.y + if cjk { 17.0 } else { 12.0 })
+                .collect();
+            let baseline = engine.first_baseline(&p, size.width).unwrap().0;
+            assert!(baselines.iter().all(|&b| b == baseline), "{baselines:?}");
+            (size.height.0, baseline)
+        };
+        let latin = line(&[("Ag", false)]);
+        if line_height > 0.0 {
+            assert_eq!(latin.0, line_height);
+        }
+        assert_eq!(line(&[("永国", true)]), latin);
+        assert_eq!(line(&[("Ag", false), ("永国", true)]), latin);
+    }
+}
+
+#[test]
+fn raised_glyphs_move_by_whole_pixels_and_nothing_else() {
+    let engine = WebTextEngine::default();
+    let laid_out = |raise: f32| {
+        let mut t = AttributedText::default();
+        t.push(
+            "永国",
+            ResolvedTextStyle {
+                glyph_raise: Points(raise),
+                ..ResolvedTextStyle::default()
+            },
+        );
+        let p = engine.prepare(&t);
+        let size = engine.measure(&p, None);
+        let layout = engine.layout(&p, size);
+        let layout = layout.downcast::<WebLayout>().unwrap();
+        (layout.styles[0].raise, layout.runs[0].y, size)
+    };
+    let (_, y, size) = laid_out(0.0);
+    assert_eq!(laid_out(0.4), (0.0, y, size));
+    assert_eq!(laid_out(0.6), (1.0, y, size));
+    engine.set_pixel_ratio(2.0);
+    assert_eq!(laid_out(0.4), (0.5, y, size));
+    assert_eq!(laid_out(-0.3), (-0.5, y, size));
+}

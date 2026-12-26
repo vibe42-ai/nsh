@@ -21,10 +21,10 @@ use nsh_platform_apple::{
     core_text::{
         TruncationGrowthCache, background_key, decoration_key, ellipsis_key,
         ellipsis_reaching_past, ellipsis_token, ends_paragraph, fixed_line_tops, flush_factor,
-        is_near_natural_line_height, line_ends_paragraph, line_underlines,
+        has_shifted_run, is_near_natural_line_height, line_ends_paragraph, line_underlines,
         measure_last_line_deficit, placed_line_ascent, reaches_past, run_visual_span,
-        slant_fallbacks, starts_rtl, strikethrough_key, stroke_decoration, stroke_underline, styled_face,
-        truncated_line_growth, underline_key,
+        slant_fallbacks, starts_rtl, strikethrough_key, stroke_decoration, stroke_underline,
+        strut_ascent, styled_face, truncated_line_growth, underline_key,
     },
     generations::Generations,
 };
@@ -561,15 +561,46 @@ unsafe impl Send for CoreTextLayout {}
 // SAFETY: see `Send`.
 unsafe impl Sync for CoreTextLayout {}
 
+/// Where lines have their baseline by their paragraph's font and fixed line
+/// height ([`strut_ascent`]). Behind a lock like [`FontCache`].
+#[derive(Default)]
+struct Struts {
+    ascents: Mutex<Generations<(FontKey, u64), Option<CGFloat>, 64>>,
+}
+
+impl Struts {
+    fn get(
+        &self,
+        style: &ResolvedTextStyle,
+        font: &CTFont,
+        line_height: CGFloat,
+    ) -> Option<CGFloat> {
+        self.ascents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with((FontCache::key(style), line_height.to_bits()), || {
+                strut_ascent(font, line_height)
+            })
+    }
+
+    fn clear(&self) {
+        self.ascents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+}
+
 /// [`TextEngine`] backed by CoreText.
 #[derive(Default)]
 pub struct CoreTextEngine {
     fonts: FontCache,
+    struts: Struts,
     paragraphs: ParagraphStyles,
 }
 
-// SAFETY: both caches are behind `Mutex`es, and what they hold (fonts and
-// paragraph styles) are immutable CoreText objects, which CoreText allows
+// SAFETY: the caches are behind `Mutex`es, and what they hold (fonts,
+// paragraph styles and numbers) are immutable CoreText objects, which CoreText allows
 // any thread to use. That is what lets `prepare_batch` share the engine
 // between its threads, each of which only reads it through those locks.
 unsafe impl Sync for CoreTextEngine {}
@@ -1059,6 +1090,7 @@ fn paragraph_style(key: ParagraphKey) -> CFRetained<CTParagraphStyle> {
             size_of::<CTWritingDirection>(),
         ),
     ];
+    let no_gap: CGFloat = 0.0;
     if line_height > 0.0 {
         settings.push(setting(
             CTParagraphStyleSpecifier::MinimumLineHeight,
@@ -1068,6 +1100,13 @@ fn paragraph_style(key: ParagraphKey) -> CFRetained<CTParagraphStyle> {
         settings.push(setting(
             CTParagraphStyleSpecifier::MaximumLineHeight,
             (&raw const max_line_height).cast(),
+            size_of::<CGFloat>(),
+        ));
+        // The line gap of a run's font (half an em in Hiragino Sans) would
+        // come on top of the fixed height, between the lines.
+        settings.push(setting(
+            CTParagraphStyleSpecifier::MaximumLineSpacing,
+            (&raw const no_gap).cast(),
             size_of::<CGFloat>(),
         ));
     }
@@ -1492,25 +1531,14 @@ fn prepare_options(
     let strut_style = text.paragraph_strut_or_first();
     let (strut_up, may_undermeasure_last_line) = if lh > 0.0 {
         let strut_font = engine.fonts.get(&strut_style);
-        // SAFETY: a valid font.
-        let (ascent, descent, leading) = unsafe {
-            (
-                strut_font.ascent(),
-                strut_font.descent(),
-                strut_font.leading(),
-            )
-        };
-        // CoreText reports fixed-height line ascents in whole
-        // points; quantize the strut the same way so a line of only
-        // smaller spans lands exactly on a root-font line's baseline.
-        let up = (ascent + (lh - (ascent + descent + leading)) / 2.0).round();
+        let up = engine.struts.get(&strut_style, &strut_font, lh);
         let near = !text.text.is_empty()
             && (is_near_natural_line_height(&strut_font, lh)
                 || text
                     .spans
                     .iter()
                     .any(|span| is_near_natural_line_height(&engine.fonts.get(&span.style), lh)));
-        (Some(up), near)
+        (up, near)
     } else {
         (None, false)
     };
@@ -1894,6 +1922,26 @@ impl TextEngine for CoreTextEngine {
         }
     }
 
+    fn rasterize(&self, text: &AttributedText) -> Option<nsh_core::TextCoverage> {
+        // Small text in as many pixels as large: strokes thinner than a
+        // pixel have no edges to measure.
+        let size = text.spans.first()?.style.font_size.0 as CGFloat;
+        let scale = (96.0 / size).clamp(1.0, 16.0);
+        let string = self.attributed_string_with_tallest(
+            text,
+            &nsh_core::AttachmentAlignments::default(),
+            None,
+            0.0,
+        );
+        // SAFETY: a valid attributed string, and the line made of it.
+        unsafe {
+            nsh_platform_apple::core_text::line_coverage(
+                &CTLine::with_attributed_string(string.as_ref()),
+                scale,
+            )
+        }
+    }
+
     fn register_font(&self, data: &[u8]) -> Result<(), String> {
         // CoreText registers fonts synchronously only from files: write the
         // data to a content-addressed file first.
@@ -1906,6 +1954,7 @@ impl TextEngine for CoreTextEngine {
         };
         // Fonts resolve differently now (a family may have been missing).
         self.fonts.clear();
+        self.struts.clear();
         FONTS_REGISTERED.fetch_add(1, Ordering::Relaxed);
         if ok {
             return Ok(());
@@ -2091,6 +2140,8 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
     if prepared.max_lines > 0 {
         lines.truncate(prepared.max_lines as usize);
     }
+    // Whether the last line moved down to hold its ellipsis.
+    let mut grown = false;
     // Text left over (cut by `numberOfLines` or the box): ellipsize the
     // last line.
     if let Some(last) = lines.last_mut() {
@@ -2128,16 +2179,19 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
                     )
                 };
                 last.origin.y -= up;
+                grown = up != 0.0;
             }
             last.line = truncated;
             last.hit_end = prepared.length;
             last.break_len = 0;
         }
     }
-    // A line made only of smaller inline spans still contains the root
-    // strut. CoreText centers the line's own extent in the fixed height, so
-    // move such a line down to the strut's baseline; a taller span or
-    // attachment already reaches at least that far and is left as laid out.
+    // A line has its baseline where a line of the paragraph's own font
+    // does, whatever fonts its characters are in: CoreText centers what
+    // the line holds in the fixed height, so smaller spans alone would sit
+    // higher and a font with other proportions (CJK beside Latin) a point
+    // off. A larger span or an attachment leaves its line as laid out,
+    // and so does a raised span, which the line grew to hold.
     if let Some(strut_up) = prepared.strut_up {
         let align_line = |line: &mut LaidLine, (ascent, descent, leading), line_top| {
             let unexpanded = ascent + descent + leading < prepared.line_height - 0.01;
@@ -2150,11 +2204,14 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
                 prepared.line_height,
             );
             let truncated = line.hit_end > line.range.location + line.range.length;
-            if placed_ascent < strut_up
-                && !truncated
+            let off = placed_ascent - strut_up;
+            // SAFETY: a valid line of the prepared string.
+            if off != 0.0
+                && !(truncated && grown)
                 && !reaches_past_strut(&line.line, prepared.strut_size)
+                && (off < 0.0 || !unsafe { has_shifted_run(&line.line) })
             {
-                line.origin.y -= strut_up - placed_ascent;
+                line.origin.y += off;
                 line.strut_ascent = Some(strut_up);
             } else if unexpanded {
                 // CoreText took its natural-line-height fast path and left
@@ -4442,7 +4499,11 @@ fn draw_glyphs(cx: &CGContext, line: &LaidLine, stretches: &mut Stretches<'_>) {
                 // (`core_text::oblique`). Glyph positions are relative to
                 // the line's origin.
                 CGContext::set_text_matrix(c, run.text_matrix());
-                CGContext::set_text_position(c, line.origin.x, line.origin.y);
+                let raise = nsh_platform_apple::core_text::raise_in_pixels(
+                    cx,
+                    style.glyph_raise.0 as CGFloat,
+                );
+                CGContext::set_text_position(c, line.origin.x, line.origin.y + raise);
                 // `antialiased` (`fontSmoothing`, as Safari draws
                 // `-webkit-font-smoothing`): the glyphs without the font
                 // smoothing that darkens their stems, which the context
@@ -5500,7 +5561,10 @@ mod tests {
             let last = (0..rows[0].len()).rfind(|&x| inked(x)).expect("inked");
             let gaps = (first..=last).filter(|&x| !inked(x)).count();
             assert!(gaps > 0, "{size}: the line breaks at the descenders");
-            assert!(gaps < (last - first) / 2, "{size}: {gaps} of {first}..{last}");
+            assert!(
+                gaps < (last - first) / 2,
+                "{size}: {gaps} of {first}..{last}"
+            );
         }
     }
 
@@ -9357,5 +9421,160 @@ mod selection_layer_tests {
             "selection path max_x ({}) must cover hanging trailing space past {box_width}",
             bbox.origin.x + bbox.size.width
         );
+    }
+}
+
+#[cfg(test)]
+mod cjk_beside_latin {
+    use super::*;
+
+    fn style(family: &'static str, size: f32, line_height: f32) -> ResolvedTextStyle {
+        ResolvedTextStyle {
+            font_size: Points(size),
+            line_height: Points(line_height),
+            font_family: Some(nsh_core::FontFamily::new(family)),
+            ..Default::default()
+        }
+    }
+
+    /// Hiragino Sans has a line gap of half an em, which CoreText adds
+    /// between lines of a fixed height unless told not to.
+    #[test]
+    fn a_fixed_line_height_holds_fonts_with_a_line_gap() {
+        let engine = CoreTextEngine::default();
+        for root in ["system-ui", "Avenir Next", "Menlo", "Helvetica"] {
+            for (size, line_height) in [(12.0, 18.0), (13.0, 20.0), (14.0, 21.0), (20.0, 26.0)] {
+                let lines = |line: &str, family| {
+                    let mut text = AttributedText {
+                        paragraph_strut: Some(style(root, size, line_height)),
+                        ..Default::default()
+                    };
+                    text.push(&[line; 3].join("\n"), style(family, size, line_height));
+                    let prepared = engine.prepare(&text);
+                    let size = engine.measure(&prepared, None);
+                    assert_eq!(size.height, Points(line_height * 3.0), "{line} {family}");
+                    let layout = engine.layout(&prepared, size);
+                    let lines = engine.lines(&layout);
+                    lines
+                        .iter()
+                        .map(|line| (line.y + line.ascender).0)
+                        .collect::<Vec<f32>>()
+                };
+                let latin = lines("Ag", root);
+                assert_eq!(latin[2] - latin[0], line_height * 2.0);
+                for family in ["Hiragino Sans", "PingFang SC", "Apple SD Gothic Neo"] {
+                    assert_eq!(
+                        lines("永国", family),
+                        latin,
+                        "{root} {size}/{line_height} {family}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The rows of a 2x picture `text` has ink in, first and last.
+    fn ink_rows(text: &AttributedText) -> (usize, usize) {
+        let engine = CoreTextEngine::default();
+        let prepared = engine.prepare(text);
+        let size = engine.measure(&prepared, None);
+        let layout = engine.layout(&prepared, size);
+        let (width, height) = (
+            (size.width.0 * 2.0).ceil() as usize,
+            (size.height.0 * 2.0).ceil() as usize,
+        );
+        let mut pixels = vec![0u8; width * height * 4];
+        let space = objc2_core_graphics::CGColorSpace::new_device_rgb().unwrap();
+        // SAFETY: `pixels` holds `height` rows of `width` RGBA pixels and
+        // outlives the context.
+        let context = unsafe {
+            objc2_core_graphics::CGBitmapContextCreate(
+                pixels.as_mut_ptr().cast(),
+                width,
+                height,
+                8,
+                width * 4,
+                Some(&space),
+                objc2_core_graphics::CGImageAlphaInfo::PremultipliedLast.0,
+            )
+        }
+        .unwrap();
+        let c = Some(&*context);
+        CGContext::translate_ctm(c, 0.0, height as CGFloat);
+        CGContext::scale_ctm(c, 2.0, -2.0);
+        paint(
+            &context,
+            text,
+            layout.downcast::<CoreTextLayout>().unwrap(),
+            Bounds::new(Point::default(), size),
+            None,
+            None,
+        );
+        drop(context);
+        let inked = |row: &[u8]| row.chunks_exact(4).any(|pixel| pixel[3] > 0);
+        let rows: Vec<usize> = (0..height)
+            .filter(|y| inked(&pixels[y * width * 4..(y + 1) * width * 4]))
+            .collect();
+        (rows[0], rows[rows.len() - 1])
+    }
+
+    #[test]
+    fn a_glyph_raise_moves_glyphs_by_whole_pixels_and_nothing_else() {
+        let plain = style("PingFang SC", 20.0, 26.0);
+        let drawn = |raise: f32| {
+            let mut text = AttributedText::default();
+            text.push(
+                "永国",
+                ResolvedTextStyle {
+                    glyph_raise: Points(raise),
+                    ..plain
+                },
+            );
+            ink_rows(&text)
+        };
+        let (top, bottom) = drawn(0.0);
+        // Less than half of one of the two pixels a point has.
+        assert_eq!(drawn(0.2), (top, bottom));
+        assert_eq!(drawn(0.4), (top - 1, bottom - 1));
+        assert_eq!(drawn(1.0), (top - 2, bottom - 2));
+    }
+
+    /// Heavier text covers more, and text of any size the same share of its
+    /// ems, with the baseline where its glyphs stand.
+    #[test]
+    fn rasterized_text_covers_what_its_weight_and_size_do() {
+        let engine = CoreTextEngine::default();
+        // The ink in ems, how much is above the baseline and how much below.
+        let ink = |weight: u16, size: f32| {
+            let mut text = AttributedText::default();
+            text.push(
+                "永国的明信片",
+                ResolvedTextStyle {
+                    font_weight: weight,
+                    ..style("PingFang SC", size, 0.0)
+                },
+            );
+            let drawn = engine.rasterize(&text).unwrap();
+            assert_eq!(drawn.alpha.len(), drawn.width * drawn.height);
+            let em = drawn.scale * size;
+            let covered: f32 = drawn.alpha.iter().map(|&a| f32::from(a) / 255.0).sum();
+            let rows: Vec<usize> = (0..drawn.height)
+                .filter(|y| {
+                    drawn.alpha[y * drawn.width..][..drawn.width]
+                        .iter()
+                        .any(|&a| a > 127)
+                })
+                .collect();
+            let above = (drawn.baseline - rows[0] as f32) / em;
+            let below = (rows[rows.len() - 1] as f32 + 1.0 - drawn.baseline) / em;
+            (covered / (em * em), above, below)
+        };
+        let (regular, above, below) = ink(400, 96.0);
+        let (semibold, ..) = ink(600, 96.0);
+        assert!(semibold > regular * 1.2, "{regular} {semibold}");
+        let (small, ..) = ink(400, 12.0);
+        assert!((small / regular - 1.0).abs() < 0.02, "{regular} {small}");
+        assert!(above > 0.7 && above < 1.0, "{above}");
+        assert!(below > 0.04 && below < 0.2, "{below}");
     }
 }

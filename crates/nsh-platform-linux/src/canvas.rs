@@ -1333,7 +1333,7 @@ fn image_surface(texture: &gtk::gdk::Texture) -> Result<cairo::ImageSurface, Str
 /// Pango layouts of a canvas' text, by text and font.
 #[derive(Default)]
 struct TextCache {
-    /// Made on first use (from the Cairo font map).
+    /// Made on first use.
     context: Option<pango::Context>,
     layouts: FxHashMap<(Arc<str>, FontKey), pango::Layout>,
 }
@@ -1373,7 +1373,9 @@ impl TextCache {
         if let Some(layout) = self.layouts.get(&key) {
             return layout.clone();
         }
-        let context = self.context.get_or_insert_with(new_context);
+        let context = self
+            .context
+            .get_or_insert_with(crate::text::drawing_context);
         let layout = pango::Layout::new(context);
         // The text engine's fonts, so drawn widths match `measureText`.
         layout.set_font_description(Some(&crate::text::main_font_description(
@@ -1391,19 +1393,6 @@ impl TextCache {
         self.layouts.insert(key, layout.clone());
         layout
     }
-}
-
-/// A Pango context laid out as the text engine measures (`measureText`):
-/// unhinted metrics, unrounded glyph positions.
-fn new_context() -> pango::Context {
-    let context = pangocairo::FontMap::default().create_context();
-    if let Ok(mut options) = cairo::FontOptions::new() {
-        options.set_hint_metrics(cairo::HintMetrics::Off);
-        options.set_hint_style(cairo::HintStyle::None);
-        pangocairo::functions::context_set_font_options(&context, Some(&options));
-    }
-    context.set_round_glyph_positions(false);
-    context
 }
 
 // --- Replay --------------------------------------------------------------

@@ -98,6 +98,18 @@ impl TextEngine for FakeEngine {
         !self.native_input.get()
     }
 
+    /// A pixel for each character.
+    fn rasterize(&self, text: &AttributedText) -> Option<crate::TextCoverage> {
+        let width = text.text.chars().count();
+        Some(crate::TextCoverage {
+            width,
+            height: 1,
+            baseline: 1.0,
+            scale: 1.0,
+            alpha: vec![255; width],
+        })
+    }
+
     fn layout(&self, (chars, attachments): &(usize, Vec<u32>), _: Size<Points>) -> TextLayout {
         self.layouts.set(self.layouts.get() + 1);
         // One line; the third attachment on is cut off.

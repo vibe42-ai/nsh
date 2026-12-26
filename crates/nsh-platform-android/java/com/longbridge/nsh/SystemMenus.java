@@ -403,6 +403,7 @@ final class SystemMenus {
         /** A title (the menu's, a submenu's or a section's): secondary, smaller, two lines at most. */
         private TextView header(String title) {
             TextView view = new TextView(context);
+            TextLayouts.textPaint(view.getPaint());
             view.setText(title);
             view.setTextSize(TypedValue.COMPLEX_UNIT_SP, TITLE_SP);
             view.setTextColor(palette.secondary);
@@ -488,6 +489,7 @@ final class SystemMenus {
             }
 
             TextView label = new TextView(context);
+            TextLayouts.textPaint(label.getPaint());
             label.setText(e.label);
             label.setTextSize(TypedValue.COMPLEX_UNIT_SP, LABEL_SP);
             label.setTextColor(color);

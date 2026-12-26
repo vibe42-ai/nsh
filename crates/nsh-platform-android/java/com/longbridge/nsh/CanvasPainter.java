@@ -1243,14 +1243,18 @@ final class CanvasPainter {
     private void text(Canvas canvas, String text, float x, float y, float max, boolean stroke) {
         if (text.isEmpty()) return;
         paint.reset();
-        paint.setAntiAlias(true);
+        TextLayouts.textPaint(paint);
         paint.setTextSize(s.fontSize);
         paint.setTypeface(TextLayouts.typeface(s.family, s.fontWeight, s.italic));
         // `fontVariantNumeric` replaces the font's number forms (bits as
         // `nsh_core::FontVariant`: 1 is small caps).
         String features = TextLayouts.features(s.numeric != 0 ? (s.variant & 1) | s.numeric : s.variant);
         if (features != null) paint.setFontFeatureSettings(features);
-        float width = paint.measureText(text);
+        // `measureText` rounds up to whole units, points here.
+        float[] advances = new float[text.length()];
+        paint.getTextWidths(text, advances);
+        float width = 0;
+        for (float advance : advances) width += advance;
         Paint.FontMetrics fm = paint.getFontMetrics();
         float ascent = -fm.ascent, descent = fm.descent;
         float dx;

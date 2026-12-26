@@ -77,6 +77,12 @@ pub struct ResolvedTextStyle {
     /// line grows to hold them where they reach past the line's other
     /// content, as CSS grows a line box for a shifted inline box.
     pub baseline_shift: Points,
+    /// How far above its baseline this run's glyphs are drawn, in points
+    /// (negative: below it), as the nearest whole device pixels. Drawing
+    /// only: the line's height and baseline, the run's decorations and
+    /// background, the caret and the selection stay where they are without
+    /// it.
+    pub glyph_raise: Points,
 }
 
 /// The background of a nested `<Text>` (`backgroundColor` and
@@ -220,6 +226,7 @@ impl Default for ResolvedTextStyle {
             background: None,
             hidden: false,
             baseline_shift: Points::ZERO,
+            glyph_raise: Points::ZERO,
         }
     }
 }
@@ -277,6 +284,7 @@ impl ResolvedTextStyle {
             hidden: self.hidden,
             // Set by the core per span from its `verticalAlign`.
             baseline_shift: self.baseline_shift,
+            glyph_raise: self.glyph_raise,
         }
     }
 
@@ -322,6 +330,7 @@ impl ResolvedTextStyle {
             && self.font_variant == other.font_variant
             && self.font_feature_settings == other.font_feature_settings
             && self.baseline_shift == other.baseline_shift
+            && self.glyph_raise == other.glyph_raise
     }
 }
 
@@ -1845,6 +1854,7 @@ impl AttributedText {
             s.style.line_height.0.to_bits().hash(&mut h);
             s.style.letter_spacing.0.to_bits().hash(&mut h);
             s.style.baseline_shift.0.to_bits().hash(&mut h);
+            s.style.glyph_raise.0.to_bits().hash(&mut h);
         }
         for a in &self.attachments {
             (a.index, a.width.0.to_bits(), a.height.0.to_bits()).hash(&mut h);
@@ -1915,6 +1925,22 @@ pub struct PrepareRequest<'a> {
     pub alignments: &'a AttachmentAlignments,
     /// The block's options.
     pub options: &'a TextOptions,
+}
+
+/// One line of text drawn by a [`TextEngine`] ([`TextEngine::rasterize`]),
+/// as the share of each pixel its glyphs cover.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextCoverage {
+    /// Pixels per row.
+    pub width: usize,
+    /// Rows.
+    pub height: usize,
+    /// How far below the top of the first row the baseline is, in pixels.
+    pub baseline: f32,
+    /// Pixels per point.
+    pub scale: f32,
+    /// `width * height` values, 0 (nothing) to 255 (covered), row by row.
+    pub alpha: Vec<u8>,
 }
 
 /// The platform text engine (CoreText, Android `StaticLayout`, ...).
@@ -2078,6 +2104,15 @@ pub trait TextEngine {
         estimate::range_rects(&self.lines(layout), range, out);
     }
 
+    /// Draws `text`, one line in one style, as glyphs on nothing, to look
+    /// at a font's shapes: in the font, weight and language a laid out text
+    /// has them in, antialiased, none of them cut off at the edges. `None`
+    /// when the engine cannot.
+    fn rasterize(&self, text: &AttributedText) -> Option<TextCoverage> {
+        let _ = text;
+        None
+    }
+
     /// Makes the font in `data` (TrueType / OpenType) available by its
     /// family name. Fonts are registered before the text using them is
     /// measured.
@@ -2167,6 +2202,10 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
 
     fn range_rects(&self, layout: &TextLayout, range: Range<u32>, out: &mut Vec<Bounds<Points>>) {
         (**self).range_rects(layout, range, out);
+    }
+
+    fn rasterize(&self, text: &AttributedText) -> Option<TextCoverage> {
+        (**self).rasterize(text)
     }
 
     fn register_font(&self, data: &[u8]) -> Result<(), String> {

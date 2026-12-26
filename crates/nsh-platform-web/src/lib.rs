@@ -1165,6 +1165,7 @@ pub unsafe extern "C" fn nsh_environment(ptr: *const u8, len: usize) -> f64 {
         // `nsh.js`): a hinted font's widths and emoji change with the
         // pixel ratio.
         if rescaled {
+            app.text.set_pixel_ratio(env.pixel_ratio);
             app.text.clear_caches();
             app.control.fonts_changed();
         }
@@ -1299,6 +1300,7 @@ fn run(app: App, width: f32, height: f32, environment: Environment, limits: Limi
         }
     });
     let text = Rc::new(WebTextEngine::default());
+    text.set_pixel_ratio(environment.pixel_ratio);
     // The page's address, there before the app's code runs, with the page's
     // base URL, which Rust's `set_app_url` resolves against as
     // `history.replaceState` does.

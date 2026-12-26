@@ -278,7 +278,7 @@ fn record(surface: &Surface, view: &NshView, rasterize: bool) -> Option<Picture>
     let gfx = crate::gfx::get().ok()?;
     let (hwnd, scale) = crate::app_window::window_showing(surface, view);
     let dark = crate::system::dark(surface);
-    let params = crate::text::rendering_params(hwnd, scale);
+    let params = crate::text::rendering_params(hwnd);
     let dc = &gfx.dc;
     // Draws the subtree on `dc`'s current target, under `transform`.
     let draw = |transform: &Matrix3x2, clear: bool| -> bool {
@@ -286,7 +286,7 @@ fn record(surface: &Surface, view: &NshView, rasterize: bool) -> Option<Picture>
         // `EndDraw` (below).
         unsafe {
             dc.SetDpi(96.0 * scale, 96.0 * scale);
-            dc.SetTextRenderingParams(params.as_ref());
+            crate::text::set_rendering(dc, params.as_ref());
             dc.BeginDraw();
             if clear {
                 dc.Clear(None);
