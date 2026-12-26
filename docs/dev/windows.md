@@ -654,7 +654,10 @@ measured and are not used: they bring back that latency (48 ms) for the same fra
   `scheme:name/rest` reaches the handler as `scheme://name/rest` (the first segment a host in lower case), so the
   portable form is `scheme://host/path`. A new window (`target="_blank"`, `window.open`) opens nothing, as on the other
   platforms (`NewWindowRequested` is handled: WebView2's own pop-up would be a browser window outside the `webview`
-  capability); one for a URL that is not granted reports `onError` like a navigation. Touch and pen input reaches pages as pointer input when it comes from the system
+  capability); one for a URL that is not granted reports `onError` like a navigation. `allowCertificateErrors` needs
+  `ICoreWebView2_14` (runtime 102): an older one refuses such a page. WebView2 reports a certificate error as a failed
+  navigation before it asks about it (`ServerCertificateErrorDetected`), so that failure is dropped for a page about to
+  be accepted; a page that is not shows WebView2's own warning page behind `onError`. Touch and pen input reaches pages as pointer input when it comes from the system
   (swipe navigation needs it). An offscreen drawing of the window has no pages (`PrintWindow`'s capture does). Without
   the WebView2 Runtime (it comes with Windows 11; Windows 10 gets it with Edge) a web view shows a neutral
   placeholder.

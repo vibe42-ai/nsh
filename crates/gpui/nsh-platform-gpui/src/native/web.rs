@@ -40,8 +40,9 @@
 //! it fails). `canGoBack` / `canGoForward` come from the page's Navigation
 //! API (false where the engine lacks it).
 //!
-//! Not supported: `baseUrl` for HTML, `scrollable` and
-//! `allowsBackForwardNavigationGestures`; failed loads report no `onError`
+//! Not supported: `baseUrl` for HTML, `scrollable`,
+//! `allowsBackForwardNavigationGestures` and `allowCertificateErrors` (wry
+//! has no way to accept one certificate); failed loads report no `onError`
 //! on macOS and Windows.
 
 #[cfg(feature = "webview")]

@@ -1177,6 +1177,37 @@ extern "system" fn Java_com_longbridge_nsh_Native_allowsWebview(
         .into()
 }
 
+/// The origin of a web view's `allowCertificateErrors` `origins` (one per
+/// line, as the core wrote them) that lets a request of `url` past its
+/// certificate error while the web view shows, or goes to, `page`; null: none
+/// does.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_longbridge_nsh_Native_certificateException<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    url: JString<'local>,
+    page: JString<'local>,
+    origins: JString<'local>,
+) -> JString<'local> {
+    let none = || JString::from(JObject::null());
+    if url.is_null() || page.is_null() || origins.is_null() {
+        return none();
+    }
+    let mut read = |s: &JString<'local>| env.get_string(s).ok().map(String::from);
+    let (Some(url), Some(page), Some(origins)) = (read(&url), read(&page), read(&origins)) else {
+        return none();
+    };
+    let lines: Vec<&str> = origins.lines().collect();
+    // Origins that do not read except nothing: refusing is the safe side.
+    let origins = nsh_core::access::LoopbackOrigins::parse(&lines).unwrap_or_default();
+    match origins.covering(&url, &page) {
+        Some(origin) => env
+            .new_string(origin.to_string())
+            .unwrap_or_else(|_| none()),
+        None => none(),
+    }
+}
+
 /// Whether the running app's web pages may capture `kind` (`"microphone"`,
 /// `"camera"`).
 #[unsafe(no_mangle)]
@@ -2253,6 +2284,7 @@ fn intern_event_key(key: &str) -> Option<&'static str> {
         "loading" => "loading",
         "canGoBack" => "canGoBack",
         "canGoForward" => "canGoForward",
+        "certificateError" => "certificateError",
         "data" => "data",
         "generation" => "generation",
         "message" => "message",

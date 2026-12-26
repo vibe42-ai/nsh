@@ -29,7 +29,7 @@
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     ptr,
-    sync::OnceLock,
+    sync::{OnceLock, RwLock},
 };
 
 use gtk4::{
@@ -180,10 +180,38 @@ api! {
     soup_message_headers_get_content_disposition: fn(Ptr, *mut *mut c_char, *mut *mut glib::ffi::GHashTable) -> c_int;
 }
 
+/// What a host that ships its own WebKitGTK does before pages use it
+/// ([`set_webkit_prepare`]).
+static PREPARE: RwLock<Option<fn() -> Result<(), String>>> = RwLock::new(None);
+
+/// Sets what runs before WebKitGTK is opened, and again before each page
+/// loads: a host that ships its own copy (an AppImage) puts the library's
+/// helper processes where the library looks for them. WebKitGTK ends the
+/// whole process when it cannot start one, and a temporary directory they
+/// were put in may have been cleaned since. Where it fails before a web view
+/// is made, WebKitGTK counts as unavailable, with this error as its reason.
+/// Call it before [`run_app`](crate::run_app).
+pub fn set_webkit_prepare(prepare: fn() -> Result<(), String>) {
+    *PREPARE.write().unwrap_or_else(|e| e.into_inner()) = Some(prepare);
+}
+
+fn prepare() -> Result<(), String> {
+    let prepare = *PREPARE.read().unwrap_or_else(|e| e.into_inner());
+    prepare.map_or(Ok(()), |prepare| prepare())
+}
+
+/// [`prepare`] for a page of a view already made, which has no error to give.
+fn prepare_load() {
+    if let Err(err) = prepare() {
+        log::warn!("WebKitGTK could not be prepared for a page: {err}");
+    }
+}
+
 /// WebKitGTK, loaded once; the error says what is missing.
 pub(crate) fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(|| {
+        prepare()?;
         sandbox()?;
         Api::load()
     })
@@ -253,6 +281,37 @@ fn loaded() -> &'static Api {
     api().expect("WebKitGTK is loaded before any of its objects exists")
 }
 
+/// WebKitGTK's certificate functions. They are looked up apart from
+/// [`Api`]: a library without them still shows pages, only none whose
+/// certificate does not verify.
+struct TlsApi {
+    allow: unsafe extern "C" fn(Ptr, *mut gio::ffi::GTlsCertificate, *const c_char),
+    info: unsafe extern "C" fn(
+        Ptr,
+        *mut *mut gio::ffi::GTlsCertificate,
+        *mut gio::ffi::GTlsCertificateFlags,
+    ) -> c_int,
+}
+
+/// [`TlsApi`], looked up once.
+fn tls() -> Option<&'static TlsApi> {
+    static TLS: OnceLock<Option<TlsApi>> = OnceLock::new();
+    TLS.get_or_init(|| {
+        let library = &loaded()._library;
+        // SAFETY: the signatures are the C declarations'; the library stays
+        // loaded for the process.
+        unsafe {
+            Some(TlsApi {
+                allow: *library
+                    .get(b"webkit_network_session_allow_tls_certificate_for_host\0")
+                    .ok()?,
+                info: *library.get(b"webkit_web_view_get_tls_info\0").ok()?,
+            })
+        }
+    })
+    .as_ref()
+}
+
 glib::wrapper! {
     /// `WebKitWebView`.
     pub(crate) struct WebView(Object<gtk::ffi::GtkWidget>)
@@ -319,6 +378,19 @@ impl NetworkSession {
         // SAFETY: returns a new full reference.
         Ok(unsafe { from_glib_full((api.webkit_network_session_new_ephemeral)() as *mut _) })
     }
+
+    /// Accepts `certificate` from `host` (an IPv6 address in brackets) for
+    /// as long as the session lives, whatever its errors and the port.
+    /// `false` where WebKitGTK cannot.
+    pub(crate) fn allow_certificate(&self, certificate: &gio::TlsCertificate, host: &str) -> bool {
+        let Some(tls) = tls() else { return false };
+        let host = c(host);
+        // SAFETY: a live session and certificate, and a C string.
+        unsafe {
+            (tls.allow)(self.raw(), certificate.to_glib_none().0, host.as_ptr());
+        }
+        true
+    }
 }
 
 impl WebView {
@@ -328,6 +400,7 @@ impl WebView {
         content: &UserContentManager,
     ) -> Result<Self, String> {
         api()?;
+        prepare()?;
         Ok(glib::Object::builder()
             .property("network-session", session)
             .property("user-content-manager", content)
@@ -339,12 +412,14 @@ impl WebView {
     }
 
     pub(crate) fn load_uri(&self, uri: &str) {
+        prepare_load();
         let uri = c(uri);
         // SAFETY: a live view and a C string.
         unsafe { (loaded().webkit_web_view_load_uri)(self.raw(), uri.as_ptr()) }
     }
 
     pub(crate) fn load_html(&self, html: &str, base_uri: Option<&str>) {
+        prepare_load();
         let html = c(html);
         let base = base_uri.map(c);
         // SAFETY: a live view, C strings, null for no base.
@@ -358,6 +433,7 @@ impl WebView {
     }
 
     pub(crate) fn reload(&self) {
+        prepare_load();
         // SAFETY: a live view.
         unsafe { (loaded().webkit_web_view_reload)(self.raw()) }
     }
@@ -395,6 +471,16 @@ impl WebView {
     pub(crate) fn title(&self) -> Option<String> {
         // SAFETY: a live view; the string is the view's.
         unsafe { string((loaded().webkit_web_view_get_title)(self.raw())) }
+    }
+
+    /// Whether the page it shows arrived although its certificate does not
+    /// verify (known once the page is committed).
+    pub(crate) fn has_certificate_errors(&self) -> bool {
+        let Some(tls) = tls() else { return false };
+        let mut certificate = ptr::null_mut();
+        let mut errors = 0;
+        // SAFETY: a live view and two outputs; the certificate is the view's.
+        unsafe { (tls.info)(self.raw(), &mut certificate, &mut errors) != 0 && errors != 0 }
     }
 
     /// The view's settings (owned by the view).
@@ -825,6 +911,7 @@ impl WebView {
     }
 
     pub(crate) fn load_request(&self, request: &URIRequest) {
+        prepare_load();
         // SAFETY: a live view and request.
         unsafe { (loaded().webkit_web_view_load_request)(self.raw(), request.raw()) }
     }
@@ -896,6 +983,27 @@ impl WebView {
         self.connect_local("load-failed", false, move |values| {
             let err = values[3].get::<glib::Error>().expect("load-failed's error");
             boolean(f(&err))
+        })
+    }
+
+    /// `load-failed-with-tls-errors`, with the page's URL and the server's
+    /// certificate: `f` returns whether it handled the error. WebKit sends
+    /// it for the main frame only.
+    pub(crate) fn connect_load_failed_with_tls_errors(
+        &self,
+        f: impl Fn(&WebView, &str, Option<&gio::TlsCertificate>) -> bool + 'static,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("load-failed-with-tls-errors", false, move |values| {
+            let url = values[1].get::<Option<String>>().ok().flatten();
+            let certificate = values[2]
+                .get::<Option<gio::TlsCertificate>>()
+                .ok()
+                .flatten();
+            boolean(f(
+                &arg(values, 0),
+                url.as_deref().unwrap_or_default(),
+                certificate.as_ref(),
+            ))
         })
     }
 

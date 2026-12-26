@@ -58,6 +58,8 @@ mod web_evaluation;
 mod web_scheme;
 #[cfg(feature = "webview")]
 mod webkit;
+#[cfg(feature = "webview")]
+pub use webkit::set_webkit_prepare;
 
 /// A native component made by a registered factory.
 ///
@@ -535,11 +537,11 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command) 
         _ => {
             // Outside the hosts' borrow: WebKit may call back at once.
             let web = match surface.native.hosts.borrow().get(&view.id()) {
-                Some(Host::Web(Some(web))) => Some(web.web()),
+                Some(Host::Web(Some(web))) => Some(web.request_target()),
                 _ => None,
             };
-            if let Some(web) = web {
-                web::command(&web, command);
+            if let Some((web, shared)) = web {
+                web::command(&web, &shared, command);
             }
         }
         // Web view commands: the placeholder has no page.

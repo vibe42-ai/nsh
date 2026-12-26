@@ -28,6 +28,13 @@
 //! stays empty), where iOS and macOS only check the main frame's.
 //! Responses WebKit cannot show are refused rather than downloaded.
 //!
+//! A page whose certificate does not verify fails with an error of its own
+//! (`load-failed-with-tls-errors`). For an origin of the web view's
+//! `allowCertificateErrors` the network session accepts that certificate
+//! from that host instead, for as long as the session lives, and the page is
+//! loaded again (a second `onLoadStart`). WebKit then reports the errors with
+//! the page, which its navigation events pass on as `certificateError`.
+//!
 //! A download is a transport: WebKit holds it without a destination and
 //! the core hears its offer (`DownloadOffer`), chooses the staging path
 //! (`StartDownload`) or cancels it. This backend never picks a destination,
@@ -132,6 +139,14 @@ pub(super) struct Shared {
     allow_origin: RefCell<Option<nsh_core::access::WebOrigin>>,
     /// The web view's `allowNavigation`, from its latest props.
     allow_navigation: RefCell<Option<nsh_core::access::WebHosts>>,
+    /// The web view's `allowCertificateErrors`, from its latest props.
+    allow_certificate_errors: RefCell<nsh_core::access::LoopbackOrigins>,
+    /// The page loaded again after its certificate was accepted, until it
+    /// arrives: refused again, it is an error, not another try.
+    excepted: RefCell<Option<String>>,
+    /// The request of the latest `load()`, until a page arrives: loading it
+    /// again keeps its headers.
+    request: RefCell<Option<URIRequest>>,
     /// Downloads WebKit started for this page, by their id.
     downloads: RefCell<HashMap<String, Rc<DownloadState>>>,
     /// The id the next download is reported with.
@@ -284,6 +299,9 @@ impl WebHost {
             defer_downloads: Cell::new(p.defer_downloads),
             allow_origin: RefCell::new(p.allow_origin.clone()),
             allow_navigation: RefCell::new(p.allow_navigation.clone()),
+            allow_certificate_errors: RefCell::new(p.allow_certificate_errors.clone()),
+            excepted: RefCell::default(),
+            request: RefCell::default(),
             downloads: RefCell::default(),
             next_download: Cell::new(0),
             evaluations: std::cell::OnceCell::new(),
@@ -339,6 +357,7 @@ impl WebHost {
             permission_request(&web, &shared),
             load_changed(&web, &shared),
             load_failed(&web, &shared),
+            certificate_failed(&web, &session, &shared),
             web.connect_web_process_terminated({
                 let shared = shared.clone();
                 move |reason| {
@@ -394,12 +413,7 @@ impl WebHost {
         })
     }
 
-    /// The page (to call outside the hosts' borrow).
-    pub(super) fn web(&self) -> WebView {
-        self.web.clone()
-    }
-
-    /// The page and what its requests share: a request is answered with
+    /// The page and what its commands and requests share: they run with
     /// these, outside the hosts' borrow (WebKit may call back at once).
     pub(super) fn request_target(&self) -> (WebView, Rc<Shared>) {
         (self.web.clone(), self.shared.clone())
@@ -418,6 +432,7 @@ impl WebHost {
         // Before the source loads: it applies to that navigation.
         *self.shared.allow_origin.borrow_mut() = p.allow_origin.clone();
         *self.shared.allow_navigation.borrow_mut() = p.allow_navigation.clone();
+        *self.shared.allow_certificate_errors.borrow_mut() = p.allow_certificate_errors.clone();
         let old = self.props.take();
         let first = old.is_none();
         let old = old.unwrap_or_default();
@@ -523,7 +538,7 @@ impl Drop for WebHost {
 
 /// `reload()`, `goBack()`, `goForward()`, `stopLoading()`,
 /// `injectJavaScript()`, `postMessage()` and `load()`.
-pub(super) fn command(web: &WebView, command: &Command) {
+pub(super) fn command(web: &WebView, shared: &Shared, command: &Command) {
     let script = match command {
         Command::InjectJavaScript(js) => Some(js.clone()),
         Command::PostMessage(data) => Some(post_message(data)),
@@ -553,6 +568,7 @@ pub(super) fn command(web: &WebView, command: &Command) {
                     headers.append(name, value);
                 }
             }
+            *shared.request.borrow_mut() = Some(request.clone());
             web.load_request(&request);
         }
         _ => {}
@@ -701,11 +717,24 @@ fn load_changed(web: &WebView, shared: &Rc<Shared>) -> glib::SignalHandlerId {
                 navigation_state(web, true)
             });
         }
+        LoadEvent::Committed => {
+            shared.excepted.borrow_mut().take();
+            shared.request.borrow_mut().take();
+            // The page is on screen from here, before it finished loading.
+            if web.has_certificate_errors() {
+                shared.emit(EventKind::NavigationStateChange, || {
+                    webview::with_certificate_error(navigation_state(web, true), true)
+                });
+            }
+        }
         // A failed navigation finishes too: it was reported as an error.
         LoadEvent::Finished if !shared.failed.get() => {
-            shared.emit(EventKind::Load, || navigation_state(web, false));
+            let exception = web.has_certificate_errors();
+            shared.emit(EventKind::Load, || {
+                webview::with_certificate_error(navigation_state(web, false), exception)
+            });
             shared.emit(EventKind::NavigationStateChange, || {
-                navigation_state(web, false)
+                webview::with_certificate_error(navigation_state(web, false), exception)
             });
         }
         _ => {}
@@ -724,6 +753,50 @@ fn load_failed(web: &WebView, shared: &Rc<Shared>) -> glib::SignalHandlerId {
             shared.emit(EventKind::Error, || error(message));
         }
         // The app shows failures itself: no WebKit error page.
+        true
+    })
+}
+
+/// The page's certificate does not verify: it loads again with the
+/// certificate accepted when the web view's `allowCertificateErrors` names
+/// its origin, else the app hears why it did not load.
+fn certificate_failed(
+    web: &WebView,
+    session: &NetworkSession,
+    shared: &Rc<Shared>,
+) -> glib::SignalHandlerId {
+    let shared = shared.clone();
+    let session = session.clone();
+    web.connect_load_failed_with_tls_errors(move |web, url, certificate| {
+        // WebKit finishes this navigation next, whatever is answered here.
+        shared.failed.set(true);
+        let accepted = {
+            let origins = shared.allow_certificate_errors.borrow();
+            match (certificate, origins.covering(url, url)) {
+                (Some(certificate), Some(origin)) => {
+                    shared.excepted.borrow().as_deref() != Some(url)
+                        && session.allow_certificate(certificate, origin.host())
+                }
+                _ => false,
+            }
+        };
+        if !accepted {
+            shared.excepted.borrow_mut().take();
+            shared.request.borrow_mut().take();
+            let message = format!("the server's certificate for {url} does not verify");
+            shared.emit(EventKind::Error, || webview::certificate_refused(message));
+            return true;
+        }
+        *shared.excepted.borrow_mut() = Some(url.to_owned());
+        let request = shared
+            .request
+            .borrow()
+            .clone()
+            .filter(|request| request.uri().as_deref() == Some(url));
+        match request {
+            Some(request) => web.load_request(&request),
+            None => web.load_uri(url),
+        }
         true
     })
 }

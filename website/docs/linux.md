@@ -89,6 +89,10 @@ WebKitGTK 6.0 must be installed where the app runs. To show the app in a desktop
 `PATH`, the `.desktop` file in `~/.local/share/applications` and the icon in an icon theme directory. `--run` launches
 the app after packaging it.
 
+A Rust host that ships its own copy of WebKitGTK, in an AppImage say, calls `nsh_platform_linux::set_webkit_prepare` before
+`run_app`: what it sets runs before WebKitGTK is opened and before each page loads, to put the library's helper processes
+where the library looks for them. When it fails, web views show as they do without WebKitGTK.
+
 A TSX app's executable has only the parts of `nsh/base` the app imports. On x86_64, `nsh package` links nsh's release
 runner again from its prebuilt objects (`runtime/linux/nsh-linux-app.link/`) and leaves out the other parts. This
 needs no Rust, C compiler or `-dev` packages: the linker is the `linux-linker` [component](./installation.md#components),

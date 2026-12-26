@@ -1824,6 +1824,25 @@ impl WebView {
         self.set(Prop::Native(NativeProp::AllowNavigation(Some(hosts))))
     }
 
+    /// Origins on this device whose pages load although their certificate
+    /// does not verify (it is self-signed, expired or for another name), as a
+    /// development server's or a forwarded port's:
+    /// `https://localhost[:port]`, `https://[::1][:port]` or
+    /// `https://127.x.x.x[:port]`, matched exactly
+    /// ([`crate::access::LoopbackOrigins`]). A list with any other origin is
+    /// refused with a message, and every certificate must verify, as without
+    /// it. It grants no navigation. Tell the person about a page shown this
+    /// way: [`on_certificate_exception`](Self::on_certificate_exception).
+    pub fn allow_certificate_errors<S: Into<Arc<str>>>(
+        self,
+        origins: impl IntoIterator<Item = S>,
+    ) -> Self {
+        let origins = origins.into_iter().map(Into::into).collect();
+        self.set(Prop::Native(NativeProp::AllowCertificateErrors(Some(
+            origins,
+        ))))
+    }
+
     /// Runs before each page's own scripts.
     pub fn injected_java_script_before_content(self, script: impl IntoReactive<String>) -> Self {
         self.bind_prop(script, |script: String| {
@@ -1963,6 +1982,36 @@ impl WebView {
             EventKind::Error,
             listener.into_listener(),
             events::terminated,
+        )
+    }
+
+    /// The page did not load because its server's certificate does not verify
+    /// (the message; TS: `onError` with `code`
+    /// `"ERR_NSH_WEBVIEW_CERTIFICATE"`): the server was reached, unlike with
+    /// other failures. [`on_error`](Self::on_error) hears it too.
+    pub fn on_certificate_error<M>(self, listener: impl IntoListener<str, M>) -> Self {
+        self.listen(
+            EventKind::Error,
+            listener.into_listener(),
+            events::certificate_error,
+        )
+    }
+
+    /// A page is shown although its certificate does not verify, as
+    /// [`allow_certificate_errors`](Self::allow_certificate_errors) lets it
+    /// (TS: `certificateError` of the navigation events): the place to say
+    /// that the connection is not verified. It can come more than once for
+    /// a page.
+    /// [`on_navigation_state_change`](Self::on_navigation_state_change)
+    /// hears it too.
+    pub fn on_certificate_exception<M>(
+        self,
+        listener: impl IntoListener<WebNavigation, M>,
+    ) -> Self {
+        self.listen(
+            EventKind::NavigationStateChange,
+            listener.into_listener(),
+            events::certificate_exception,
         )
     }
 

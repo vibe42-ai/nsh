@@ -1603,6 +1603,11 @@ fn native_props(e: &mut Encoded, p: &NativeProps) {
             // One pattern per line, which `Native.allowsWebview` reads back.
             let hosts = w.allow_navigation.as_ref().map(ToString::to_string);
             e.opt_string(hosts.as_deref());
+            // One origin per line, which `Native.certificateException` reads
+            // back.
+            let origins = &w.allow_certificate_errors;
+            let origins = (!origins.is_empty()).then(|| origins.to_string());
+            e.opt_string(origins.as_deref());
         }
         NativeProps::Video(v) => {
             e.int(4);

@@ -47,7 +47,8 @@
 //! apps without a declaration; its `runtimeOrigin` lets a web view's
 //! `allowOrigin` prop add one origin, decided while the app runs, to the
 //! hosts that web view may show ([`WebOrigin`]), also granted only when
-//! declared. `host` lists
+//! declared. A web view's `allowCertificateErrors` grants no page: it only
+//! names origins of this device ([`LoopbackOrigins`]). `host` lists
 //! the functions of the embedding app `nsh/host` may call: names (1 to 128
 //! of `[A-Za-z0-9_.:-]`, without `..`; the core refuses calls of any other
 //! name), or prefixes of them ending in `*` (`true`: all of them); the
@@ -1256,6 +1257,11 @@ impl WebOrigin {
         })
     }
 
+    /// The host, lower-case; an IPv6 address keeps its brackets (`[::1]`).
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     /// Whether `url` is at this origin: its scheme, host and port (the
     /// scheme's default when it writes none). A `blob:` URL is at the
     /// origin it embeds; an opaque one (`blob:null/…`) is at none.
@@ -1334,6 +1340,84 @@ impl std::fmt::Display for WebHosts {
         }
         Ok(())
     }
+}
+
+/// The origins whose certificate errors one web view loads past: its
+/// `allowCertificateErrors`, for a server on this device whose certificate no
+/// authority vouches for (a development server, a forwarded port). Only
+/// `https` origins on the loopback interface read, their host written
+/// `localhost`, `[::1]` or an address of `127.0.0.0/8`: no other host can be
+/// named, nor every host. It grants no navigation: a page at one of them
+/// still needs `webview.hosts` or the web view's `allowOrigin`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoopbackOrigins(Vec<WebOrigin>);
+
+impl LoopbackOrigins {
+    /// Reads `origins` ([`WebOrigin::parse`]), failing on the first that is
+    /// not an `https` origin on the loopback interface.
+    pub fn parse<S: AsRef<str>>(origins: &[S]) -> Result<Self, String> {
+        let read = |origin: &str| {
+            let read = WebOrigin::parse(origin)?;
+            if read.scheme != "https" {
+                return Err(format!("`{origin}` is not https: it has no certificate"));
+            }
+            if !is_loopback(&read.host) {
+                return Err(format!(
+                    "`{origin}` is not on this device: only `localhost`, `127.0.0.0/8` and `[::1]` are"
+                ));
+            }
+            Ok(read)
+        };
+        origins
+            .iter()
+            .map(|o| read(o.as_ref()))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+
+    /// No origin is named: every certificate must verify.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The origin whose certificate error may be let through for a request
+    /// of `url` while the web view shows, or goes to, `page`: the one both
+    /// are at. A request of a page at another origin has none, nor has one
+    /// for another origin. A `wss` request is at the `https` origin of its
+    /// host and port.
+    pub fn covering(&self, url: &str, page: &str) -> Option<&WebOrigin> {
+        let parts = read_url(url).ok()?;
+        if !matches!(parts.scheme.as_str(), "https" | "wss") {
+            return None;
+        }
+        let port = parts.port.unwrap_or(default_port("https"));
+        self.0
+            .iter()
+            .find(|o| o.host == parts.host && o.port == port && o.contains(page))
+    }
+}
+
+/// The origins one per line, which [`LoopbackOrigins::parse`] reads back
+/// after splitting the lines.
+impl std::fmt::Display for LoopbackOrigins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, origin) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str("\n")?;
+            }
+            write!(f, "{origin}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether `host`, as [`read_url`] gives it, is written as this device's
+/// loopback interface.
+fn is_loopback(host: &str) -> bool {
+    matches!(host, "localhost" | "[::1]")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 /// The port a URL of `scheme` uses when it writes none (0: none).
@@ -3945,6 +4029,63 @@ mod tests {
         let text = hosts.to_string();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(WebHosts::parse(&lines).unwrap(), hosts);
+    }
+
+    #[test]
+    fn certificate_errors_pass_on_loopback_origins_only() {
+        for bad in [
+            "https://example.com",
+            "https://192.168.1.5:8443",
+            "https://0.0.0.0:8443",
+            "https://localhost.example.com",
+            "https://127.0.0.1.example.com",
+            "https://app.localhost:8443",
+            "https://127.1:8443",
+            "https://[::2]:8443",
+            "https://[::ffff:127.0.0.1]:8443",
+            "https://*",
+            "*",
+            "http://localhost:8080",
+            "https://localhost:8443/path",
+            "https://localhost@example.com",
+        ] {
+            assert!(
+                LoopbackOrigins::parse(&["https://localhost:1", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        let origins = LoopbackOrigins::parse(&[
+            "https://LOCALHOST:8443/",
+            "https://127.0.0.2:9443",
+            "https://[::1]:9443",
+        ])
+        .unwrap();
+        let page = "https://localhost:8443/index.html";
+        let covers = |url: &str, page: &str| origins.covering(url, page).is_some();
+        assert!(covers(page, page));
+        assert!(covers("https://localhost:8443/app.js", page));
+        assert!(covers("wss://localhost:8443/hmr", page));
+        assert!(covers("https://[::1]:9443/", "https://[::1]:9443/a"));
+        for (url, page) in [
+            // Another port, host or scheme.
+            ("https://localhost:8444/", "https://localhost:8444/"),
+            ("https://127.0.0.1:8443/", "https://127.0.0.1:8443/"),
+            ("http://localhost:8443/", page),
+            ("https://example.com/a.js", page),
+            ("https://localhost:8443@example.com/", page),
+            // A listed origin, asked for by a page that is not at it.
+            ("https://localhost:8443/", "https://example.com/"),
+            ("https://127.0.0.2:9443/", page),
+            ("https://localhost:8443/", "about:blank"),
+            ("https://localhost:8443/", ""),
+        ] {
+            assert!(!covers(url, page), "{url} from {page}");
+        }
+        assert!(LoopbackOrigins::default().is_empty());
+        assert!(LoopbackOrigins::default().covering(page, page).is_none());
+        let text = origins.to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(LoopbackOrigins::parse(&lines).unwrap(), origins);
     }
 
     #[test]

@@ -212,7 +212,7 @@ events! {
     Insets = "onInsets": "The insets of a screen or modal changed (payload: `top`, `right`, `bottom`, `left`).",
     LoadStart = "onLoadStart": "A web view, video or image started loading.",
     Message = "onMessage": "A web page posted a message (payload: `data`).",
-    NavigationStateChange = "onNavigationStateChange": "A web view navigated (payload: `url`, `title`, `loading`, `canGoBack`, `canGoForward`).",
+    NavigationStateChange = "onNavigationStateChange": "A web view navigated (payload: `url`, `title`, `loading`, `canGoBack`, `canGoForward`; `certificateError` true for a page shown although its certificate does not verify).",
     Progress = "onProgress": "Video playback progressed (payload: `currentTime`, `duration`).",
     End = "onEnd": "A video played to its end.",
     Buffer = "onBuffer": "A video started or stopped buffering (payload: `isBuffering`).",
@@ -4642,6 +4642,20 @@ pub enum NativeProp {
     /// with a message and the web view is not narrowed.
     #[prop(js = "allowNavigation", on = WEBVIEW)]
     AllowNavigation(Option<Vec<Arc<str>>>),
+    /// `allowCertificateErrors` (web views): origins on this device whose
+    /// pages load although their certificate does not verify (it is
+    /// self-signed, expired or for another name), as a development server's
+    /// or a forwarded port's: `https://localhost[:port]`,
+    /// `https://[::1][:port]` or `https://127.x.x.x[:port]`, matched exactly
+    /// ([`crate::access::LoopbackOrigins`]). It covers the page and what it
+    /// loads from its own origin. A list with any other origin is refused
+    /// with a message, and every certificate must verify, as without the
+    /// prop. A page shown this way says so in its navigation events
+    /// (`certificateError`). It grants no navigation (`webview.hosts`,
+    /// `allowOrigin`). Browsers decide on certificates themselves and ignore
+    /// it.
+    #[prop(js = "allowCertificateErrors", on = WEBVIEW)]
+    AllowCertificateErrors(Option<Vec<Arc<str>>>),
     /// `injectedJavaScript` (web views): runs after each page loads.
     #[prop(js = "injectedJavaScript", on = WEBVIEW)]
     InjectedJavaScript(Option<Arc<str>>),

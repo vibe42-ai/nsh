@@ -624,6 +624,22 @@ pub(crate) fn terminated(p: &EventPayload) -> Option<Cow<'_, str>> {
         .flatten()
 }
 
+/// An error's message when its `code` says the page's certificate does not
+/// verify (`ERR_NSH_WEBVIEW_CERTIFICATE`).
+pub(crate) fn certificate_error(p: &EventPayload) -> Option<Cow<'_, str>> {
+    (string(p, "code") == Some(crate::element::codes::WEBVIEW_CERTIFICATE))
+        .then(|| message(p))
+        .flatten()
+}
+
+/// The page shown although its certificate does not verify
+/// (`certificateError`).
+pub(crate) fn certificate_exception(p: &EventPayload) -> Option<Cow<'_, WebNavigation>> {
+    flag(p, crate::webview::CERTIFICATE_ERROR)
+        .then(|| navigation(p))
+        .flatten()
+}
+
 pub(crate) fn selection(p: &EventPayload) -> Option<Cow<'_, Selection>> {
     Some(Cow::Owned(Selection {
         start: number(p, "start") as u32,

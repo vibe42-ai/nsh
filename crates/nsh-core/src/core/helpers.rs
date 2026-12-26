@@ -79,6 +79,11 @@ pub(super) fn apply_native(control: &mut NativeProps, prop: NativeProp) {
         (NativeProps::WebView(p), P::AllowNavigation(v)) => {
             p.allow_navigation = v.and_then(|h| crate::access::WebHosts::parse(&h).ok());
         }
+        (NativeProps::WebView(p), P::AllowCertificateErrors(v)) => {
+            p.allow_certificate_errors = v
+                .and_then(|o| crate::access::LoopbackOrigins::parse(&o).ok())
+                .unwrap_or_default();
+        }
         (NativeProps::WebView(p), P::InjectedJavaScript(v)) => p.injected_js = v,
         (NativeProps::WebView(p), P::InjectedJavaScriptBefore(v)) => p.injected_js_before = v,
         (NativeProps::WebView(p), P::UserAgent(v)) => p.user_agent = v,

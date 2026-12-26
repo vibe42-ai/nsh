@@ -220,6 +220,13 @@ final class Native {
     static native boolean allowsWebview(long handle, String url, String origin, String hosts);
 
     /**
+     * The origin of a web view's {@code allowCertificateErrors} {@code origins}
+     * (one per line) that lets a request of {@code url} past its certificate
+     * error while the web view shows, or goes to, {@code page}; null: none does.
+     */
+    static native String certificateException(String url, String page, String origins);
+
+    /**
      * Whether the running app's web pages may capture {@code kind}
      * ({@code "microphone"}, {@code "camera"}): its {@code webview.media}.
      */
