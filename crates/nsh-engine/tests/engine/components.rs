@@ -2673,7 +2673,7 @@ mount(() => (
       multiline
       style={{ placeholderColor: "#00ff00", selectionColor: "#0000ff" }}
     />
-    <Input class="placeholder:text-white selection:bg-black" />
+    <Input class="placeholder:text-white selection:bg-black" keyboardType="ascii-capable" />
     <Text style={{ userSelect: "text", selectionColor: "#ff0000" }}>Pick me</Text>
   </>
 ));
@@ -2705,7 +2705,7 @@ fn inputs_and_selectable_text_carry_their_traits() {
                 KeyboardType::NumbersAndPunctuation,
                 KeyboardAppearance::Default
             ),
-            (KeyboardType::Default, KeyboardAppearance::Default),
+            (KeyboardType::AsciiCapable, KeyboardAppearance::Default),
         ]
     );
     let c = &inputs[1];
@@ -2943,6 +2943,139 @@ fn the_page_shown_decides_the_orientations() {
             .iter()
             .flat_map(|batch| &batch.items)
             .filter_map(orientation)
+            .collect();
+        assert_eq!(sent, [expected]);
+    }
+}
+
+const ORIENTATION_LOCK: &str = r#"import { mount, View } from "nsh";
+import { NavPage, NavStack, createNavStack } from "nsh/base";
+import { ScreenOrientation } from "nsh/mobile";
+
+const stack = createNavStack<{ name: string }>([{ name: "home" }]);
+const steps = [
+  () => ScreenOrientation.lock(["landscape"]),
+  // The page below keeps asking for portrait; the lock is over it.
+  () => ScreenOrientation.lock(["portrait", "landscape-right"]),
+  () => ScreenOrientation.unlock(),
+];
+let step = 0;
+
+mount(() => (
+  <View style={{ flex: 1 }}>
+    <View onPress={() => steps[step++]()} />
+    <NavStack state={stack} style={{ flex: 1 }}>
+      {(route: { name: string }) => (
+        <NavPage title={route.name} android={{ supportedOrientations: ["portrait"] }}>
+          <View />
+        </NavPage>
+      )}
+    </NavStack>
+  </View>
+));
+"#;
+
+/// `ScreenOrientation.lock` holds the screen over what the page shown asks
+/// for, a lock replaces the one before, and `unlock` gives the screen back
+/// to the page.
+#[test]
+fn a_lock_decides_the_orientations_over_the_page_shown() {
+    use nsh_core::{ModalConfig as M, platform::Os};
+
+    let (engine, rx) = start_in(
+        ORIENTATION_LOCK,
+        Environment {
+            os: Os::Android,
+            ..Environment::default()
+        },
+    );
+    let orientation = |item: &MountItem| match item {
+        MountItem::Command {
+            id: ROOT_ID,
+            command: Command::Orientations(bits),
+        } => Some(*bits),
+        _ => None,
+    };
+    let first = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first frame");
+    assert_eq!(first.items.iter().find_map(orientation), Some(M::PORTRAIT));
+    let next = first
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Events { id, events } if events.contains(EventKind::Press) => Some(*id),
+            _ => None,
+        })
+        .expect("the step trigger");
+    for expected in [
+        M::LANDSCAPE_LEFT | M::LANDSCAPE_RIGHT,
+        M::PORTRAIT | M::LANDSCAPE_RIGHT,
+        M::PORTRAIT,
+    ] {
+        engine
+            .control()
+            .dispatch_event(next, EventKind::Press, EventPayload::None);
+        let batches = until(&rx, |batch| {
+            batch.items.iter().any(|item| orientation(item).is_some())
+        });
+        let sent: Vec<_> = batches
+            .iter()
+            .flat_map(|batch| &batch.items)
+            .filter_map(orientation)
+            .collect();
+        assert_eq!(sent, [expected]);
+    }
+}
+
+const SYSTEM_BARS: &str = r#"import { mount, View } from "nsh";
+import { SystemBars } from "nsh/mobile";
+
+let hidden = false;
+mount(() => (
+  <View
+    onPress={() => {
+      hidden = !hidden;
+      if (hidden) SystemBars.hide();
+      else SystemBars.show();
+    }}
+  />
+));
+"#;
+
+/// `SystemBars` hides every bar, and gives them back as they were.
+#[test]
+fn an_app_that_fills_the_screen_hides_the_system_bars() {
+    let (engine, rx) = start(SYSTEM_BARS);
+    let bars = |item: &MountItem| match item {
+        MountItem::Command {
+            id: ROOT_ID,
+            command: Command::StatusBar(config),
+        } => Some((config.hidden, config.full_screen)),
+        _ => None,
+    };
+    let first = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first frame");
+    let trigger = first
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Events { id, events } if events.contains(EventKind::Press) => Some(*id),
+            _ => None,
+        })
+        .expect("the trigger");
+    for expected in [(true, true), (false, false)] {
+        engine
+            .control()
+            .dispatch_event(trigger, EventKind::Press, EventPayload::None);
+        let batches = until(&rx, |batch| {
+            batch.items.iter().any(|item| bars(item).is_some())
+        });
+        let sent: Vec<_> = batches
+            .iter()
+            .flat_map(|batch| &batch.items)
+            .filter_map(bars)
             .collect();
         assert_eq!(sent, [expected]);
     }

@@ -566,7 +566,8 @@ final class InputBox extends FrameLayout implements Node {
             case 5: ime = EditorInfo.IME_ACTION_SEND; break;
             default: ime = multiline && submit == NEWLINE ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_DONE;
         }
-        edit.setImeOptions(ime);
+        // `ascii-capable`: a composing input method shows its Latin layout.
+        edit.setImeOptions(keyboard == 9 ? ime | EditorInfo.IME_FLAG_FORCE_ASCII : ime);
         edit.setFilters(maxLength >= 0 ? new InputFilter[] {new CharLengthFilter(maxLength)} : new InputFilter[0]);
         // `readonly` keeps focus and selection, as the docs say: the text selects as a selectable TextView's does (a
         // long press on a word, the handles, Copy) while no key listener edits it and no keyboard comes up. Disabling

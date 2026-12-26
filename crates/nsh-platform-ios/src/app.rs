@@ -218,6 +218,11 @@ define_class!(
             crate::system::prefers_status_bar_hidden()
         }
 
+        #[unsafe(method(prefersHomeIndicatorAutoHidden))]
+        fn prefers_home_indicator_auto_hidden(&self) -> bool {
+            crate::system::prefers_home_indicator_auto_hidden()
+        }
+
         #[unsafe(method(preferredStatusBarUpdateAnimation))]
         fn preferred_status_bar_update_animation(&self) -> objc2_ui_kit::UIStatusBarAnimation {
             crate::system::status_bar_animation()
@@ -405,6 +410,9 @@ pub(crate) fn replace_running(
         };
         crate::replace::cover(&app.window);
         app.view.stop();
+        // The next app locks none and shows no page yet, and says nothing of
+        // it: what the old one held the screen to goes with it.
+        crate::system::set_orientations(0, app.view.view());
         app.view.set_asset_base(asset_base);
         on_start();
         app.view.load(bundle);
