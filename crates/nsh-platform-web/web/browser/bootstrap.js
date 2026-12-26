@@ -2733,12 +2733,31 @@
 	const MAX_GENERATION = 4095;
 	const EXCEPTION = 4294967295;
 	const COLLECT_MS = 100;
+	const COLLECT_BUSY_MS = 1e3;
 	const COLLECT_COST_RATIO = 20;
 	const NUMBER_KEY_GENERATIONS = 2 ** 21;
 	const { setTimeout: collectLater, clearTimeout: cancelCollect } = globalThis;
 	const pageNow = globalThis.performance.now.bind(globalThis.performance);
+	var Peers = class extends Map {
+		constructor(changed) {
+			super();
+			this.changed = changed;
+		}
+		set(id, peer) {
+			this.changed();
+			return super.set(id, peer);
+		}
+		delete(id) {
+			this.changed();
+			return super.delete(id);
+		}
+	};
 	var Values = class {
 		constructor() {
+			this.stale = true;
+			const changed = () => {
+				this.stale = true;
+			};
 			this.slots = [
 				void 0,
 				null,
@@ -2754,7 +2773,7 @@
 			this.closed = false;
 			this.error = null;
 			this.hasError = false;
-			this.nodes = /* @__PURE__ */ new Map();
+			this.nodes = new Peers(changed);
 			this.nodeIds = /* @__PURE__ */ new WeakMap();
 			this.instances = /* @__PURE__ */ new WeakMap();
 			this.identities = /* @__PURE__ */ new WeakMap();
@@ -2762,8 +2781,8 @@
 			this.nextIdentity = 1;
 			this.wrap = null;
 			this.makeFunction = null;
-			this.classPeers = /* @__PURE__ */ new Map();
-			this.accessors = /* @__PURE__ */ new Map();
+			this.classPeers = new Peers(changed);
+			this.accessors = new Peers(changed);
 			this.signals = /* @__PURE__ */ new WeakSet();
 			this.memos = /* @__PURE__ */ new WeakSet();
 			this.mirrors = /* @__PURE__ */ new WeakMap();
@@ -2772,7 +2791,10 @@
 			this.dirty = false;
 			this.pendingStrong = 0;
 			this.releaseNode = null;
+			this.promoted = /* @__PURE__ */ new Map();
 			this.collectTimer = 0;
+			this.busy = false;
+			this.wantedSince = 0;
 			this.lastCollect = 0;
 			this.lastCollectCost = 0;
 		}
@@ -2843,40 +2865,59 @@
 		promoteInstance(id) {
 			const slots = this.escapable.get(id);
 			if (!slots) return;
-			this.escapable.delete(id);
-			for (const slot of slots) if (slot.refs > 0 && slot.weak) {
-				const value = slot.weak.deref();
-				if (value !== void 0) slot.value = value;
-				slot.weak = void 0;
-				this.dirty = true;
-			}
+			for (const slot of slots) if (slot.refs > 0 && slot.weak) this.promote(slot);
 		}
 		collectDelay(now) {
 			return Math.max(0, this.lastCollect + Math.max(COLLECT_MS, COLLECT_COST_RATIO * this.lastCollectCost) - now);
 		}
 		schedule(trace) {
 			this.trace ??= trace;
-			if (this.collectTimer || !this.dirty && this.pendingStrong === 0 && !this.resting.length) return;
-			const wait = this.collectDelay(pageNow());
+			this.busy = true;
+			if (this.collectTimer || !this.stale && !this.dirty && this.pendingStrong === 0 && !this.resting.length) return;
+			const now = pageNow();
+			this.wantedSince = now;
+			this.collectAfter(this.collectDelay(now), trace);
+		}
+		collectAfter(wait, trace) {
+			this.busy = false;
 			this.collectTimer = collectLater(() => {
 				this.collectTimer = 0;
 				if (this.closed) return;
-				if (this.depth > 0) return this.schedule(trace);
+				if (this.depth > 0 || this.busy && pageNow() - this.wantedSince < COLLECT_BUSY_MS) return this.collectAfter(COLLECT_MS, trace);
 				this.collect(trace);
 			}, wait);
 		}
 		accessorKey(owner, generation) {
 			return generation < NUMBER_KEY_GENERATIONS ? generation * 4294967296 + owner : `${owner}:${generation}`;
 		}
+		recounted() {
+			for (let i = 4; i < this.slots.length; i++) {
+				const slot = this.slots[i];
+				if (!slot || !slot.refs || slot.refs === slot.counted) continue;
+				if (slot.object) return true;
+			}
+			return false;
+		}
 		collect(trace) {
 			this.lastCollect = pageNow();
 			this.dirty = false;
 			this.pendingStrong = 0;
-			this.escapable.clear();
 			this.depth++;
 			try {
 				this.edges = [];
-				trace();
+				const force = this.stale || this.recounted();
+				this.stale = true;
+				if (trace(force) === 0 && !force) {
+					for (const [slot, weak] of this.promoted) if (slot.refs > 0) {
+						slot.weak = weak;
+						slot.value = void 0;
+					}
+					this.promoted.clear();
+					this.stale = false;
+					return;
+				}
+				this.promoted.clear();
+				this.escapable.clear();
 				const mirrors = /* @__PURE__ */ new WeakMap(), counts = /* @__PURE__ */ new Map(), classEdges = /* @__PURE__ */ new Map();
 				for (const [kind, owner, generation, id] of this.edges) {
 					const peer = (kind === 0 ? this.classPeers.get(owner) : kind === 2 ? this.nodes.get(owner) : this.accessors.get(this.accessorKey(owner, generation)))?.deref();
@@ -2900,6 +2941,7 @@
 					const slot = this.slots[i];
 					if (!slot || !slot.refs) continue;
 					slot.fresh = false;
+					slot.counted = slot.refs;
 					const id = (slot.generation << INDEX_BITS | i) >>> 0;
 					if (counts.get(id) === slot.refs) {
 						if (!slot.weak && slot.value !== void 0) {
@@ -2919,8 +2961,9 @@
 					}
 				}
 				this.mirrors = mirrors;
-				this.edges = null;
+				this.stale = false;
 			} finally {
+				this.edges = null;
 				if (this.resting.length) {
 					this.freeSlots.push(...this.resting);
 					this.resting.length = 0;
@@ -2934,9 +2977,9 @@
 			if (this.trace && !this.closed) this.schedule(this.trace);
 		}
 		bind(wasm) {
-			this.trace = () => wasm.nsh_browser_trace();
+			this.trace = (force) => wasm.nsh_browser_trace(force);
 			this.attachReactive(wasm, this.trace);
-			return Object.fromEntries(Object.entries(wasm).map(([name, value]) => [name, typeof value === "function" && name !== "nsh_browser_trace" ? (...args) => this.boundary(() => value(...args), () => wasm.nsh_browser_trace(), name !== "nsh_browser_read" && name !== "nsh_browser_write") : value]));
+			return Object.fromEntries(Object.entries(wasm).map(([name, value]) => [name, typeof value === "function" && name !== "nsh_browser_trace" ? (...args) => this.boundary(() => value(...args), this.trace, name !== "nsh_browser_read" && name !== "nsh_browser_write") : value]));
 		}
 		attachReactive(wasm, trace) {
 			if (typeof wasm.nsh_browser_read === "function") this.readSignal = (id, gen) => this.boundary(() => this.result(wasm.nsh_browser_read(id, gen)), trace, false);
@@ -2950,13 +2993,14 @@
 			id >>>= 0;
 			const slot = this.slot(id);
 			slot.refs++;
-			if (slot.weak) {
-				const value = slot.weak.deref();
-				if (value !== void 0) slot.value = value;
-				slot.weak = void 0;
-				this.dirty = true;
-			}
+			if (slot.weak) this.promote(slot);
 			return id;
+		}
+		promote(slot) {
+			this.promoted.set(slot, slot.weak);
+			slot.value = slot.weak.deref();
+			slot.weak = void 0;
+			this.dirty = true;
 		}
 		release(id) {
 			id >>>= 0;
@@ -3015,6 +3059,7 @@
 			cancelCollect(this.collectTimer);
 			this.collectTimer = 0;
 			this.slots.length = 0;
+			this.promoted.clear();
 			this.freeSlots.length = 0;
 			this.resting.length = 0;
 			this.nodes.clear();
@@ -3322,6 +3367,10 @@
 						case 47: {
 							const slot = this.slot(a);
 							return Number(!slot.weak || slot.weak.deref() !== void 0);
+						}
+						case 56: {
+							const { value, weak } = this.slot(a);
+							return Number(!!weak || typeof value === "object" && value !== null || typeof value === "function");
 						}
 						case 53: return this.put(JSON.parse(text(b, c)));
 						case 54: {
@@ -5761,13 +5810,13 @@
 					tick.update((n) => n + 1);
 				});
 			};
-			return computed(() => {
+			const shown = computed(() => {
 				tick();
-				if (props.open === false) {
-					closedByUser = false;
-					return null;
-				}
-				if (closedByUser) return null;
+				if (props.open === false) closedByUser = false;
+				return props.open !== false && !closedByUser;
+			});
+			return computed(() => {
+				if (!shown()) return null;
 				return untracked(() => {
 					const node = rt.element("modal");
 					rt.spread(node, except(props, [
@@ -5778,6 +5827,7 @@
 						"backdropStyle",
 						"backdropClass",
 						"backdropTestID",
+						"backdropMacos",
 						"open",
 						"animation",
 						"onOpen",
@@ -6035,9 +6085,12 @@
 			colorScheme: "light",
 			accentColor: null,
 			fontScale: 1,
+			uiScale: 1,
 			pixelRatio: 1,
 			locale: "en-US",
 			reduceMotion: false,
+			reduceTransparency: false,
+			hardwareKeyboard: false,
 			screenReader: false,
 			host: false,
 			lifecycle: "active",
@@ -6072,6 +6125,7 @@
 			idiom: "desktop",
 			desktop: true,
 			catalyst: false,
+			foldable: false,
 			select(spec) {
 				if (!spec || typeof spec !== "object") return void 0;
 				const keys = platform.name !== platform.os ? [platform.name, platform.os] : [platform.os];
@@ -6095,13 +6149,34 @@
 			dom.rootProp("appearance", scheme);
 			fields.colorScheme.set(scheme === "system" ? systemScheme : scheme);
 		};
-		let requestedFontScale = null;
-		const setFontScale = (scale) => {
+		const requested = {
+			fontScale: null,
+			uiScale: null
+		};
+		const show = (name, value) => {
+			const asked = requested[name];
+			if (typeof asked === "number") {
+				if (value === Math.fround(asked)) value = asked;
+				else requested[name] = null;
+			}
+			if (!same(value, reactive.untracked(fields[name]), 4)) fields[name].set(value);
+		};
+		const readScale = (name, scale) => {
 			const f32 = typeof scale === "number" ? Math.fround(scale) : NaN;
-			if (scale !== "system" && !(f32 > 0 && f32 < Infinity)) throw new TypeError("setFontScale: expected a finite number above 0 or \"system\"");
-			requestedFontScale = scale === "system" ? null : scale;
-			if (requestedFontScale !== null && reactive.untracked(fields.fontScale) !== scale) fields.fontScale.set(scale);
-			invoke(410, [requestedFontScale]);
+			if (scale !== "system" && !(f32 > 0 && f32 < Infinity)) throw new TypeError(`${name}: expected a finite number above 0 or "system"`);
+			return scale === "system" ? null : scale;
+		};
+		const setFontScale = (scale) => {
+			requested.fontScale = readScale("setFontScale", scale);
+			if (requested.fontScale !== null) show("fontScale", Math.fround(scale));
+			invoke(410, [requested.fontScale]);
+		};
+		const setUiScale = (scale) => {
+			requested.uiScale = readScale("setUiScale", scale);
+			const lengths = invoke(411, [requested.uiScale]);
+			if (lengths) reactive.batch(() => {
+				for (const [name, value] of Object.entries(lengths)) show(name, value);
+			});
 		};
 		const device = {
 			horizontalSizeClass: () => fields.horizontalSizeClass(),
@@ -6116,6 +6191,8 @@
 			reservedRegions: () => fields.reservedRegions(),
 			fontScale: () => fields.fontScale(),
 			setFontScale,
+			uiScale: () => fields.uiScale(),
+			setUiScale,
 			pixelRatio: () => fields.pixelRatio(),
 			locale: () => fields.locale(),
 			localeSettings: () => fields.localeSettings(),
@@ -6126,10 +6203,12 @@
 			network: () => fields.network(),
 			fpsEnabled: () => false,
 			perfStats: () => null,
-			inputModality: () => inputModality()
+			inputModality: () => inputModality(),
+			hardwareKeyboard: () => fields.hardwareKeyboard()
 		};
 		const accessibility = {
 			reduceMotion: () => fields.reduceMotion(),
+			reduceTransparency: () => fields.reduceTransparency(),
 			screenReaderEnabled: () => fields.screenReader()
 		};
 		let appInfo = readAppInfo("{}");
@@ -6166,15 +6245,7 @@
 					catalyst: false
 				});
 				reactive.batch(() => {
-					for (const [name, signal] of Object.entries(fields)) {
-						let value = name === "colorScheme" && appearance !== "system" ? appearance : next[name];
-						if (name === "fontScale" && requestedFontScale !== null) {
-							if (value === Math.fround(requestedFontScale)) value = requestedFontScale;
-							else requestedFontScale = null;
-						}
-						const previous = reactive.untracked(signal);
-						if (!same(value, previous, 4)) signal.set(value);
-					}
+					for (const name of Object.keys(fields)) show(name, name === "colorScheme" && appearance !== "system" ? appearance : next[name]);
 				});
 				dom.rootProp("layoutDirectionRtl", next.rtl);
 			},
@@ -7155,6 +7226,12 @@
 		};
 		const mobile = modules.exports.get("nsh/mobile") ?? {};
 		mobile.InputAccessoryView = () => null;
+		mobile.Icon = (props) => Object.fromEntries(["svg", "symbol"].map((key) => [key, props?.[key]]).filter(([, value]) => typeof value === "string"));
+		mobile.BackHandler = Object.assign(mobile.BackHandler ?? { exitApp() {} }, { on(event, listener) {
+			if (event !== "press" && event !== "progress") throw new TypeError("BackHandler.on: the event is \"press\" or \"progress\"");
+			if (typeof listener !== "function") throw new TypeError("BackHandler.on: a function");
+			return () => {};
+		} });
 		modules.exports.set("nsh/mobile", mobile);
 		const base = modules.exports.get("nsh/base");
 		if (base) base.Input = (props) => {

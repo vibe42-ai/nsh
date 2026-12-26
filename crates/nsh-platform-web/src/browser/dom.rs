@@ -579,7 +579,7 @@ impl Dom {
     /// Invariant: Rust must clone (`retain`) a traced `Value` before moving it
     /// into untraced storage outside its owner node so `Values::retain`
     /// promotes its slot.
-    pub(super) fn trace_edges(&self, edges: &mut Vec<(u32, u32, u32, u32)>) {
+    pub(super) fn trace_edges(&self, edges: &mut Vec<super::Edge>) {
         for (_, node) in self.nodes.borrow().iter() {
             if let (Some(parent), Some(value)) = (node.parent, &node.mounted)
                 && parent != 1

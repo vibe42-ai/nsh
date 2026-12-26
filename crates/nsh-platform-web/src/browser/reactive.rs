@@ -200,7 +200,7 @@ impl Runtime {
     /// Invariant: Rust must clone (`retain`) a traced `Value` before moving it
     /// into untraced storage outside its accessor so `Values::retain` promotes
     /// its slot.
-    pub(super) fn trace_edges(&self, edges: &mut Vec<(u32, u32, u32, u32)>) {
+    pub(super) fn trace_edges(&self, edges: &mut Vec<super::Edge>) {
         let graph = unsafe { self.host().graph() };
         self.handles.borrow_mut().retain(|id, generation| {
             if !graph.live(*id, *generation, u32::MAX) {

@@ -39,10 +39,14 @@ class and module faces; the same core reactive graph and virtualized list machin
 JS values cross through generation-checked arena handles. Weak tracing connects Rust-owned callbacks and
 payloads to their JS peers; externally held Rust values remain strong. DOM child edges are traced separately,
 so detached trees with callback cycles can be collected. Explicit owner disposal remains deterministic.
-The tracing runs off the calls: an outermost entry promotes weakened values back only when some were demoted, and
-the trace and the demotion run once the outermost call returned, at least 100ms apart and twenty times as long
+A retain promotes just its slot, and borrowing a class instance promotes its callbacks. An unrelated call leaves
+weak values weak. Tracing runs after the outermost call returns, at least 100ms apart and twenty times as long
 after a run as it took (`Values.schedule`, `Values.collectDelay`), so a call costs the same however many values the
-app holds and the accounting keeps to about a twentieth of the page's time. A string crosses in one call, encoded
+app holds and the accounting keeps to about a twentieth of the page's time. While calls keep coming the run waits for
+a pause of 100ms, for at most a second, so a screen mounted in batches is traced once. A run whose references are the
+last one's (`nsh_browser_trace` compares Rust's, `Values.recounted` and `Peers` the page's) crosses nothing and only
+makes the values the calls promoted weak again: an app at rest with a timer or an animation costs no full trace. A
+string crosses in one call, encoded
 straight into Rust's buffer; a row of a table crosses in one (`JsHost::primitives` / `primitive_entries`, op 49,
 packed by `values.js` and read by `values.rs` `unpack`), and an object's keys in one (op 48).
 Callbacks escaping a stopped run become inert; pending module and host calls reject on disposal. A Rust class instance
@@ -623,7 +627,7 @@ first), `regional` (the locale's hour cycle and first day of the week from `Intl
 (`Intl.DateTimeFormat().resolvedOptions().timeZone`), `lifecycle` (`background` while `document.visibilityState` is
 `hidden` or the page is in the back / forward cache, from a `persisted` `pagehide` to a `persisted` `pageshow`, else
 `active` with the focus and `inactive` without), `rtl` (`<html dir>`, else the locale's script),
-`reduceMotion`, `accentColor` (the `AccentColor` system color of a hidden probe in each `color-scheme`, `null` where
+`reduceMotion`, `reduceTransparency` (`prefers-reduced-transparency`, live), `accentColor` (the `AccentColor` system color of a hidden probe in each `color-scheme`, `null` where
 the browser has none; read again with the rest), `fontScale` (the root font size / 16), `pixelRatio`, `safeArea` (`env(safe-area-inset-*)` read through a
 hidden probe element, clipped to the container) and `keyboard` (the container's part below `visualViewport`). The Rust
 side keeps it (`PAGE`) for the next start; the appearance and the window keep their own calls (`nsh_set_dark`,
@@ -714,6 +718,13 @@ measured against it frame by frame (`requestAnimationFrame` samplers of computed
   transforms follow the view's own (and the animated values bound to it), as the native backends apply them after
   the style's. Opacity is multiplied, not replaced: a view with keyframes writes `opacity: calc(<opacity> *
   var(--nsh-ko))`, and the keyframes add to the registered `--nsh-ko` (initial 1).
+  An app's own (`animationName` with frames) are `@keyframes` rules the engine writes (`encode.rs` `keyframe_rules`),
+  one per property, named after their content (`nsh-k<hash>`) and sent with the class that plays them (`["css", name,
+  text, rule, frames, …]`): equal frames are one rule, so a view styled again with them plays on, and `nsh.js`
+  (`playKeyframes`) counts the classes that play a rule and deletes it with the last. The transform is added as above;
+  the opacity replaces the view's (`opacity: calc(<factor> * var(--nsh-o))`, the class naming its own opacity in
+  `--nsh-o`), since a browser can play an `opacity` that replaces off the main thread but not a custom property. While
+  they show an opacity, an animated value bound to the view's `opacity` does not show: bind it on a view around it.
 - **Layout animations** (`op_la`, for the rest of the batch) run with Web Animations, which play over the views' own
   inline and class styles without replacing them: frames animate `left` / `top` / `width` / `height` from where the
   view shows (a running animation's frame, so an interruption continues from there), never a view's first frame;
@@ -769,6 +780,32 @@ positions have host tests with stubbed measurements in `tests/text_engine`, and 
 measurements against what Chrome draws. The last line a line
 clamp shows holds the rest of its paragraph and is cut at the box for the ellipsis, inside a word if need be, as the
 native backends cut it (`tests/text_engine`).
+
+Text is drawn one way everywhere, and measured the way it is drawn (`TEXT_RENDERING` in `nsh.js`): the app's root and the
+box that measures (outside the root, in the page) say so for themselves, so nothing of it comes from the page around the
+player, and nothing changes in that page. `text-rendering: geometricPrecision` makes Chromium place glyphs at fractions
+of a pixel and leave them unhinted on Linux, Windows and Android, as other systems do by themselves. `font-kerning` is
+`normal` in each run's class, after its `font` (the shorthand resets it), and `none` for `"kern" 0`, which Safari does
+not take from `font-feature-settings`. Inputs inherit both (browsers give a field a `text-rendering` of its own), and
+canvases set them on their context (`textContext`). `font-synthesis` is spelled out as its default: a family without an
+italic is slanted, as on the native backends. Letter-spaced text is measured without ligatures (`measured_features`), as
+CSS draws it, and keeps its kerning.
+
+A text's language (`AttributedText::locale`) is its element's `lang`, which picks the font the browser falls back to for
+Chinese, Japanese and Korean. Measurements need it too: the font text is measured in is its CSS font, after the language
+(`font_key`, `@ja 400 14px …`), in both the Rust and the JS caches; `splitFont` takes it apart.
+
+Every line has at least the box of the paragraph's own style, CSS's strut (`Strut`). A CJK font beside or instead of the
+paragraph's own is left out of the line's box: fonts sit higher or lower in one line height, and a line would move its
+baseline, or grow, with the script it happens to hold. A larger font, a taller line height or a shifted run in the line
+still grows it.
+
+Raised glyphs (`glyph_raise`) are in a box of no height in their run (`.nsh-raise`, `vertical-align`), by whole device
+pixels: the run's box, baseline, underline and selection stay. The amount is a variable of the run's class.
+`TextEngine::rasterize` (`drawText`) draws on a canvas in the measuring box, where Safari takes a canvas's `lang`. A
+browser says nowhere which font it fell back to, so there are no `TextEngine::faces`, and `ui-cjk` is a name it does not
+know and passes over. The canvas has its own font smoothing off: Safari and Firefox thicken strokes on macOS otherwise.
+It has nothing to give while the font loads, and in a browser that keeps pages from reading a canvas back.
 
 Each run is a span placed at its position. The characters a line broke at (the space a soft break ate, a hard
 break's newline: a run's `after`) stand between the spans as text nodes (`Player.lineBreaks`), so a text's
@@ -1316,7 +1353,8 @@ scroll events postpone it, and the browser's `scrollend` cancels it.
   its origin unless it is the player's own (which must not reach it either); the browser hides what such a page
   does, so it only gets `postMessage` (`window.onmessage`) and load events with the URL it was given. `reload` loads
   the frame again. Navigations inside a frame are not checked against the `webview` capability (the core checks the
-  source it is given).
+  source it is given). The browser alone decides on certificates: `allowCertificateErrors` does nothing, and a frame
+  whose certificate it refuses tells the player nothing.
 - **Videos** are `<video>`s: `onLoadStart`, `onLoad` (`loadedmetadata`), `onProgress` on a timer at
   `progressUpdateInterval` while playing, `onBuffer` (`waiting` / `playing` / `canplay`), `onEnd`, `onError`; a
   deleted video is stopped (a detached media element plays on). `paused` is acted on when it changes or a new source

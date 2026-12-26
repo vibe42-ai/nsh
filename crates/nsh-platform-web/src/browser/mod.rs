@@ -44,6 +44,11 @@ pub(crate) fn apple_keyboard() -> bool {
     APPLE_KEYBOARD.with(std::cell::Cell::get)
 }
 
+/// One reference Rust holds to a browser value: the kind of its owner (0 a
+/// class instance, 1 an accessor, 2 a node), the owner, its generation and
+/// the value's handle.
+type Edge = (u32, u32, u32, u32);
+
 struct Runtime {
     reactive: Rc<reactive::Runtime>,
     modules: modules::Modules,
@@ -57,6 +62,9 @@ struct Runtime {
     timers: timers::Timers,
     fetches: fetch::Fetches,
     listener: RefCell<Option<Value>>,
+    /// The references `nsh_browser_trace` last found, and whether the value
+    /// of each is an object or a function.
+    edges: RefCell<Vec<(Edge, bool)>>,
     registries: RefCell<Vec<nsh_core::element::Registry>>,
     tokens: RefCell<Option<std::sync::Arc<nsh_core::element::Tokens>>>,
     theme: RefCell<Option<nsh_core::element::ThemeTokens>>,
@@ -67,6 +75,8 @@ struct Runtime {
     wake: RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     fonts: RefCell<Vec<String>>,
     options: RefCell<(Option<String>, Option<String>)>,
+    /// The environment the engine sent last.
+    environment: std::cell::Cell<Option<nsh_engine::Environment>>,
     call_depth: std::cell::Cell<u32>,
 }
 struct CallDepth<'a>(&'a Runtime);
@@ -102,6 +112,7 @@ impl Default for Runtime {
             timers: timers::Timers::default(),
             fetches: fetch::Fetches::default(),
             listener: RefCell::default(),
+            edges: RefCell::default(),
             registries: RefCell::default(),
             tokens: RefCell::default(),
             theme: RefCell::default(),
@@ -111,6 +122,7 @@ impl Default for Runtime {
             fonts: RefCell::default(),
             options: RefCell::default(),
             call_depth: std::cell::Cell::new(0),
+            environment: std::cell::Cell::default(),
             bindings,
         }
     }
@@ -325,6 +337,29 @@ impl Runtime {
                     },
                 ));
                 Ok(Value(0))
+            }
+            // `setUiScale(scale | "system")`, checked by `environment.js`
+            // (`"system"` comes as `null`): the engine draws the app at it
+            // and sends the environment again. Returns the lengths JS reads
+            // until then, at the scale asked for.
+            411 => {
+                let scale = args.index(0)?.as_number().map(|scale| scale as f32);
+                self.bindings.ops.borrow_mut().push(nsh_core::Op::Rust(
+                    nsh_core::element::RustOp {
+                        call: 0,
+                        run: nsh_core::element::RustCall::Op(Box::new(move |_| {
+                            nsh_core::element::set_ui_scale(scale);
+                            Ok(Box::new(()))
+                        })),
+                    },
+                ));
+                match (scale, self.environment.get()) {
+                    (Some(scale), Some(shown)) => {
+                        let lengths = engine::lengths(&shown.rescaled(scale)).into();
+                        Ok(Value(self.bindings.json(&lengths)?.0[0] as u32))
+                    }
+                    _ => Ok(Value(0)),
+                }
             }
             // `addTranslations(json)`, checked by `i18n.js`: merges runtime
             // translations into the core's dictionary too.
@@ -558,18 +593,45 @@ pub(crate) extern "C" fn nsh_browser_dispose() {
 
 /// Enumerate references at a quiescent outermost Wasm boundary. Collect
 /// raw handle IDs first; no graph/instance borrow crosses a browser call.
+///
+/// They cross only when they differ from the last ones, or when the page
+/// `force`s it (its side changed); returns whether they did. An app that runs
+/// a timer or repaints leaves them all where they were. Only objects and
+/// functions count: a signal written a number holds another handle each time.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn nsh_browser_trace() {
-    let runtime = REACTIVE.with(|slot| slot.borrow().clone());
-    if let Some(runtime) = runtime {
-        let mut edges = Vec::new();
-        runtime.bindings.trace_edges(&mut edges);
-        runtime.reactive.trace_edges(&mut edges);
-        runtime.dom.trace_edges(&mut edges);
-        for (kind, owner, generation, value) in edges {
+pub(crate) extern "C" fn nsh_browser_trace(force: u32) -> u32 {
+    let Some(runtime) = REACTIVE.with(|slot| slot.borrow().clone()) else {
+        return 0;
+    };
+    let last = runtime.edges.take();
+    let mut found = Vec::with_capacity(last.len());
+    runtime.bindings.trace_edges(&mut found);
+    runtime.reactive.trace_edges(&mut found);
+    runtime.dom.trace_edges(&mut found);
+    // A handle names one value for good, so only one not at its place in the
+    // last trace costs a call.
+    let edges: Vec<(Edge, bool)> = found
+        .into_iter()
+        .enumerate()
+        .map(|(i, edge)| match last.get(i) {
+            Some(&(same, object)) if same == edge => (edge, object),
+            _ => (edge, values::invoke(56, edge.3, 0, 0, 0.0) != 0.0),
+        })
+        .collect();
+    let objects = |edges: &[(Edge, bool)]| {
+        edges
+            .iter()
+            .filter_map(|&(edge, object)| object.then_some(edge))
+            .collect::<Vec<_>>()
+    };
+    let changed = force != 0 || objects(&last) != objects(&edges);
+    if changed {
+        for (kind, owner, generation, value) in objects(&edges) {
             values::invoke(46, kind, owner, generation, value.into());
         }
     }
+    runtime.edges.replace(edges);
+    changed.into()
 }
 
 /// Dispatch one synchronous call with arguments in a borrowed browser

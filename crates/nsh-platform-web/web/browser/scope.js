@@ -98,6 +98,17 @@ export function configureAPIs(nsh, modules, dom, active, env, page = {}) {
 
   const mobile = modules.exports.get("nsh/mobile") ?? {};
   mobile.InputAccessoryView = () => null; // Off-iOS behavior, in the app realm.
+  // The description of a `TabBar` tab's icon, read from the props once, as the native runtimes give it.
+  mobile.Icon = props => Object.fromEntries(["svg", "symbol"].map(key => [key, props?.[key]]).filter(([, value]) => typeof value === "string"));
+  // A page has no system back button: its Back is the address's. `on` checks its
+  // arguments and returns the remover, as on iOS, and nothing calls the listener.
+  mobile.BackHandler = Object.assign(mobile.BackHandler ?? { exitApp() {} }, {
+    on(event, listener) {
+      if (event !== "press" && event !== "progress") throw new TypeError('BackHandler.on: the event is "press" or "progress"');
+      if (typeof listener !== "function") throw new TypeError("BackHandler.on: a function");
+      return () => {};
+    },
+  });
   modules.exports.set("nsh/mobile", mobile);
   const base = modules.exports.get("nsh/base");
   if (base) base.Input = props => { const node = dom.rt.element("input"); dom.rt.spread(node, props); return node; };
