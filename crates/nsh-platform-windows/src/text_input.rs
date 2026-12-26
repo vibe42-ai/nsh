@@ -551,6 +551,13 @@ impl InputState {
         self.with_editor(Editor::selection).unwrap_or((0, 0))
     }
 
+    /// Selects the whole text as the focus arrives. `EM_SETSEL` to -1 takes
+    /// RichEdit's final paragraph mark too, whose highlight shows around the
+    /// caret of an empty field.
+    fn select_all(&self) {
+        self.send(EM_SETSEL, 0, self.units().len() as isize);
+    }
+
     /// What of `text` may replace the selection: cut to what `maxLength`
     /// (characters, Unicode scalar values) leaves room for.
     fn fit<'a>(&self, text: &'a str) -> &'a str {
@@ -3271,7 +3278,7 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
         && input.focused.get()
         && input.config.borrow().select_text_on_focus
     {
-        input.send(EM_SETSEL, 0, -1);
+        input.select_all();
         process(surface, view, &input);
     }
 }
@@ -3300,7 +3307,7 @@ pub(crate) fn tab_to(view: &NshView) {
     if let Some(input) = input_of(view)
         && input.focused.get()
     {
-        input.send(EM_SETSEL, 0, -1);
+        input.select_all();
         process(&surface, view, &input);
     }
 }
@@ -3503,7 +3510,7 @@ pub(crate) fn pointer(surface: &Rc<Surface>, view: &NshView, event: &ItemPointer
         // A drag that selected a range keeps it.
         let (start, end) = input.selection();
         if start == end && matches!(event.kind, PointerKind::Up) {
-            input.send(EM_SETSEL, 0, -1);
+            input.select_all();
         }
     }
     process(surface, view, &input);
