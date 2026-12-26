@@ -2575,6 +2575,8 @@ impl Mounter {
             (Command::Blur, Native::Input(input)) => {
                 input.editor_view().resignFirstResponder();
             }
+            (Command::Focus, Native::Web(web)) => web.focus(),
+            (Command::Blur, Native::Web(web)) => web.blur(),
             // `ref.focus()` / `ref.blur()` on a view that is not an input:
             // the keyboard focus moves to it as Tab does, if it is a stop.
             (Command::Focus, native) if id != nsh_core::ROOT_ID => {
@@ -2665,6 +2667,20 @@ impl Mounter {
             ) if id == nsh_core::ROOT_ID => match *request {
                 nsh_core::file_dialog::FileRequest::OpenDialog(dialog) => {
                     crate::picker::pick_paths(request_id, dialog, native.view(), &self.control);
+                }
+                nsh_core::file_dialog::FileRequest::ExportFile(path) => {
+                    crate::picker::export_path(request_id, path, native.view(), &self.control);
+                }
+                nsh_core::file_dialog::FileRequest::OpenPath(path) => {
+                    let answer = match crate::preview::open(&path, native.view()) {
+                        Ok(()) => nsh_core::EventPayload::file_answer(request_id, Vec::new()),
+                        Err(error) => nsh_core::EventPayload::file_failed(request_id, error),
+                    };
+                    self.control.dispatch_event(
+                        nsh_core::ROOT_ID,
+                        nsh_core::EventKind::FileRequest,
+                        answer,
+                    );
                 }
                 _ => self.control.dispatch_event(
                     nsh_core::ROOT_ID,
@@ -7961,6 +7977,9 @@ fn apply_dynamic(slot: &mut Slot, animator: &Animator, force: bool) -> (bool, bo
         if force || slot.applied.background != Some(bg) {
             slot.applied.background = Some(bg);
             slot.decor.set_background(view, bg);
+            if let Native::Web(web) = &slot.native {
+                web.set_background(bg);
+            }
             changed = true;
         }
     }

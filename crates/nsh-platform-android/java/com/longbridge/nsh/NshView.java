@@ -865,14 +865,15 @@ public class NshView extends FrameLayout {
     }
 
     /**
-     * Hands the app the URL {@code intent} carries, if it is an {@code ACTION_VIEW} intent with one ({@link #openUrl}).
-     * The activity showing this view calls it from {@code onCreate} (with the launch intent, when it is not being
-     * recreated) and {@code onNewIntent}.
+     * Hands the app the URL {@code intent} carries, if it is an {@code ACTION_VIEW} intent with one ({@link #openUrl}),
+     * or ChromeOS's own of a link opened from its browser. The activity showing this view calls it from {@code
+     * onCreate} (with the launch intent, when it is not being recreated) and {@code onNewIntent}. A task opened again
+     * from Recents repeats the intent it started with: its URL was opened then, and is not again.
      *
      * @param intent the activity's intent
      */
     public void handleUrlSchemeIntent(android.content.Intent intent) {
-        if (intent == null || !android.content.Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        if (intent == null || !LinkIntents.opens(intent.getAction(), intent.getFlags())) return;
         android.net.Uri data = intent.getData();
         if (data != null) openUrl(data.toString());
     }
@@ -1190,6 +1191,9 @@ public class NshView extends FrameLayout {
             // `network()`: the process's default network.
             network.kind, network.expensive ? 1 : 0, network.constrained ? 1 : 0,
             hostUiScale,
+            // `hardwareKeyboard()`: one with keys, and not folded away behind the screen.
+            c.keyboard != Configuration.KEYBOARD_NOKEYS && c.keyboard != Configuration.KEYBOARD_UNDEFINED
+                    && c.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO ? 1 : 0,
         }, dark, locale.toLanguageTag(), timeZone,
                 // The user's list (an app's own language first, Android 13's
                 // per-app language included), after the embedding app's own.
