@@ -1161,12 +1161,13 @@ fn a_clip_path_hides_its_cells_and_passes_their_clicks_through() {
 
 #[test]
 fn right_click_on_inline_link_and_linked_image_opens_link_context_menu() {
+    use std::sync::Arc;
+
     use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
     use nsh_platform_tui::{
         AppOptions, AppView,
         MouseButton::{Left, Right},
     };
-    use std::sync::Arc;
 
     let clipboard = Arc::new(MemoryClipboard::default());
     let (tx, rx) = crossbeam_channel::unbounded();

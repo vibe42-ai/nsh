@@ -1216,11 +1216,11 @@ pub(crate) fn opening(surface: &Surface) -> bool {
 
 /// Shows window `id` the first time, unless it showed or was hidden.
 fn show_first(surface: &Rc<Surface>, id: NodeId) {
-    let first = surface
-        .windows
-        .borrow_mut()
-        .get_mut(&id)
-        .and_then(|w| w.pending.take().map(|_| w.adopted.is_some() && !w.focus_on_show));
+    let first = surface.windows.borrow_mut().get_mut(&id).and_then(|w| {
+        w.pending
+            .take()
+            .map(|_| w.adopted.is_some() && !w.focus_on_show)
+    });
     let Some(stays) = first else {
         return;
     };

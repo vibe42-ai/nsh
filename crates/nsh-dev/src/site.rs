@@ -1,8 +1,6 @@
 //! A static site served as a CDN would serve it: what `nsh package
 //! --target web --run` opens in a browser.
 
-use crate::range::no_delay;
-use axum::serve::ListenerExt;
 use std::{io, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
@@ -10,7 +8,10 @@ use axum::{
     extract::State,
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::{IntoResponse, Redirect, Response},
+    serve::ListenerExt,
 };
+
+use crate::range::no_delay;
 
 /// Serves the files of a directory over HTTP until dropped. Files with a
 /// content digest in their names (`nsh.1a2b3c4d5e.wasm`) are cached for a

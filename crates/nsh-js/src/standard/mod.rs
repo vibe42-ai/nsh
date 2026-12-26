@@ -6,8 +6,8 @@ use rquickjs::{Ctx, Error, Module, Result, Value, object::Accessor, qjs};
 
 mod bounds;
 mod console;
-mod encoding;
 pub(crate) mod declarations;
+mod encoding;
 mod os;
 #[cfg(any(target_arch = "wasm32", test))]
 mod path;
