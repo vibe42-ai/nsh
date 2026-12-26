@@ -1380,16 +1380,17 @@ impl TextCache {
         // The text engine's fonts, so drawn widths match `measureText`.
         layout.set_font_description(Some(&crate::text::main_font_description(
             &font.text_style(),
+            None,
         )));
         layout.set_text(text);
+        let attrs = crate::text::main_language_attributes(text);
         // `fontVariantNumeric` (tabular figures in charts...), as the text
         // engine sets OpenType features.
         if font.variant.0 != 0 {
             let features: Vec<String> = font.variant.tags().map(|t| format!("{t}=1")).collect();
-            let attrs = pango::AttrList::new();
             attrs.insert(pango::AttrFontFeatures::new(&features.join(",")));
-            layout.set_attributes(Some(&attrs));
         }
+        layout.set_attributes(Some(&attrs));
         self.layouts.insert(key, layout.clone());
         layout
     }

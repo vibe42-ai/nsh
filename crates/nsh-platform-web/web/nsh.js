@@ -1678,9 +1678,10 @@ function textClusterBoxes(font, numeric, spacing, text, ranges, features = "norm
 /**
  * `text` on one line in a run's font (`setRunFont`; numeric variants and
  * features a canvas has none of) as the share of each pixel its glyphs
- * cover: `{ width, height, baseline, alpha }` at a pixel a point, half an
- * em around it. Null while its font loads, and where the browser keeps a
- * page from reading a canvas back.
+ * cover: `{ width, height, baseline, scale, alpha }`, half an em around it,
+ * at `scale` pixels a point. Small text gets more of them and keeps its
+ * size, by which a browser may choose another font. Null while its font
+ * loads, and where the browser keeps a page from reading a canvas back.
  */
 function drawText(font, size, spacing, text) {
   const [css, lang] = splitFont(font);
@@ -1703,18 +1704,22 @@ function drawText(font, size, spacing, text) {
     const pad = Math.ceil(size / 2);
     const left = pad + Math.ceil(Math.max(0, m.actualBoundingBoxLeft));
     const baseline = pad + Math.ceil(Math.max(m.fontBoundingBoxAscent ?? 0, m.actualBoundingBoxAscent));
-    const width = left + Math.ceil(Math.max(m.width, m.actualBoundingBoxRight)) + pad;
-    const height = baseline + Math.ceil(Math.max(m.fontBoundingBoxDescent ?? 0, m.actualBoundingBoxDescent)) + pad;
+    const scale = Math.max(1, 96 / size);
+    const width = Math.ceil((left + Math.max(m.width, m.actualBoundingBoxRight) + pad) * scale);
+    const height = Math.ceil(
+      (baseline + Math.max(m.fontBoundingBoxDescent ?? 0, m.actualBoundingBoxDescent) + pad) * scale,
+    );
     canvas.width = width;
     canvas.height = height;
     prepare();
+    cx.scale(scale, scale);
     cx.fillText(text, left, baseline);
     const { data } = cx.getImageData(0, 0, width, height);
     // A browser guarding against fingerprinting gives back noise or white.
     for (let i = 3; i < width * 4; i += 4) if (data[i] > 8) return null;
     const alpha = new Uint8Array(width * height);
     for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * 4 + 3];
-    return { width, height, baseline, alpha };
+    return { width, height, baseline: baseline * scale, scale, alpha };
   } catch {
     return null;
   } finally {
@@ -2088,12 +2093,13 @@ class Player {
           const output = new Float32Array(this.wasm.memory.buffer, op >>> 0, count * 2);
           boxes.forEach(([left, right], i) => { output[2*i] = left; output[2*i+1] = right; });
         },
-        // `drawText`, in two calls: its size (`[width, height, baseline]`) and
-        // how many bytes it is, 0 for none, then the bytes.
+        // `drawText`, in two calls: its size (`[width, height, baseline,
+        // scale]`) and how many bytes it is, 0 for none, then the bytes.
         draw_text: (fp, fl, size, spacing, tp, tl, mp) => {
           const drawn = (this.drawnText = drawText(this.str(fp, fl), size, spacing, this.str(tp, tl)));
           if (!drawn) return 0;
-          new Float32Array(this.wasm.memory.buffer, mp >>> 0, 3).set([drawn.width, drawn.height, drawn.baseline]);
+          const { width, height, baseline, scale } = drawn;
+          new Float32Array(this.wasm.memory.buffer, mp >>> 0, 4).set([width, height, baseline, scale]);
           return drawn.alpha.length;
         },
         drawn_text: (p, len) => {

@@ -1646,7 +1646,7 @@ pub(super) struct Components {
     /// platform ([`Command::TextLocale`]).
     text_locale: Option<crate::platform::Locale>,
     /// The resolved language the app's text is shaped in
-    /// ([`crate::i18n::text_locale`]).
+    /// ([`crate::i18n::font_language`]).
     pub(super) shaping_locale: crate::platform::Locale,
     /// The app listened to quit requests at the last commit: the platform
     /// was told its quit requests go to the app
@@ -2045,6 +2045,7 @@ impl<M: TextEngine> Core<M> {
             let _entered = self.components.runtime.enter();
             registry.run_setups();
         }
+        self.set_block_fonts(&registry);
         self.components.registry = registry;
     }
 
@@ -2058,6 +2059,7 @@ impl<M: TextEngine> Core<M> {
             let _entered = self.components.runtime.enter();
             registry.run_setups_not_in(&self.components.registry);
         }
+        self.set_block_fonts(&registry);
         self.components.registry = registry;
         self.make_by_name();
     }
@@ -2193,8 +2195,8 @@ impl<M: TextEngine> Core<M> {
             != before
         {
             self.localize_platform();
-            self.update_shaping_locale();
         }
+        self.update_shaping_locale();
     }
 
     /// Merges `map` into this surface's translations and updates menus if the
@@ -2225,18 +2227,16 @@ impl<M: TextEngine> Core<M> {
             != crate::i18n::text_locale(before, env.locale, env.locale_settings.languages)
         {
             self.localize_platform();
-            self.update_shaping_locale();
         }
+        self.update_shaping_locale();
     }
 
-    /// Updates the resolved shaping locale and relayouts existing text and
-    /// inputs when the language the app displays in changes.
+    /// Updates the language text is set in ([`crate::i18n::font_language`])
+    /// and lays existing text and inputs out again when it changes.
     fn update_shaping_locale(&mut self) {
         let _entered = self.components.runtime.enter();
         let translations = crate::element::global::<crate::i18n::Translations>().get_untracked();
-        let env = self.components.environment;
-        let locale =
-            crate::i18n::text_locale(&translations, env.locale, env.locale_settings.languages);
+        let locale = crate::i18n::font_language(&translations, &self.components.environment);
         if self.components.shaping_locale != locale {
             self.components.shaping_locale = locale;
             self.relayout_text();
@@ -2499,6 +2499,7 @@ impl<M: TextEngine> Core<M> {
         let language_changed = self.components.environment.idiom != environment.idiom
             || self.components.environment.os != environment.os
             || self.components.environment.locale != environment.locale
+            || self.components.environment.language != environment.language
             || self.components.environment.locale_settings.languages
                 != environment.locale_settings.languages;
         let keyboard_moved =
@@ -2542,6 +2543,12 @@ impl<M: TextEngine> Core<M> {
             self.dirty_overlay_listeners();
             self.localize_platform();
             self.update_shaping_locale();
+            // The user's languages choose the font of an ideograph in a
+            // text of another language, whatever language that is set in.
+            match &self.block_fonts {
+                Some(_) => self.block_fonts_changed(),
+                None => self.relayout_text(),
+            }
         }
         // A main window that keeps its placement saves it as it changes.
         if let Some(state) = environment.window_state {

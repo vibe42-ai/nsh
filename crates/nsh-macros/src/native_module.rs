@@ -332,6 +332,7 @@ const CHAIN: &[&str] = &[
     "assets_for",
     "tokens_from",
     "scrollbars_from",
+    "block_fonts_from",
     "setup",
     "gpu_renderer_source",
     "fake",

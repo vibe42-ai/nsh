@@ -391,6 +391,8 @@ svg_off::rasterize_scaled(_scale)                                # a scale facto
 text::ResolvedTextStyle.line_height_multiple                     # a multiple of the font's line height
 text::TextCoverage.baseline                                      # device pixels of a picture
 text::TextCoverage.scale                                         # pixels per point
+text::fonts::BlockFonts::raise ->                                # ems of the run's size
+text::fonts::RunFont.raise                                       # ems of the run's size
 time::Clock::unix_ms ->                                          # time (milliseconds since the epoch: `Date.now()`)
 time::unix_ms ->                                                 # time
 transform::Decomposed.scale                                      # a scale factor

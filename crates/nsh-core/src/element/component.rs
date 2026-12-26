@@ -1106,6 +1106,8 @@ pub struct Registry {
     tokens: Option<super::TokenSource>,
     /// Makes the views' built-in scroll bars ([`Registry::scrollbars_from`]).
     scrollbars: Option<ScrollbarSource>,
+    /// Makes the fonts of text blocks ([`Registry::block_fonts_from`]).
+    block_fonts: Option<crate::BlockFontsSource>,
     /// The UI sets served under paths of this one's specifier
     /// ([`Registry::submodule`]).
     submodules: Arc<Vec<Registry>>,
@@ -1343,6 +1345,7 @@ impl Registry {
         for set in sets.iter().flat_map(Registry::sets) {
             out.tokens = out.tokens.or(set.tokens);
             out.scrollbars = out.scrollbars.or(set.scrollbars);
+            out.block_fonts = out.block_fonts.or(set.block_fonts);
             Arc::make_mut(&mut out.setups).extend(set.setups.iter().cloned());
             let fakes = Arc::make_mut(&mut out.fakes);
             for (name, fake) in set.fakes.iter() {
@@ -1535,6 +1538,20 @@ impl Registry {
     /// ([`Registry::scrollbars_from`]).
     pub(crate) fn scrollbar_source(&self) -> Option<ScrollbarSource> {
         self.scrollbars
+    }
+
+    /// Chooses the fonts of the text of every block, by its language and the
+    /// scripts in it ([`BlockFonts`](crate::BlockFonts)), with what `source`
+    /// makes for each engine. Of the sets a host serves, the first that has
+    /// one chooses them.
+    pub fn block_fonts_from(&mut self, source: crate::BlockFontsSource) -> &mut Self {
+        self.block_fonts = Some(source);
+        self
+    }
+
+    /// What makes the fonts of text blocks ([`Registry::block_fonts_from`]).
+    pub(crate) fn block_fonts_source(&self) -> Option<crate::BlockFontsSource> {
+        self.block_fonts
     }
 
     /// Runs `f` once on each engine that serves the set, in its reactive

@@ -24,17 +24,26 @@ use std::{
     ffi::c_void,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use gtk4::{self as gtk, gio, glib, glib::translate::ToGlibPtr, graphene, gsk, prelude::*};
 use nsh_core::{
-    Affinity, AttributedText, Bounds, Color, DecorationStyle, EllipsizeMode, EventKind, Points,
-    ResolvedTextStyle, Size, TextAlign, TextEngine, TextLayout, TextLine, TextPosition, TextSpan,
+    Affinity, AttributedText, Bounds, Color, DecorationStyle, EllipsizeMode, EventKind, FamilyName,
+    Points, ResolvedTextStyle, Size, TextAlign, TextEngine, TextLayout, TextLine, TextPosition,
+    TextSpan,
+    platform::{Languages, Locale},
+    script::{cjk_sample, is_chinese_or_japanese},
 };
 use rustc_hash::FxHashMap;
 
 mod coverage;
+mod faces;
+#[cfg(test)]
+pub(crate) use faces::font_face;
 
 use crate::view::{NshView, ViewState};
 
@@ -77,7 +86,7 @@ const CAP_HEIGHT: f32 = 0.7;
 const X_HEIGHT: f32 = 0.5;
 
 /// Font files registered by any engine; the main thread adds them to its
-/// font map before loading fonts to draw with.
+/// font map before it uses it ([`drawing_font_map`]).
 static FONT_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 fn to_pango(points: f32) -> i32 {
@@ -136,69 +145,201 @@ pub(crate) fn ui_family() -> Arc<str> {
         .map_or_else(|| "sans-serif".into(), |f| f.as_str().into())
 }
 
-/// The font of `style` as text views lay it out: `ui_family` stands for
-/// `fontFamily` unset, the size is absolute (1 point is 1 GTK pixel).
-/// Letter spacing (`AttrInt::new_letter_spacing`), line height
-/// (`AttrInt::new_line_height_absolute`) and `fontVariant` are attributes,
-/// not part of the font.
-pub(crate) fn font_description(
-    style: &ResolvedTextStyle,
-    ui_family: &str,
-) -> pango::FontDescription {
-    let mut desc = pango::FontDescription::new();
-    match style.font_family {
-        Some(family) => desc.set_family(&resolve_family(&family.name(), ui_family)),
-        None => desc.set_family(ui_family),
+/// What a thread makes the font descriptions of its text from.
+struct Families {
+    /// The family of `fontFamily` unset (the desktop's UI font).
+    ui: Arc<str>,
+    /// The user's preferred languages.
+    languages: Languages,
+    context: pango::Context,
+    /// The families `ui-cjk` is ([`Self::cjk`]), with the fonts there were at
+    /// the context's `serial`.
+    cjk: RefCell<FxHashMap<CjkRequest, Option<Arc<str>>>>,
+    serial: Cell<u32>,
+}
+
+/// All that decides which font `ui-cjk` is: a weight, italic or not, a size's
+/// bits and the language of the text.
+type CjkRequest = (u16, bool, u32, Option<Locale>);
+
+impl Families {
+    fn new(ui: Arc<str>, context: pango::Context) -> Self {
+        Families {
+            ui,
+            languages: crate::system::languages(),
+            context,
+            cjk: RefCell::default(),
+            serial: Cell::new(0),
+        }
     }
-    // As it is: a variable family draws it on its `wght` axis, a static one
-    // in the face Fontconfig finds nearest.
-    desc.set_weight(pango::Weight::__Unknown(i32::from(
-        style.font_weight.clamp(1, 1000),
-    )));
-    // Always set: a run's font attribute leaves unset fields to the
-    // layout's base font, which is the first run's (an italic comment
-    // first would make the whole text italic).
-    desc.set_style(if style.italic {
-        pango::Style::Italic
-    } else {
-        pango::Style::Normal
-    });
-    desc.set_absolute_size(f64::from(style.font_size.0) * f64::from(pango::SCALE));
-    desc
+
+    /// The font of `style` as text views lay it out in text in `language`
+    /// (`None`: the process's). The size is absolute (1 point is 1 GTK
+    /// pixel). Letter spacing (`AttrInt::new_letter_spacing`), line height
+    /// (`AttrInt::new_line_height_absolute`) and `fontVariant` are
+    /// attributes, not part of the font.
+    fn description(
+        &self,
+        style: &ResolvedTextStyle,
+        language: Option<Locale>,
+    ) -> pango::FontDescription {
+        let mut desc = self.ui_description(style);
+        if let Some(family) = style.font_family {
+            let cjk = || self.cjk(style, language);
+            desc.set_family(&resolve_family(&family.name(), &self.ui, cjk, false));
+        }
+        desc
+    }
+
+    /// The families of the ideographs in Korean text in `style`. Pango has
+    /// Korean written in Hangul alone, and looks for them as in text of no
+    /// language.
+    fn hanja(&self, style: &ResolvedTextStyle, language: Option<Locale>) -> String {
+        let name = style.font_family.map(|family| family.name());
+        let cjk = || self.cjk(style, language);
+        resolve_family(name.as_deref().unwrap_or_default(), &self.ui, cjk, true)
+    }
+
+    /// The UI font, as `style` asks for it.
+    fn ui_description(&self, style: &ResolvedTextStyle) -> pango::FontDescription {
+        let mut desc = pango::FontDescription::new();
+        desc.set_family(&self.ui);
+        // As it is: a variable family draws it on its `wght` axis, a static one
+        // in the face Fontconfig finds nearest.
+        desc.set_weight(pango::Weight::__Unknown(i32::from(
+            style.font_weight.clamp(1, 1000),
+        )));
+        // Always set: a run's font attribute leaves unset fields to the
+        // layout's base font, which is the first run's (an italic comment
+        // first would make the whole text italic).
+        desc.set_style(if style.italic {
+            pango::Style::Italic
+        } else {
+            pango::Style::Normal
+        });
+        desc.set_absolute_size(f64::from(style.font_size.0) * f64::from(pango::SCALE));
+        desc
+    }
+
+    /// The family of the system's font for Chinese, Japanese or Korean text
+    /// (`ui-cjk`): the one Pango falls back to from the UI font as `style`
+    /// asks for it, in text in `language`. `None` where no font has such
+    /// characters.
+    fn cjk(&self, style: &ResolvedTextStyle, language: Option<Locale>) -> Option<Arc<str>> {
+        let request = (
+            style.font_weight,
+            style.italic,
+            style.font_size.0.to_bits(),
+            language,
+        );
+        let mut families = self.cjk.borrow_mut();
+        let serial = self.context.serial();
+        // Bounded: animated font sizes make new requests every frame.
+        if self.serial.replace(serial) != serial || families.len() >= 256 {
+            families.clear();
+        }
+        let find = || {
+            let cjk = cjk_language(language, &self.languages);
+            let sample = cjk_sample(cjk.unwrap_or_default());
+            let attrs = pango::AttrList::new();
+            attrs.insert(pango::AttrFontDesc::new(&self.ui_description(style)));
+            if let Some(locale) = cjk.or(language) {
+                attrs.insert(pango::AttrLanguage::new(&pango_language(locale)));
+            }
+            let mut text = [0; 4];
+            let text = sample.encode_utf8(&mut text);
+            let items = pango::itemize(&self.context, text, 0, text.len() as i32, &attrs, None);
+            let font = items.first()?.analysis().font();
+            let family = font.describe().family().filter(|_| font.has_char(sample))?;
+            // Pango's lists are comma-separated.
+            (!family.contains(',')).then(|| family.as_str().into())
+        };
+        families.entry(request).or_insert_with(find).clone()
+    }
 }
 
-thread_local! {
-    static UI_FAMILY: OnceCell<Arc<str>> = const { OnceCell::new() };
+/// The font of `style` on the main thread, as text views lay it out in text
+/// in `language` ([`Families::description`]).
+pub(crate) fn main_font_description(
+    style: &ResolvedTextStyle,
+    language: Option<Locale>,
+) -> pango::FontDescription {
+    thread_local! {
+        static FAMILIES: OnceCell<Families> = const { OnceCell::new() };
+    }
+    // With the app's fonts.
+    drawing_font_map();
+    FAMILIES.with(|families| {
+        families
+            .get_or_init(|| Families::new(ui_family(), drawing_context()))
+            .description(style, language)
+    })
 }
 
-/// [`font_description`] on the main thread, with the desktop's UI family.
-pub(crate) fn main_font_description(style: &ResolvedTextStyle) -> pango::FontDescription {
-    UI_FAMILY.with(|family| font_description(style, family.get_or_init(ui_family)))
+/// The attributes `text` of no language of its own has on the main thread,
+/// for the fonts the text engine sets it in.
+pub(crate) fn main_language_attributes(text: &str) -> pango::AttrList {
+    let attrs = pango::AttrList::new();
+    insert_cjk_language(&attrs, text, None, &crate::system::languages());
+    attrs
 }
 
 /// The Pango family list of a `fontFamily` value: CSS generic and system
-/// names map to fontconfig's, a comma-separated stack stays one (Pango
-/// takes family lists).
-fn resolve_family(name: &str, ui: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    use nsh_core::FamilyName;
-    nsh_core::for_each_font_family(name, |family| {
-        let family = match family {
-            FamilyName::Monospace => "monospace",
-            FamilyName::Serif => "serif",
-            // Pango's list is comma-separated: a quoted name with a comma
-            // in it can't be one of its families.
-            FamilyName::Named(f) if f.contains(',') => return,
-            FamilyName::Named(f) => f,
-            _ => ui,
-        };
+/// names map to fontconfig's, `ui-cjk` to what `cjk` finds (without it, it is
+/// left out), a comma-separated stack stays one (Pango takes family lists).
+/// The UI font ends a list without a generic family: what its fonts lack is
+/// then drawn as in text without a family, and not in the fonts Fontconfig
+/// has beside families it does not know. With `cjk_before_ui`, what `cjk`
+/// finds is before the UI font.
+fn resolve_family(
+    name: &str,
+    ui: &str,
+    mut cjk: impl FnMut() -> Option<Arc<str>>,
+    cjk_before_ui: bool,
+) -> String {
+    fn push(out: &mut String, family: &str) {
         if !out.is_empty() {
             out.push(',');
         }
         out.push_str(family);
-    });
-    if out.is_empty() {
-        out.push_str(ui);
+    }
+    let mut out = String::with_capacity(name.len() + ui.len() + 1);
+    let generic = Cell::new(false);
+    let mut add = |family: FamilyName| match family {
+        // Pango's list is comma-separated: a quoted name with a comma
+        // in it can't be one of its families.
+        FamilyName::Named(f) if f.contains(',') => {}
+        FamilyName::Named(f) => push(&mut out, f),
+        // Generic families have such fonts of their own. After one, it would
+        // draw the letters too: Fontconfig prefers the fonts a list names to
+        // those a generic name stands for.
+        FamilyName::Cjk if generic.get() => {}
+        FamilyName::Cjk => {
+            if let Some(family) = cjk() {
+                push(&mut out, &family);
+            }
+        }
+        family => {
+            let family = match family {
+                FamilyName::Monospace => "monospace",
+                FamilyName::Serif => "serif",
+                _ => {
+                    if cjk_before_ui
+                        && !generic.get()
+                        && let Some(family) = cjk()
+                    {
+                        push(&mut out, &family);
+                    }
+                    ui
+                }
+            };
+            generic.set(true);
+            push(&mut out, family);
+        }
+    };
+    nsh_core::for_each_font_family(name, &mut add);
+    if !generic.get() {
+        add(FamilyName::System);
     }
     out
 }
@@ -206,7 +347,7 @@ fn resolve_family(name: &str, ui: &str) -> String {
 /// The language Pango picks a text's fallback fonts and localized glyphs by.
 /// Fontconfig knows Chinese by region alone (`zh-cn`, `zh-tw`, `zh-hk`), so
 /// that a script subtag (`zh-Hant`) would match every Chinese font alike.
-pub(crate) fn language(locale: nsh_core::platform::Locale) -> pango::Language {
+pub(crate) fn pango_language(locale: Locale) -> pango::Language {
     let tag = locale.as_str();
     if locale.language() != "zh" {
         return pango::Language::from_string(tag);
@@ -218,6 +359,59 @@ pub(crate) fn language(locale: nsh_core::platform::Locale) -> pango::Language {
         _ if traditional => "zh-tw",
         Some("SG") => "zh-sg",
         _ => "zh-cn",
+    })
+}
+
+/// The language Chinese and Japanese characters are drawn in the forms of, in
+/// text in `locale`: its own, else the first of the user's that writes them.
+/// `None` leaves them to the system.
+fn cjk_language(locale: Option<Locale>, languages: &Languages) -> Option<Locale> {
+    let mut all = locale.into_iter().chain(languages.iter());
+    all.find(|l| matches!(l.language(), "zh" | "ja" | "ko"))
+}
+
+/// The language of a GTK widget whose text is in `locale`. It has one for all
+/// of its characters: [`cjk_language`], where there is one, and Pango takes
+/// that of the letters it does not write from the `LANGUAGE` variable.
+pub(crate) fn widget_language(locale: Option<Locale>) -> Option<pango::Language> {
+    let cjk = cjk_language(locale, &crate::system::languages());
+    cjk.or(locale).map(pango_language)
+}
+
+/// Gives the Chinese and Japanese characters of `text`, which is in `locale`,
+/// the language [`cjk_language`] says, where it is another. Pango takes one
+/// from the `LANGUAGE` variable alone.
+fn insert_cjk_language(
+    attrs: &pango::AttrList,
+    text: &str,
+    locale: Option<Locale>,
+    languages: &Languages,
+) {
+    if text.is_ascii() {
+        return;
+    }
+    let Some(cjk) = cjk_language(locale, languages).filter(|cjk| Some(*cjk) != locale) else {
+        return;
+    };
+    let cjk = pango_language(cjk);
+    for run in cjk_runs(text) {
+        let mut attr = pango::AttrLanguage::new(&cjk);
+        attr.set_start_index(run.start as u32);
+        attr.set_end_index(run.end as u32);
+        attrs.insert(attr);
+    }
+}
+
+/// The byte ranges of the Chinese and Japanese characters of `text`.
+fn cjk_runs(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let rest = text.get(at..)?;
+        let start = at + rest.find(is_chinese_or_japanese)?;
+        let run = &text[start..];
+        let length = run.find(|c| !is_chinese_or_japanese(c));
+        at = start + length.unwrap_or(run.len());
+        Some(start..at)
     })
 }
 
@@ -696,8 +890,7 @@ pub(crate) struct PangoTextEngine {
     /// Contexts with a left-to-right and a right-to-left base direction.
     ltr: pango::Context,
     rtl: pango::Context,
-    /// The family of `fontFamily` unset (the desktop's UI font).
-    ui_family: Arc<str>,
+    families: Families,
     fonts: RefCell<FxHashMap<(pango::Font, u32), Arc<FontInfo>>>,
     /// The ascent and descent (Pango units) of each font description's
     /// primary face.
@@ -938,20 +1131,32 @@ pub(crate) fn read_font_rendering() {
     drawing_font_map();
 }
 
-/// The main thread's font map, GTK's own, set to draw glyphs as
-/// [`font_rendering`] says. Unhinted outlines are the font map's to ask for,
-/// not a context's: see [`font_options`].
+/// The main thread's font map, GTK's own, with the app's fonts, set to draw
+/// glyphs as [`font_rendering`] says. Unhinted outlines are the font map's to
+/// ask for, not a context's: see [`font_options`].
 pub(crate) fn drawing_font_map() -> pango::FontMap {
     thread_local! {
         /// The map set up, and whether its fonts are unhinted.
         static SET_UP: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+        /// How many of [`FONT_FILES`] it has.
+        static FILES: Cell<usize> = const { Cell::new(0) };
     }
     let map = pangocairo::FontMap::default();
     let ptr: *mut pango::ffi::PangoFontMap = map.to_glib_none().0;
     let unhinted = font_rendering().hint_style == pangocairo::cairo::HintStyle::None;
     // Setting it drops the map's fonts and lays GTK's text out again.
-    if SET_UP.replace((ptr as usize, unhinted)) != (ptr as usize, unhinted) {
+    let before = SET_UP.replace((ptr as usize, unhinted));
+    if before != (ptr as usize, unhinted) {
         set_unhinted(&map, unhinted);
+    }
+    if before.0 != ptr as usize {
+        FILES.set(0);
+    }
+    let files = FONT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    if files.len() > FILES.replace(files.len())
+        && let Err(err) = set_font_files(&map, &files)
+    {
+        log::warn!("cannot load app fonts: {err}");
     }
     map
 }
@@ -1122,8 +1327,8 @@ impl PangoTextEngine {
         let style = text
             .span_at(a.index)
             .map_or_else(Default::default, |s| s.style);
-        let desc = font_description(&style, &self.ui_family);
-        let lang = text.locale.map(language);
+        let desc = self.families.description(&style, text.locale);
+        let lang = text.locale.map(pango_language);
         let (ascent, descent) = self.natural_metrics(context, &desc, lang.as_ref());
         let size = style.font_size.0;
         let x = primary_font(context, &desc, lang.as_ref())
@@ -1175,9 +1380,9 @@ impl PangoTextEngine {
         rtl.set_base_dir(pango::Direction::Rtl);
         PangoTextEngine {
             font_map,
+            families: Families::new(ui_family, ltr.clone()),
             ltr,
             rtl,
-            ui_family,
             fonts: RefCell::default(),
             line_heights: RefCell::default(),
             ltr_pool: Rc::default(),
@@ -1702,7 +1907,7 @@ impl TextEngine for PangoTextEngine {
             }
             None => pango::Layout::new(context),
         };
-        let lang = text.locale.map(language);
+        let lang = text.locale.map(pango_language);
         let lang = lang.as_ref();
         layout.set_text(s);
         layout.set_wrap(pango::WrapMode::WordChar);
@@ -1728,7 +1933,8 @@ impl TextEngine for PangoTextEngine {
         hyphens.set_end_index(u32::MAX);
         attrs.insert(hyphens);
         let root_strut = text.paragraph_strut_or_first();
-        layout.set_font_description(Some(&font_description(&root_strut, &self.ui_family)));
+        let root_desc = self.families.description(&root_strut, text.locale);
+        layout.set_font_description(Some(&root_desc));
         let root_height = if root_strut.line_height.0 > 0.0 {
             to_pango(root_strut.line_height.0)
         } else {
@@ -1736,8 +1942,7 @@ impl TextEngine for PangoTextEngine {
         };
         let mut strut_box = None;
         let strut = if root_height > 0 {
-            let desc = font_description(&root_strut, &self.ui_family);
-            let (ascent, descent) = self.natural_metrics(context, &desc, lang);
+            let (ascent, descent) = self.natural_metrics(context, &root_desc, lang);
             let up = ascent + (root_height - ascent - descent) / 2;
             strut_box = Some((up, root_height - up));
             Some((from_pango(up), root_strut.font_size.0))
@@ -1760,6 +1965,9 @@ impl TextEngine for PangoTextEngine {
         let mut natural = Vec::new();
         // Spans on the root's line height (byte ranges).
         let mut fixed = Vec::new();
+        let korean = !s.is_ascii()
+            && cjk_language(text.locale, &self.families.languages)
+                .is_some_and(|l| l.language() == "ko");
         let mut at = (0usize, 0u32);
         for span in &text.spans {
             let start = utf16_to_byte(s, at, span.start);
@@ -1776,8 +1984,23 @@ impl TextEngine for PangoTextEngine {
                 attr.set_end_index(end);
                 attrs.insert(attr);
             };
-            let desc = font_description(style, &self.ui_family);
+            let desc = self.families.description(style, text.locale);
             insert(pango::AttrFontDesc::new(&desc).into());
+            if korean {
+                let shown = s.get(start as usize..end as usize).unwrap_or_default();
+                let mut hanja = None;
+                for run in cjk_runs(shown) {
+                    let desc = hanja.get_or_insert_with(|| {
+                        let mut desc = pango::FontDescription::new();
+                        desc.set_family(&self.families.hanja(style, text.locale));
+                        desc
+                    });
+                    let mut attr = pango::AttrFontDesc::new(desc);
+                    attr.set_start_index(start + run.start as u32);
+                    attr.set_end_index(start + run.end as u32);
+                    attrs.insert(attr);
+                }
+            }
             if style.letter_spacing.0 != 0.0 {
                 insert(pango::AttrInt::new_letter_spacing(to_pango(style.letter_spacing.0)).into());
             }
@@ -1854,7 +2077,7 @@ impl TextEngine for PangoTextEngine {
                 .span_at(a.index)
                 .map_or_else(Default::default, |s| s.style);
             let reserve = |style: &ResolvedTextStyle, height: f32| {
-                let desc = font_description(style, &self.ui_family);
+                let desc = self.families.description(style, text.locale);
                 let (ascent, descent) = self.natural_metrics(context, &desc, lang);
                 let height = to_pango(height);
                 let above = ascent + (height - ascent - descent) / 2;
@@ -1887,6 +2110,7 @@ impl TextEngine for PangoTextEngine {
         if let Some(lang) = lang {
             attrs.insert(pango::AttrLanguage::new(lang));
         }
+        insert_cjk_language(&attrs, s, text.locale, &self.families.languages);
         layout.set_attributes(Some(&attrs));
         let base = ((!s.is_ascii() && (!natural.is_empty() || strut_box.is_some()))
             || (strut_box.is_some() && fixed.len() > 1))
@@ -2325,8 +2549,13 @@ impl TextEngine for PangoTextEngine {
         // Small text in as many pixels as large: strokes thinner than a
         // pixel have no edges to measure.
         let size = text.spans.first()?.style.font_size.0;
-        let scale = (96.0 / size).clamp(1.0, 16.0);
+        let scale = (96.0 / size).clamp(1.0, 96.0);
         coverage::first_line(&self.prepare(text).layout, scale)
+    }
+
+    fn faces(&self, text: &AttributedText) -> Vec<nsh_core::TextFace> {
+        let prepared = self.prepare(text);
+        faces::first_line(&prepared.layout, &prepared.utf16)
     }
 
     fn register_font(&self, data: &[u8]) -> Result<(), String> {
@@ -2391,6 +2620,12 @@ mod fontconfig {
             value: c_int,
         ) -> c_int;
         pub(super) fn FcPatternGetBool(
+            pattern: *mut c_void,
+            object: *const c_char,
+            n: c_int,
+            value: *mut c_int,
+        ) -> c_int;
+        pub(super) fn FcPatternGetInteger(
             pattern: *mut c_void,
             object: *const c_char,
             n: c_int,
@@ -2618,7 +2853,10 @@ fn font_file(data: &[u8]) -> std::io::Result<PathBuf> {
     let path = dir.join(format!("{:016x}.ttf", hasher.finish()));
     if !path.exists() {
         std::fs::create_dir_all(&dir)?;
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        // Engines store the same font at once.
+        static WRITES: AtomicUsize = AtomicUsize::new(0);
+        let write = WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("{}-{write}.tmp", std::process::id()));
         std::fs::write(&tmp, data)?;
         std::fs::rename(&tmp, &path)?;
     }
@@ -2631,8 +2869,6 @@ struct MainFonts {
     fonts: FxHashMap<Arc<str>, Option<pango::Font>>,
     /// A context per font file, see [`single_file_font_map`].
     files_contexts: FxHashMap<Box<str>, Option<pango::Context>>,
-    /// How many of [`FONT_FILES`] were added to the font map.
-    files: usize,
 }
 
 thread_local! {
@@ -2654,28 +2890,13 @@ fn main_font(desc: &Arc<str>) -> Option<pango::Font> {
             context: drawing_context(),
             fonts: FxHashMap::default(),
             files_contexts: FxHashMap::default(),
-            files: 0,
         });
         if let Some(font) = fonts.fonts.get(desc) {
             return font.clone();
         }
-        let files = FONT_FILES.lock().unwrap_or_else(|e| e.into_inner());
-        if files.len() > fonts.files
-            && let Some(map) = fonts.context.font_map()
-        {
-            if let Err(err) = set_font_files(&map, &files) {
-                log::warn!("cannot load app fonts: {err}");
-            }
-            fonts.files = files.len();
-            fonts.context.changed();
-        }
-        drop(files);
         let (description, file) = desc.split_once('\n').unwrap_or((desc, ""));
         let description = pango::FontDescription::from_string(description);
-        let default_font = fonts
-            .context
-            .font_map()
-            .and_then(|map| map.load_font(&fonts.context, &description));
+        let default_font = drawing_font_map().load_font(&fonts.context, &description);
         let font = if should_use_single_file_map(
             file,
             default_font.as_ref().and_then(font_file_of).as_deref(),
@@ -4350,19 +4571,31 @@ mod tests {
 
     #[test]
     fn families() {
-        assert_eq!(resolve_family(r#"'A\\B', 'A\"B'"#, "X"), "A\\B,A\"B");
-        assert_eq!(resolve_family("Inter", "Adwaita Sans"), "Inter");
-        assert_eq!(resolve_family("system-ui", "Adwaita Sans"), "Adwaita Sans");
-        assert_eq!(resolve_family("ui-monospace", "X"), "monospace");
+        let resolve = |name, ui| resolve_family(name, ui, || None, false);
+        assert_eq!(resolve(r#"'A\\B', 'A\"B'"#, "X"), "A\\B,A\"B,X");
+        assert_eq!(resolve("Inter", "Adwaita Sans"), "Inter,Adwaita Sans");
+        assert_eq!(resolve("system-ui", "Adwaita Sans"), "Adwaita Sans");
+        assert_eq!(resolve("ui-monospace", "X"), "monospace");
         assert_eq!(
-            resolve_family("\"Fira Code\", ui-monospace, monospace", "X"),
+            resolve("\"Fira Code\", ui-monospace, monospace", "X"),
             "Fira Code,monospace,monospace"
         );
-        assert_eq!(resolve_family(" , ", "X"), "X");
+        assert_eq!(resolve(" , ", "X"), "X");
         assert_eq!(
-            resolve_family("'ACME, Inc', \"serif\", Inter", "X"),
-            "serif,Inter"
+            resolve("'ACME, Inc', \"serif\", Inter", "X"),
+            "serif,Inter,X"
         );
+        // Without a font for it, `ui-cjk` is not the UI font.
+        assert_eq!(resolve("ui-cjk, Inter, serif", "X"), "Inter,serif");
+        assert_eq!(resolve("ui-cjk", "X"), "X");
+        let cjk = |name| resolve_family(name, "X", || Some("Y".into()), false);
+        assert_eq!(cjk("ui-cjk"), "Y,X");
+        assert_eq!(cjk("Inter, ui-cjk, sans-serif"), "Inter,Y,X");
+        assert_eq!(cjk("Inter, sans-serif, ui-cjk"), "Inter,X");
+        let before_ui = |name| resolve_family(name, "X", || Some("Y".into()), true);
+        assert_eq!(before_ui(""), "Y,X");
+        assert_eq!(before_ui("Inter, sans-serif"), "Inter,Y,X");
+        assert_eq!(before_ui("Inter, serif"), "Inter,serif");
     }
 
     fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
@@ -5542,6 +5775,7 @@ mod tests {
                 )]))
                 .unwrap();
             assert_eq!(c.alpha.len(), c.width * c.height);
+            assert!(c.scale * font_size > 95.9, "{} at {font_size}", c.scale);
             // The letters stand on the baseline, clear of the edges.
             let mut rows = c.alpha.chunks(c.width);
             let last = rows.rposition(|row| row.iter().any(|&a| a > 0));
@@ -5554,6 +5788,8 @@ mod tests {
         let [regular, medium, bold] = [400, 550, 700].map(|w| covered(w, 96.0));
         assert!(regular < medium && medium < bold);
         assert!((covered(400, 48.0) - regular).abs() < 0.01);
+        // Small text in its own shapes: the font has others for large.
+        assert!((covered(400, 4.0) - covered(400, 12.0)).abs() < 0.01);
         assert_eq!(engine.rasterize(&text(&[(" ", style)])), None);
     }
 
@@ -5604,7 +5840,7 @@ mod tests {
             ("ja-JP", "ja-jp"),
         ] {
             let locale = nsh_core::platform::Locale::parse(tag).unwrap();
-            assert_eq!(language(locale).to_string(), expected, "{tag}");
+            assert_eq!(pango_language(locale).to_string(), expected, "{tag}");
         }
     }
 
@@ -5930,6 +6166,207 @@ mod fallback_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod face_tests {
+    use nsh_core::{FontFace, FontFamily, TextFace};
+
+    use super::*;
+
+    const LANGUAGES: [&str; 5] = ["zh-Hans", "zh-Hant", "zh-HK", "ja", "ko"];
+
+    /// An engine with a font of the app's, which has but an H.
+    fn engine() -> PangoTextEngine {
+        let engine = PangoTextEngine::new("sans-serif".into());
+        engine
+            .register_font(include_bytes!(
+                "../../nsh-platform-web/tests/fonts/AdwaitaSans-Var-Subset.ttf"
+            ))
+            .unwrap();
+        engine
+    }
+
+    fn style(family: Option<&str>, font_weight: u16) -> ResolvedTextStyle {
+        ResolvedTextStyle {
+            font_family: family.map(FontFamily::new),
+            font_weight,
+            font_size: Points(15.0),
+            ..Default::default()
+        }
+    }
+
+    fn faces(
+        engine: &PangoTextEngine,
+        s: &str,
+        style: ResolvedTextStyle,
+        locale: Option<Locale>,
+    ) -> Vec<TextFace> {
+        let mut text = AttributedText::default();
+        text.push(s, style);
+        text.locale = locale;
+        engine.faces(&text)
+    }
+
+    /// The font of the UI font's fallbacks for text in `locale` that is the
+    /// first to have `c`.
+    fn system_font(
+        context: &pango::Context,
+        font_weight: u16,
+        locale: Locale,
+        c: char,
+    ) -> Option<pango::Font> {
+        let families = Families::new("sans-serif".into(), context.clone());
+        let desc = families.description(&style(None, font_weight), None);
+        let mut found = None;
+        let fonts = context.load_fontset(&desc, &pango_language(locale))?;
+        fonts.foreach(|_, font| {
+            found = font.has_char(c).then(|| font.clone());
+            found.is_some()
+        });
+        found
+    }
+
+    #[test]
+    fn faces_tell_weights_and_shapes_apart_but_not_sizes() {
+        let engine = engine();
+        let face = |style: ResolvedTextStyle| {
+            let faces = faces(&engine, "HH", style, None);
+            assert_eq!((faces.len(), faces[0].start, faces[0].end), (1, 0, 2));
+            faces[0].face
+        };
+        let regular = style(Some("Adwaita Sans"), 400);
+        let sized = |size| ResolvedTextStyle {
+            font_size: Points(size),
+            ..regular
+        };
+        assert_eq!(face(sized(9.0)), face(regular));
+        let others = [
+            // On the font's `opsz` axis, which starts above 15.
+            sized(30.0),
+            sized(96.0),
+            style(Some("Adwaita Sans"), 500),
+            style(Some("Adwaita Sans"), 700),
+            ResolvedTextStyle {
+                italic: true,
+                ..regular
+            },
+            style(None, 400),
+        ];
+        let mut all: Vec<FontFace> = others.into_iter().map(face).collect();
+        all.push(face(regular));
+        for (i, face) in all.iter().enumerate() {
+            assert!(!all[..i].contains(face), "{all:?}");
+        }
+    }
+
+    /// Each character is in the font it is drawn in, by UTF-16 offsets;
+    /// those no font has are in none.
+    #[test]
+    fn characters_a_font_lacks_have_faces_of_their_own() {
+        let engine = engine();
+        let style = style(Some("Adwaita Sans"), 400);
+        let ranges = |s: &str| {
+            let faces = faces(&engine, s, style, None);
+            let app = faces[0].face;
+            let ranges = faces.iter().map(|f| (f.start, f.end, f.face == app));
+            ranges.collect::<Vec<_>>()
+        };
+        assert_eq!(ranges("HabH"), [(0, 1, true), (1, 3, false), (3, 4, true)]);
+        assert_eq!(ranges("H\u{10FFFD}H"), [(0, 1, true), (3, 4, true)]);
+        assert!(faces(&engine, "", style, None).is_empty());
+    }
+
+    /// Chinese, Japanese and Korean characters are in the font the system
+    /// has for the text's language at its weight, whichever font the text
+    /// asks for first, and `ui-cjk` is that font.
+    #[test]
+    fn cjk_text_is_in_the_systems_font_for_its_language() {
+        let engine = engine();
+        for tag in LANGUAGES {
+            let locale = Locale::parse(tag).unwrap();
+            for weight in [400, 500, 600, 700] {
+                for c in [cjk_sample(locale), '\u{76f4}'] {
+                    let Some(font) = system_font(&engine.ltr, weight, locale, c) else {
+                        continue;
+                    };
+                    let of = |s: &str, family: Option<&str>| {
+                        let faces = faces(&engine, s, style(family, weight), Some(locale));
+                        faces.iter().map(|f| f.face).collect::<Vec<_>>()
+                    };
+                    let system = vec![faces::font_face(&font).unwrap()];
+                    let c = c.to_string();
+                    for family in [
+                        None,
+                        Some("sans-serif"),
+                        Some("'Adwaita Sans', sans-serif"),
+                        Some("'Adwaita Sans'"),
+                        Some("'Adwaita Sans', ui-cjk, sans-serif"),
+                    ] {
+                        assert_eq!(of(&c, family), system, "{c} {tag} {weight} {family:?}");
+                    }
+                    if c.starts_with(cjk_sample(locale)) {
+                        // Punctuation that Latin fonts have too goes with it.
+                        for (s, first) in [("“", '“'), ("…", '…'), (&c, 'H')] {
+                            if font.has_char(first) {
+                                let family = Some("ui-cjk, 'Adwaita Sans', sans-serif");
+                                assert_eq!(of(s, family), system, "{s} {tag} {weight}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Chinese characters in text in another language are in the first of the
+    /// user's languages that has them.
+    #[test]
+    fn cjk_text_in_another_language_is_in_the_users() {
+        let mut engine = engine();
+        let of = |engine: &PangoTextEngine, locale: Option<&str>| {
+            let locale = locale.and_then(Locale::parse);
+            [None, Some("ui-cjk"), Some("'Adwaita Sans', sans-serif")].map(|family| {
+                let faces = faces(engine, "\u{76f4}\u{3002}", style(family, 400), locale);
+                faces.iter().map(|f| f.face).collect::<Vec<_>>()
+            })
+        };
+        for tag in LANGUAGES {
+            engine.families.languages = Languages::parse(["en-US", "de", tag, "zh-SG"]).unwrap();
+            engine.families.cjk.borrow_mut().clear();
+            let expected = of(&engine, Some(tag));
+            for locale in [Some("en"), Some("de"), None] {
+                assert_eq!(of(&engine, locale), expected, "{locale:?} for {tag}");
+            }
+        }
+        // A Chinese, Japanese or Korean text is in its own.
+        let ja = of(&engine, Some("ja"));
+        engine.families.languages = Languages::parse(["zh-CN"]).unwrap();
+        engine.families.cjk.borrow_mut().clear();
+        assert_eq!(of(&engine, Some("ja")), ja);
+    }
+
+    /// `ui-cjk` follows the fonts there are.
+    #[test]
+    fn families_are_asked_for_again_with_new_fonts() {
+        let engine = engine();
+        let locale = Locale::parse("ja");
+        let ask = || {
+            let style = style(Some("ui-cjk"), 400);
+            engine.families.description(&style, locale);
+            engine.families.cjk.borrow().len()
+        };
+        assert_eq!(ask(), 1);
+        engine.families.cjk.borrow_mut().clear();
+        engine
+            .families
+            .cjk
+            .borrow_mut()
+            .insert((1, false, 0, None), None);
+        assert_eq!(ask(), 2);
+        engine.ltr.changed();
+        assert_eq!(ask(), 1);
     }
 }
 

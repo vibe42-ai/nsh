@@ -5649,6 +5649,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
         os_version: env.os_version,
         idiom: env.idiom,
         locale: env.locale,
+        language: env.language,
         locale_settings: env.locale_settings,
         apple_keyboard: env.apple_keyboard,
         ctrl_for_command: env.ctrl_for_command,

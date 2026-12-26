@@ -69,6 +69,9 @@ pub struct Environment {
     pub idiom: Idiom,
     /// The user's locale, for formatting numbers and dates.
     pub locale: Locale,
+    /// The language the app ([`crate::i18n::set_locale`]) or the app
+    /// embedding it asked to show in; `None`: the user's.
+    pub language: Option<Locale>,
     /// The user's locale settings: the preferred languages, the time zone
     /// and the regional preferences.
     pub locale_settings: LocaleSettings,
@@ -179,6 +182,7 @@ impl Default for Environment {
             os_version: (0, 0),
             idiom: Idiom::Phone,
             locale: Locale::EN_US,
+            language: None,
             locale_settings: LocaleSettings::default(),
             apple_keyboard: false,
             ctrl_for_command: false,

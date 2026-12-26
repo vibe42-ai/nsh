@@ -409,7 +409,7 @@ fn locale_info(kind: u32) -> Option<String> {
 
 /// The user's display languages, most preferred first; `locale` alone when
 /// Windows lists none.
-fn preferred_languages(locale: Locale) -> Languages {
+pub(crate) fn preferred_languages(locale: Locale) -> Languages {
     let (mut count, mut len) = (0u32, 0u32);
     // SAFETY: a size query: no buffer, the length written to `len`.
     if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut len) }
@@ -1361,12 +1361,14 @@ impl Label {
             let layout = factory
                 .CreateTextLayout(&units, &format, 100_000.0, 100_000.0)
                 .ok()?;
+            crate::text::set_user_ideographs(&layout, &units, None);
             crate::text::apply_variation_selectors_for_family(
                 &layout,
                 &units,
                 None,
                 weight as u16,
                 false,
+                None,
             );
             Some(Label { layout })
         }

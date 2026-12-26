@@ -2619,6 +2619,7 @@ fn locale_change_rebuilds_and_remeasures_existing_text_and_inputs() {
     let ja = Locale::parse("ja").unwrap();
     let zh_cn = Locale::parse("zh-CN").unwrap();
     let zh_hk = Locale::parse("zh-HK").unwrap();
+    let ko = Locale::parse("ko").unwrap();
 
     let spy = LocaleSpyEngine::default();
     let mut c = Core::new(spy.clone(), Size::new(Points(400.0), Points(300.0)));
@@ -2685,8 +2686,11 @@ fn locale_change_rebuilds_and_remeasures_existing_text_and_inputs() {
     // Switching locale at runtime must invalidate layout_eq and re-measure
     // both the existing <Text> and the existing <Input>.
     spy.prepared.borrow_mut().clear();
+    // Without a word from the app, the user's first language it is; the
+    // locale is that of numbers and dates.
     c.set_environment(Environment {
-        locale: ja,
+        locale: en,
+        locale_settings: LocaleSettings::of(ja),
         ..Default::default()
     });
     let after_ja = c.commit().expect("ja locale batch");
@@ -2743,6 +2747,21 @@ fn locale_change_rebuilds_and_remeasures_existing_text_and_inputs() {
             .height,
         Points(32.0)
     );
+
+    // The language the app asked for comes before the user's, translated
+    // or not.
+    c.set_environment(Environment {
+        locale: ko,
+        language: Some(ko),
+        locale_settings: LocaleSettings {
+            languages: Languages::parse(["ko", "zh-HK", "zh-CN"]).unwrap(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let after_ko = c.commit().expect("the app's own language batch");
+    assert_eq!(text_locale(&after_ko), Some(ko));
+    assert_eq!(input_locale(&after_ko), Some(ko));
 }
 
 #[test]

@@ -871,7 +871,7 @@ impl Ctx {
                 let hint = input.pending_placeholder.replace(false).then(|| {
                     placeholder(
                         &config,
-                        &crate::text::ns_font(&config.style),
+                        &crate::text::ns_font(&config.style, config.locale),
                         alignment(config.align),
                     )
                 });
@@ -3878,7 +3878,7 @@ impl InputState {
         }
         self.pending_placeholder.set(false);
         let config = self.config.borrow();
-        let font = crate::text::ns_font(&config.style);
+        let font = crate::text::ns_font(&config.style, config.locale);
         let align = alignment(config.align);
         let hint = placeholder(&config, &font, align);
         drop(config);
@@ -4511,7 +4511,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
     }
 
     let editor = input.editor.borrow().clone();
-    let font = crate::text::ns_font(&config.style);
+    let font = crate::text::ns_font(&config.style, config.locale);
     let color = ns_color(input.anim_color.get().unwrap_or(config.style.color));
     let align = alignment(config.align);
     let direction = if config.rtl {

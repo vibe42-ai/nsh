@@ -33,6 +33,19 @@ impl<M: TextEngine> Core<M> {
         (family.is_none() || family == self.default_font || family == *mono).then_some(font)
     }
 
+    /// The app's fonts for a block in `language`, which ask `probe`.
+    pub(super) fn app_fonts<'a>(
+        &'a self,
+        language: Option<crate::platform::Locale>,
+        probe: crate::FontProbe<'a>,
+    ) -> Option<crate::text::AppFonts<'a>> {
+        Some(crate::text::AppFonts {
+            fonts: self.block_fonts.as_ref()?,
+            language: language.unwrap_or(self.components.shaping_locale),
+            probe,
+        })
+    }
+
     /// A native component's `accentColor` style, passed to it as its
     /// `accentColor` prop (`#RRGGBBAA`; removed when unset): the system
     /// control shows its state in it, over the color its props give.
@@ -397,7 +410,7 @@ impl<M: TextEngine> Core<M> {
             align: directed_align(align, node.rtl && !physical),
             writing_direction: node.text_style.writing_direction,
             rtl: node.rtl,
-            locale: Some(self.components.shaping_locale),
+            locale: Some(self.block_language(Some(key))),
             max_lines,
             ellipsize,
             // A line clamp already keeps lines from wrapping past it, and
@@ -564,8 +577,14 @@ impl<M: TextEngine> Core<M> {
         parts: &mut TextAttachments<'_>,
         in_press: bool,
     ) {
+        let draw = |text: &AttributedText| self.text_engine.rasterize(text);
+        let faces = |text: &AttributedText| self.text_engine.faces(text);
+        let fonts = crate::text::ScriptFonts {
+            theme: self.cjk_font(&style),
+            app: self.app_fonts(out.locale, crate::FontProbe::new(&draw, &faces)),
+        };
         if let Some(text) = self.folded_text(key) {
-            out.push_with_cjk(text, style, self.cjk_font(&style));
+            out.push_with_fonts(text, style, fonts);
         }
         for &c in &self.nodes[key as usize].children {
             let child = &self.nodes[c as usize];
@@ -573,7 +592,7 @@ impl<M: TextEngine> Core<M> {
                 continue;
             }
             match child.kind {
-                Kind::RawText => out.push_with_cjk(&child.text, style, self.cjk_font(&style)),
+                Kind::RawText => out.push_with_fonts(&child.text, style, fonts),
                 Kind::Text => {
                     let start = out.len_utf16();
                     let mut inner = style.inherit(&child.text_style);

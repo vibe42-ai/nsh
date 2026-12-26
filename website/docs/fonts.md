@@ -17,6 +17,7 @@ Text uses the system font (San Francisco on iOS, Roboto on Android) unless a fon
 | `"serif"`, `"ui-serif"` | The system serif (New York on iOS, Noto Serif on Android) |
 | `"monospace"`, `"ui-monospace"` | The system monospace font (SF Mono on iOS) |
 | `"ui-rounded"` | The rounded system font (SF Pro Rounded), iOS only |
+| `"ui-cjk"` | The font the system has for Chinese, Japanese or Korean in the language of the text (PingFang or Hiragino Sans on iOS). First in a list, it also draws the quotes and dashes of that language; browsers and Android before 12 pass over it |
 
 The system font honors every weight from 100 to 900. Tailwind's `font-sans`, `font-serif` and `font-mono` map to the first three rows, and `font-sans` and `font-mono` to the theme's fonts when it sets them ([A default font for the app](#a-default-font-for-the-app)).
 
@@ -230,6 +231,82 @@ pub fn Root() -> impl IntoElement {
         .content(view().flex_1().font_family(INTER.family).child(app()))
 }
 ```
+
+## Fonts by language and script
+
+A UI set written in Rust can choose the font of every run of text itself, for more than the tokens above say: the system's own CJK font for the language of each paragraph, Latin letters whose weight goes with it, or characters moved to the middle of the letters beside them. Give its registry a `BlockFonts`:
+
+```rust
+use std::collections::HashMap;
+
+use nsh_core::{
+    AttributedText, BlockFonts, FontFace, FontFamily, FontProbe, ResolvedTextStyle, RunFont, TextBlock, TextRun,
+    TextScript, platform::Locale, prelude::*,
+};
+
+#[derive(Default)]
+struct Fonts {
+    /// How far to raise each font, worked out once.
+    raises: HashMap<FontFace, f32>,
+}
+
+impl BlockFonts for Fonts {
+    /// Kana says a block is Japanese, whatever language the app is in.
+    fn language(&mut self, block: &TextBlock<'_>) -> Locale {
+        if block.text.contains(|c| matches!(c, '\u{3041}'..='\u{30FF}')) {
+            return Locale::parse("ja").unwrap_or(block.language);
+        }
+        block.language
+    }
+
+    /// The system's font for that language first, for the quotes and dashes beside its characters too.
+    fn font(&mut self, run: &TextRun, font: RunFont, _probe: FontProbe<'_>) -> RunFont {
+        match run.script {
+            TextScript::ChineseJapanese => RunFont {
+                family: Some(FontFamily::new("ui-cjk, Inter, sans-serif")),
+                ..font
+            },
+            _ => font,
+        }
+    }
+
+    /// Centers its characters on capitals 0.7em high.
+    fn raise(&mut self, run: &TextRun, font: RunFont, face: Option<FontFace>, text: &str, probe: FontProbe<'_>) -> f32 {
+        let Some(face) = face else { return 0.0 };
+        *self
+            .raises
+            .entry(face)
+            .or_insert_with(|| 0.35 - middle(run, font, text, probe).unwrap_or(0.35))
+    }
+}
+
+/// How far above the baseline the middle of `text` is, in ems.
+fn middle(run: &TextRun, font: RunFont, text: &str, probe: FontProbe<'_>) -> Option<f32> {
+    let mut line = AttributedText { locale: Some(run.language), ..Default::default() };
+    line.push(text, ResolvedTextStyle {
+        font_family: font.family,
+        font_weight: font.weight,
+        font_size: run.size,
+        ..Default::default()
+    });
+    let drawn = probe.draw(&line)?;
+    let mut rows = drawn.alpha.chunks(drawn.width.max(1)).map(|row| row.iter().any(|alpha| *alpha > 127));
+    let (top, bottom) = (rows.clone().position(|inked| inked)?, rows.rposition(|inked| inked)? + 1);
+    Some((drawn.baseline - (top + bottom) as f32 / 2.0) / drawn.scale / run.size.0)
+}
+
+#[native_module("acme/ui")]
+fn native(registry: &mut Registry) {
+    registry.block_fonts_from(|| Box::<Fonts>::default());
+}
+```
+
+- `language` is asked once for each block of text, with all of its text, the [language the app shows](./i18n.md#the-language-the-app-shows) and the user's preferred languages. Shaping, line breaking and the system's fallback fonts follow its answer.
+- `font` is asked for each script a run has (`ChineseJapanese`, `Hangul`, `Other`), with the font its style and the theme gave it. It answers with the family, the weight and how far to raise the glyphs, in ems.
+- `raise` is asked for the Chinese, Japanese and Korean characters again, with the font they turn out to be drawn in: a `FontFace`, one face of one font file at one weight. A character that font lacks comes from another one and is asked about on its own. `face` is `None` where the platform does not say (browsers, Android before 12).
+- Sizes and line heights are not part of the answers: a line stays as high as its style says, and raised glyphs do not move the lines around them.
+- The `FontProbe` measures the fonts a device has: `draw` gives a picture of a line of text in any font, `faces` the fonts its characters are drawn in. Both take time, so keep what you find out under the `FontFace`. That stays true for as long as the app runs; `fonts_changed` tells that the same request may be drawn in another font now, as one was registered.
+- An input uses one font for all of its text, so it is asked once, with an empty text and the script `Other`.
 
 ## Font features
 

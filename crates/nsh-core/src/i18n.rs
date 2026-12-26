@@ -227,6 +227,25 @@ pub(crate) fn text_locale(
     }
 }
 
+/// The language text is shaped, broken into lines and given fallback fonts
+/// in. The app's language system decides: the language `set_locale` or the
+/// embedding app asked for, translated or not, else the user's language its
+/// translations show in, with the user's own region and script. Only an app
+/// that says nothing of its language has the system's.
+pub(crate) fn font_language(
+    translations: &Translations,
+    env: &crate::element::Environment,
+) -> crate::platform::Locale {
+    let languages = env.locale_settings.languages;
+    env.language.unwrap_or_else(|| {
+        if translations.locales().is_empty() {
+            languages.first()
+        } else {
+            text_locale(translations, env.locale, languages)
+        }
+    })
+}
+
 /// The text of a key in the language the app shows, as rust-i18n's `t!`:
 /// `t!("hello")`, `t!("messages.hello", name = "Jason")` (`%{name}` in the
 /// text), `t!("hello", locale = "zh-CN")`. It returns a `String`; reading

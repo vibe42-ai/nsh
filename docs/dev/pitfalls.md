@@ -601,6 +601,10 @@ Things that were found the hard way. Read the section of the area you change bef
   paint that draws or measures text goes through it. `AbsoluteSizeSpan` takes whole pixels (`TextLayouts.FontSpan` has
   the size instead), and `Paint.measureText` rounds up. A paint picks an ideograph's font by its text locale, the
   user's unless set: a text sets its own (`AttributedText::locale`).
+  That shader is shared by paints on every thread, so nothing may make Android replace its native object: a paint takes
+  the pointer and a moment later a reference, and a replacement in between ends the process in `drawGlyphs`. Since
+  Android 12 a `BitmapShader` without a filter mode is replaced when a paint's filter flag differs from the last one's,
+  and in a `ComposeShader` on every use.
   `crates/nsh-platform-android/tests/java/com/longbridge/nsh/TextRenderingTest.java` checks it on a device.
 - **Android, an input's line height**: `EditText` lays lines out as tall as the font's, and `setLineSpacing` adds the
   rest below each line but the last. `InputBox` puts half above the first, and where the line height is under the

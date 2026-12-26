@@ -761,7 +761,7 @@ impl InputState {
     /// do. Called before they are laid out, as GTK sets their Pango contexts
     /// up again with their style.
     pub(crate) fn draw_as_text(&self) {
-        let language = self.config.borrow().locale.map(crate::text::language);
+        let language = crate::text::widget_language(self.config.borrow().locale);
         self.draw_as_text_in(language.as_ref());
     }
 
@@ -1326,7 +1326,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
             view.set_direction(direction);
         }
     }
-    let language = config.locale.map(crate::text::language);
+    let language = crate::text::widget_language(config.locale);
     if input.draw_as_text_in(language.as_ref()) {
         editor.widget().queue_resize();
         input.placeholder.queue_resize();
@@ -1335,7 +1335,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
         input
             .lines
             .borrow_mut()
-            .configure(view, &config.style, language);
+            .configure(view, &config.style, config.locale);
     }
     let label = &input.placeholder;
     label.set_label(&config.placeholder);
@@ -1449,7 +1449,7 @@ fn place(view: &NshView, input: &InputState) {
         return;
     }
     let config = input.config.borrow();
-    let font = crate::text::main_font_description(&config.style);
+    let font = crate::text::main_font_description(&config.style, config.locale);
     let label = &input.placeholder;
     let (left, top) = (content.origin.x, content.origin.y.0);
     let (width, height) = (content.size.width, content.size.height.0);
@@ -1584,7 +1584,7 @@ struct LineBoxes {
         gtk::TextView,
         gtk::pango::FontDescription,
         i32,
-        Option<gtk::pango::Language>,
+        Option<nsh_core::platform::Locale>,
     )>,
     /// The main font's ascent and height.
     main: (f32, f32),
@@ -1603,9 +1603,9 @@ impl LineBoxes {
         &mut self,
         view: &gtk::TextView,
         style: &ResolvedTextStyle,
-        language: Option<gtk::pango::Language>,
+        language: Option<nsh_core::platform::Locale>,
     ) {
-        let font = crate::text::main_font_description(style);
+        let font = crate::text::main_font_description(style, language);
         let height = style.line_height.0.round() as i32;
         let measured = (view.clone(), font, height, language);
         if self.measured.as_ref() == Some(&measured) {
@@ -1946,7 +1946,10 @@ fn css(config: &InputConfig, factor: Option<f32>) -> String {
     let css_color = |c| crate::decor::rgba(c).to_str().to_string();
     let color = css_color(s.color);
     let mut font = String::new();
-    if let Some(families) = s.font_family.and_then(|f| css_families(&f.name())) {
+    // The desktop's UI font is GTK's without one (`gtk-font-name`).
+    if s.font_family.is_some() {
+        let desc = crate::text::main_font_description(s, config.locale);
+        let families = css_families(&desc.family().unwrap_or_default());
         let _ = write!(font, "font-family: {families}; ");
     }
     let _ = write!(
@@ -2020,22 +2023,13 @@ fn css(config: &InputConfig, factor: Option<f32>) -> String {
     css
 }
 
-/// A `fontFamily` as a CSS family list, with the names [`crate::text`]
-/// maps; `None` for the desktop's UI font, which GTK widgets use without
-/// one (`gtk-font-name`).
-fn css_families(name: &str) -> Option<String> {
-    let families: Vec<String> = name
-        .split(',')
-        .map(|f| f.trim().trim_matches(['"', '\'']))
-        .filter(|f| !f.is_empty())
-        .filter_map(|f| match f {
-            "system-ui" | "sans-serif" | "ui-sans-serif" => None,
-            "ui-monospace" | "monospace" => Some("monospace".to_owned()),
-            "ui-serif" | "serif" => Some("serif".to_owned()),
-            f => Some(format!("\"{}\"", f.replace(['"', '\\'], ""))),
-        })
-        .collect();
-    (!families.is_empty()).then(|| families.join(", "))
+/// A Pango family list as CSS has it.
+fn css_families(families: &str) -> String {
+    let quoted = families.split(',').map(|family| {
+        let family = family.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{family}\"")
+    });
+    quoted.collect::<Vec<_>>().join(", ")
 }
 
 /// The text input `view` holds now (`None`: it is no input).
@@ -2491,6 +2485,109 @@ mod tests {
         });
     }
 
+    /// A field and its placeholder draw what their font lacks in the fonts
+    /// the text engine has for their language, with the app's fonts.
+    #[test]
+    fn a_field_falls_back_as_text_does() {
+        use nsh_core::{MountItem, ROOT_ID, TextEngine, ViewKind};
+
+        use crate::{
+            gtk_test::{apply, frame, run, show, surface, view, wait_until},
+            text::{PangoTextEngine, font_face, ui_family},
+        };
+
+        run(|| {
+            let engine = PangoTextEngine::new(ui_family());
+            engine
+                .register_font(include_bytes!(
+                    "../../nsh-platform-web/tests/fonts/AdwaitaSans-Var-Subset.ttf"
+                ))
+                .unwrap();
+            for multiline in [false, true] {
+                let surface = surface();
+                let create = |config: &InputConfig| {
+                    [
+                        MountItem::Create {
+                            id: 2,
+                            kind: ViewKind::Input,
+                        },
+                        MountItem::Insert {
+                            parent: ROOT_ID,
+                            child: 2,
+                            before: None,
+                        },
+                        MountItem::Frame {
+                            id: 2,
+                            frame: frame(0.0, 0.0, 160.0, 32.0),
+                        },
+                        MountItem::Input {
+                            id: 2,
+                            config: Box::new(config.clone()),
+                        },
+                    ]
+                };
+                let mut cfg = InputConfig {
+                    multiline,
+                    // Shown, or it has no style.
+                    placeholder: "H".into(),
+                    ..Default::default()
+                };
+                apply(&surface, &create(&cfg));
+                let field = view(&surface, 2);
+                let window = show(&surface);
+                for (tag, c) in [
+                    ("zh-Hans", '\u{6c38}'),
+                    ("zh-Hant", '\u{6c38}'),
+                    ("zh-HK", '\u{6c38}'),
+                    ("ja", '\u{3042}'),
+                    ("ko", '\u{d55c}'),
+                ] {
+                    for font_weight in [400, 500, 600, 700] {
+                        for family in [
+                            None,
+                            Some("'Adwaita Sans', sans-serif"),
+                            Some("'Adwaita Sans'"),
+                            Some("ui-cjk, 'Adwaita Sans', sans-serif"),
+                        ] {
+                            cfg.locale = nsh_core::platform::Locale::parse(tag);
+                            cfg.style.font_weight = font_weight;
+                            cfg.style.font_family = family.map(nsh_core::FontFamily::new);
+                            config(&surface, &field, &cfg);
+                            let input = field.state().input.clone().unwrap();
+                            let editor = input.editor.borrow().widget();
+                            for s in ["H".to_owned(), c.to_string()] {
+                                let mut text = nsh_core::AttributedText::default();
+                                text.push(&s, cfg.style);
+                                text.locale = cfg.locale;
+                                // None: no font has it.
+                                let Some(expected) = engine.faces(&text).first().copied() else {
+                                    continue;
+                                };
+                                for widget in [&editor, input.placeholder.upcast_ref()] {
+                                    let drawn = || {
+                                        let layout = widget.create_pango_layout(Some(&s));
+                                        let line = layout.line_readonly(0)?;
+                                        let run = line.runs().into_iter().next()?;
+                                        font_face(&run.item().analysis().font())
+                                    };
+                                    // Its style is the new one from the next
+                                    // frame on.
+                                    assert!(
+                                        wait_until(|| drawn() == Some(expected.face)),
+                                        "{s} {tag} {font_weight} {family:?}, {multiline}: \
+                                         {:?}, not {expected:?}",
+                                        drawn()
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                window.destroy();
+            }
+        });
+    }
+
     /// A fallback font in a line (CJK here) leaves the line's height and
     /// baseline as they are, typed or composed.
     #[test]
@@ -2512,7 +2609,7 @@ mod tests {
                 crate::gtk_test::wait_until(|| view.height() > 0);
                 let mut lines = LineBoxes::default();
                 lines.configure(&view, &style, None);
-                let font = crate::text::main_font_description(&style);
+                let font = crate::text::main_font_description(&style, None);
                 let buffer = view.buffer();
                 let mut set = |text: &str| {
                     buffer.set_text(text);
@@ -2693,12 +2790,8 @@ mod tests {
 
     #[test]
     fn families() {
-        assert_eq!(css_families("system-ui"), None);
-        assert_eq!(css_families("ui-monospace").as_deref(), Some("monospace"));
-        assert_eq!(
-            css_families("Inter, 'Noto Sans', serif").as_deref(),
-            Some("\"Inter\", \"Noto Sans\", serif")
-        );
+        assert_eq!(css_families("Inter,serif"), r#""Inter", "serif""#);
+        assert_eq!(css_families(r#"A\B,A"B"#), r#""A\\B", "A\"B""#);
     }
 
     #[test]
@@ -2977,13 +3070,9 @@ mod tests {
 
             cfg.locale = None;
             config(&surface, &field, &cfg);
-            assert_ne!(
-                text.pango_context()
-                    .language()
-                    .map(|l| l.to_string())
-                    .as_deref(),
-                Some("ja")
-            );
+            // The user's own, which may be Japanese.
+            let own = crate::text::widget_language(None);
+            assert_eq!(text.pango_context().language(), own);
         });
     }
 }

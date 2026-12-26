@@ -756,6 +756,30 @@ impl<M: TextEngine> Core<M> {
         self.needs_layout = true;
     }
 
+    /// The text style of input `key`: one font for all of it, the one the
+    /// app has for text beside other scripts.
+    pub(super) fn input_style(&self, key: Key) -> ResolvedTextStyle {
+        let node = &self.nodes[key as usize];
+        let style = scaled(
+            self.inherited_text_style(key).inherit(&node.text_style),
+            node.rare().paragraph.font_multiplier(self.font_scale),
+        );
+        let draw = |text: &AttributedText| self.text_engine.rasterize(text);
+        let faces = |text: &AttributedText| self.text_engine.faces(text);
+        crate::text::ScriptFonts {
+            theme: None,
+            app: self
+                .block_fonts
+                .is_some()
+                .then(|| {
+                    let probe = crate::FontProbe::new(&draw, &faces);
+                    self.app_fonts(Some(self.block_language(None)), probe)
+                })
+                .flatten(),
+        }
+        .style(crate::TextScript::Other, style)
+    }
+
     /// `content` in the text style of input `key`, as it is measured.
     pub(super) fn input_text(&self, key: Key, content: &str, placeholder: bool) -> AttributedText {
         let node = &self.nodes[key as usize];
@@ -765,10 +789,7 @@ impl<M: TextEngine> Core<M> {
             locale: Some(self.components.shaping_locale),
             ..AttributedText::default()
         };
-        let mut style = scaled(
-            self.inherited_text_style(key).inherit(&node.text_style),
-            node.rare().paragraph.font_multiplier(self.font_scale),
-        );
+        let mut style = self.input_style(key);
         if !placeholder && !self.text_engine.supports_input_font_features() {
             style.font_feature_settings = Default::default();
         }

@@ -38,9 +38,12 @@ use std::{
 };
 
 use nsh_core::{
-    Affinity, AttributedText, Bounds, Color, DecorationStyle, EllipsizeMode, EventKind, FontFamily,
-    Points, ResolvedTextStyle, Size, TextAlign, TextEngine, TextLayout, TextLine, TextPosition,
-    TextSpan, geometry::px,
+    Affinity, AttributedText, Bounds, Color, DecorationStyle, EllipsizeMode, EventKind, FontFace,
+    FontFamily, Points, ResolvedTextStyle, Size, TextAlign, TextEngine, TextFace, TextLayout,
+    TextLine, TextPosition, TextSpan,
+    geometry::px,
+    platform::{Languages, Locale},
+    script::{cjk_sample, is_chinese_or_japanese},
 };
 use rustc_hash::FxHashMap;
 use windows::{
@@ -64,11 +67,13 @@ use windows::{
                 DWRITE_BREAK_CONDITION, DWRITE_BREAK_CONDITION_NEUTRAL,
                 DWRITE_FONT_AXIS_TAG_WEIGHT, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FEATURE,
                 DWRITE_FONT_FEATURE_TAG, DWRITE_FONT_METRICS, DWRITE_FONT_METRICS1,
+                DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_OBLIQUE,
                 DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_GLYPH_OFFSET,
                 DWRITE_GLYPH_RUN, DWRITE_GLYPH_RUN_DESCRIPTION, DWRITE_GRID_FIT_MODE_DEFAULT,
                 DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED,
-                DWRITE_HIT_TEST_METRICS, DWRITE_INLINE_OBJECT_METRICS, DWRITE_LINE_METRICS,
+                DWRITE_HIT_TEST_METRICS, DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME,
+                DWRITE_INLINE_OBJECT_METRICS, DWRITE_LINE_METRICS,
                 DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_MATRIX, DWRITE_MEASURING_MODE,
                 DWRITE_MEASURING_MODE_NATURAL, DWRITE_OVERHANG_METRICS, DWRITE_PIXEL_GEOMETRY_FLAT,
                 DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
@@ -83,7 +88,7 @@ use windows::{
                 DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_NO_WRAP,
                 IDWriteFactory2, IDWriteFactory5, IDWriteFont, IDWriteFontCollection,
                 IDWriteFontCollection1, IDWriteFontFace, IDWriteFontFace1, IDWriteFontFace2,
-                IDWriteFontFace5, IDWriteFontFallback, IDWriteFontFile,
+                IDWriteFontFace3, IDWriteFontFace5, IDWriteFontFallback, IDWriteFontFile,
                 IDWriteInMemoryFontFileLoader, IDWriteInlineObject, IDWriteInlineObject_Impl,
                 IDWriteNumberSubstitution, IDWritePixelSnapping_Impl, IDWriteRenderingParams,
                 IDWriteRenderingParams1, IDWriteRenderingParams2, IDWriteTextAnalysisSource,
@@ -299,25 +304,53 @@ pub(crate) fn ui_family() -> Arc<str> {
     }
 }
 
+/// The user's languages, most preferred first.
+fn user_languages() -> &'static Languages {
+    static LANGUAGES: OnceLock<Languages> = OnceLock::new();
+    LANGUAGES.get_or_init(|| crate::system::preferred_languages(Locale::EN_US))
+}
+
+/// Whether `locale` is a language DirectWrite has fonts of its own for
+/// among those that write ideographs.
+fn is_cjk_language(locale: Locale) -> bool {
+    matches!(locale.language(), "zh" | "ja" | "ko")
+}
+
+/// The language whose forms ideographs take in text in `locale`: its own if
+/// it writes them, else the first of the `user`'s that does. `None`: it is
+/// the system's to say.
+fn cjk_language(locale: Option<Locale>, user: &Languages) -> Option<Locale> {
+    locale
+        .into_iter()
+        .chain(user.iter())
+        .find(|l| is_cjk_language(*l))
+}
+
 /// The families a `fontFamily` value names, in order: CSS generic and
 /// system names map to Windows' fonts, a comma-separated stack stays a
 /// list (DirectWrite takes one family: the first installed one is used).
-fn family_names(name: &str, ui: &str) -> Vec<String> {
+/// `ui` is the family of `system-ui` and `cjk` that of `ui-cjk`, which is
+/// left out when the system has none.
+fn family_names(
+    name: &str,
+    ui: impl Fn() -> String,
+    cjk: impl Fn() -> Option<String>,
+) -> Vec<String> {
     let mut out = Vec::new();
     use nsh_core::FamilyName;
     nsh_core::for_each_font_family(name, |family| {
-        let family = match family {
-            FamilyName::Monospace => "Consolas",
-            FamilyName::Serif => "Times New Roman",
-            FamilyName::Named("cursive") => "Comic Sans MS",
-            FamilyName::Named("fantasy") => "Impact",
-            FamilyName::Named(f) => f,
-            _ => ui,
-        };
-        out.push(family.to_owned());
+        out.extend(match family {
+            FamilyName::Monospace => Some("Consolas".to_owned()),
+            FamilyName::Serif => Some("Times New Roman".to_owned()),
+            FamilyName::Named("cursive") => Some("Comic Sans MS".to_owned()),
+            FamilyName::Named("fantasy") => Some("Impact".to_owned()),
+            FamilyName::Named(f) => Some(f.to_owned()),
+            FamilyName::Cjk => cjk(),
+            _ => Some(ui()),
+        });
     });
     if out.is_empty() {
-        out.push(ui.to_owned());
+        out.push(ui());
     }
     out
 }
@@ -355,13 +388,6 @@ impl Variable {
             let variable = face.cast::<IDWriteFontFace5>().ok()?.HasVariations();
             variable.as_bool().then_some(Variable(face))
         }
-    }
-
-    /// Whether it has a glyph for `c`.
-    fn has(&self, c: char) -> bool {
-        let (c, mut glyph) = (u32::from(c), 0u16);
-        // SAFETY: a COM call on a live face with one character and one glyph.
-        unsafe { self.0.GetGlyphIndices(&c, 1, &mut glyph) }.is_ok() && glyph != 0
     }
 
     /// Its face at exactly `weight`.
@@ -438,6 +464,13 @@ impl Variable {
             set(from, end as u32);
         }
     }
+}
+
+/// Whether `face` has a glyph for `cp`.
+fn face_has_char(face: &IDWriteFontFace, cp: u32) -> bool {
+    let mut glyph = 0u16;
+    // SAFETY: a COM call on a live face with one character and one glyph.
+    unsafe { face.GetGlyphIndices(&cp, 1, &mut glyph) }.is_ok() && glyph != 0
 }
 
 /// Whether `cp` belongs to the character before it: a combining mark, a
@@ -836,40 +869,6 @@ thread_local! {
     static PRESENTATION_FONTS: RefCell<Option<Option<PresentationFonts>>> = const { RefCell::new(None) };
 }
 
-/// Checks whether the first font in `family`'s stack (primary + explicit
-/// fallbacks) that contains `cp` is a non-color font.
-fn family_stack_has_non_color_glyph(
-    system: Option<&IDWriteFontCollection>,
-    custom: Option<&IDWriteFontCollection>,
-    ui: &str,
-    family: Option<&str>,
-    weight: u16,
-    italic: bool,
-    cp: u32,
-) -> bool {
-    let names = match family {
-        Some(f) => family_names(f, ui),
-        None => vec![ui.to_owned()],
-    };
-    let find = |name: &str| -> Option<IDWriteFont> {
-        if let Some(c) = custom
-            && let Some(font) = find_matching_font(c, name, weight, italic)
-        {
-            return Some(font);
-        }
-        find_matching_font(system?, name, weight, italic)
-    };
-    for name in &names {
-        let Some(font) = find(name).or_else(|| alias(name).and_then(find)) else {
-            continue;
-        };
-        if font_has_char(&font, cp) {
-            return !is_font_color(&font);
-        }
-    }
-    false
-}
-
 /// Applies Unicode emoji/text variation selectors (`U+FE0E` / `U+FE0F`) to a
 /// DirectWrite `IDWriteTextLayout`.
 ///
@@ -975,45 +974,23 @@ pub(crate) fn apply_variation_selectors_for_family(
     family: Option<&str>,
     weight: u16,
     italic: bool,
+    locale: Option<Locale>,
 ) {
     if !units.iter().any(|&u| u == VS_TEXT || u == VS_EMOJI) {
         return;
     }
-    thread_local! {
-        static UI: Arc<str> = ui_family();
-    }
-    let ui = UI.with(Arc::clone);
-    let factory = crate::gfx::dwrite();
     let custom = custom_collection();
-    let mut system = None;
-    // SAFETY: COM call with a local out value.
-    let _ = unsafe { factory.GetSystemFontCollection(&mut system, false) };
-    apply_variation_selectors(layout, units, custom.is_some(), |_, cp| {
-        family_stack_has_non_color_glyph(
-            system.as_ref(),
-            custom.as_ref(),
-            &ui,
-            family,
-            weight,
-            italic,
-            cp,
-        )
+    let query = FontQuery {
+        family,
+        weight,
+        italic,
+        locale,
+    };
+    SYSTEM_FONTS.with(|system| {
+        apply_variation_selectors(layout, units, custom.is_some(), |_, cp| {
+            system.has_non_color_glyph(custom.as_ref(), &query, cp)
+        });
     });
-}
-
-/// The metrics of the font of `collection` named `name` nearest to
-/// `weight` and `italic`, if the collection has the family.
-fn find_font(
-    collection: &IDWriteFontCollection,
-    name: &str,
-    weight: u16,
-    italic: bool,
-) -> Option<(Metrics, Option<Variable>)> {
-    let font = find_matching_font(collection, name, weight, italic)?;
-    let mut m = DWRITE_FONT_METRICS::default();
-    // SAFETY: COM call on a live font with a local out value.
-    unsafe { font.GetMetrics(&mut m) };
-    Some((Metrics::of(&m), Variable::of(&font)))
 }
 
 /// A `fontFamily` list resolved for a text input (`<Input>`).
@@ -1029,14 +1006,30 @@ pub(crate) struct ResolvedFamily {
     pub(crate) variable: Option<Variable>,
 }
 
-/// Builds a DirectWrite fallback chain over `families` followed by the
-/// system's fallback (`None` when `families` is empty).
+/// A family text is set in, with the other families of its `fontFamily`
+/// list the system or the app has: a name, and whether it is a registered
+/// font (in [`custom_collection`]). A character the first lacks is taken
+/// from the others, in order, before the system's fallback.
+#[derive(Debug, PartialEq, Eq)]
+struct Stack {
+    name: HSTRING,
+    others: Vec<(HSTRING, bool)>,
+}
+
+/// The fallback of a layout set in the families of `stacks`: each takes the
+/// characters it lacks from its own list, then from the system's fallback
+/// (`None`: the system's alone). Two stacks that start with one family have
+/// the list of the first.
 fn build_fallback(
     factory: &IDWriteFactory2,
-    families: &[(HSTRING, bool)],
+    stacks: &[Rc<Stack>],
     custom: Option<&IDWriteFontCollection>,
 ) -> Option<IDWriteFontFallback> {
-    if families.is_empty() {
+    let first = stacks.first()?;
+    // One list for all of them needs no telling apart.
+    let same = stacks.iter().all(|s| s.others == first.others);
+    let stacks = if same { &stacks[..1] } else { stacks };
+    if stacks.iter().all(|s| s.others.is_empty()) {
         return None;
     }
     let everything = [DWRITE_UNICODE_RANGE {
@@ -1046,19 +1039,19 @@ fn build_fallback(
     // SAFETY: COM calls on live objects; the names outlive the calls.
     unsafe {
         let builder = factory.CreateFontFallbackBuilder().ok()?;
-        for (name, registered) in families {
-            let names = [name.as_ptr()];
-            let collection = if *registered { custom } else { None };
-            builder
-                .AddMapping(
-                    &everything,
-                    &names,
-                    collection,
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                    1.0,
-                )
-                .ok()?;
+        for stack in stacks {
+            let base = if same {
+                PCWSTR::null()
+            } else {
+                PCWSTR(stack.name.as_ptr())
+            };
+            for (name, registered) in &stack.others {
+                let names = [name.as_ptr()];
+                let collection = if *registered { custom } else { None };
+                builder
+                    .AddMapping(&everything, &names, collection, PCWSTR::null(), base, 1.0)
+                    .ok()?;
+            }
         }
         if let Ok(system) = factory.GetSystemFontFallback() {
             let _ = builder.AddMappings(&system);
@@ -1067,58 +1060,225 @@ fn build_fallback(
     }
 }
 
-/// Resolves a `fontFamily` stack (with CSS generics, Apple-platform aliases,
-/// app-registered custom fonts, and system fonts) using the same rules as
-/// [`DWriteTextEngine`].
-pub(crate) fn resolve_family(family: Option<&str>, weight: u16, italic: bool) -> ResolvedFamily {
-    thread_local! {
-        static UI: Arc<str> = ui_family();
+/// The font a style asks for: its `fontFamily` (`None`: the system's UI
+/// font), weight and slant, and the language of its text.
+#[derive(Clone, Copy)]
+struct FontQuery<'a> {
+    family: Option<&'a str>,
+    weight: u16,
+    italic: bool,
+    locale: Option<Locale>,
+}
+
+/// The system's fonts, and what decides which of them `system-ui` and
+/// `ui-cjk` are.
+struct SystemFonts {
+    collection: Option<IDWriteFontCollection>,
+    /// The family of the UI font.
+    ui: Arc<str>,
+    /// The user's languages, most preferred first.
+    languages: Languages,
+}
+
+thread_local! {
+    static SYSTEM_FONTS: SystemFonts = SystemFonts::new(ui_family());
+}
+
+impl SystemFonts {
+    fn new(ui: Arc<str>) -> Self {
+        let mut collection = None;
+        // SAFETY: a COM call with a local out value.
+        let _ = unsafe { crate::gfx::dwrite().GetSystemFontCollection(&mut collection, false) };
+        SystemFonts {
+            collection,
+            ui,
+            languages: *user_languages(),
+        }
     }
-    let ui = UI.with(Arc::clone);
-    let factory = crate::gfx::dwrite();
-    let custom = custom_collection();
-    let mut system = None;
-    // SAFETY: a COM call with a local out value.
-    let _ = unsafe { factory.GetSystemFontCollection(&mut system, false) };
-    let names = match family {
-        Some(name) => family_names(name, &ui),
-        None => vec![ui.to_string()],
-    };
-    let find = |name: &str| -> Option<(String, bool)> {
-        if let Some(c) = &custom
-            && find_matching_font(c, name, weight, italic).is_some()
+
+    /// The families `query` names, in order.
+    fn names(&self, query: &FontQuery<'_>) -> Vec<String> {
+        let ui = || self.ui_family(query);
+        match query.family {
+            Some(name) => family_names(name, ui, || self.cjk_family(query)),
+            None => vec![ui()],
+        }
+    }
+
+    /// The family of `system-ui`: the UI font. A Chinese, Japanese or Korean
+    /// Windows has one with the ideographs of its own language, so text in
+    /// another of those languages is in the font Windows has for that one,
+    /// which is the UI font of a Windows in it.
+    fn ui_family(&self, query: &FontQuery<'_>) -> String {
+        let foreign = query
+            .locale
+            .filter(|l| is_cjk_language(*l) && self.ui_has_ideographs(query))
+            .filter(|l| !self.ui_is_for(*l, query))
+            .and_then(|l| self.fallback_family(Some(l), query));
+        foreign.unwrap_or_else(|| self.ui.to_string())
+    }
+
+    /// The family of `ui-cjk`: the one ideographs are in beside the UI font.
+    fn cjk_family(&self, query: &FontQuery<'_>) -> Option<String> {
+        let language = cjk_language(query.locale, &self.languages);
+        if language.is_some_and(|l| self.ui_has_ideographs(query) && self.ui_is_for(l, query)) {
+            return Some(self.ui.to_string());
+        }
+        self.fallback_family(language.or(query.locale), query)
+    }
+
+    fn ui_has_ideographs(&self, query: &FontQuery<'_>) -> bool {
+        self.collection
+            .as_ref()
+            .and_then(|c| find_matching_font(c, &self.ui, query.weight, query.italic))
+            .is_some_and(|font| font_has_char(&font, cjk_sample(Locale::EN_US).into()))
+    }
+
+    /// Whether the ideographs of the UI font are those of `language`:
+    /// Windows picks the font by the user's display language, and has one
+    /// font for some languages (Taiwan's and Hong Kong's Chinese).
+    fn ui_is_for(&self, language: Locale, query: &FontQuery<'_>) -> bool {
+        let own = self.languages.first();
+        is_cjk_language(own)
+            && (own == language
+                || self.fallback_family(Some(own), query)
+                    == self.fallback_family(Some(language), query))
+    }
+
+    /// The family the system's fallback has for Chinese, Japanese or Korean
+    /// text in `language` (`None`: its default) beside a font without any.
+    fn fallback_family(&self, language: Option<Locale>, query: &FontQuery<'_>) -> Option<String> {
+        let sample = cjk_sample(language.unwrap_or_default());
+        let source = FallbackSource {
+            text: sample.encode_utf16(&mut [0; 2]).to_vec(),
+            locale: locale_name(language),
+            cjk_locale: None,
+        };
+        let len = source.text.len() as u32;
+        let source: IDWriteTextAnalysisSource = source.into();
+        let (mut mapped, mut font, mut scale) = (0u32, None, 1.0f32);
+        // SAFETY: COM calls on live objects with local out values; the source
+        // holds its text for the call.
+        unsafe {
+            crate::gfx::dwrite()
+                .GetSystemFontFallback()
+                .ok()?
+                .MapCharacters(
+                    &source,
+                    0,
+                    len,
+                    self.collection.as_ref(),
+                    PCWSTR::null(),
+                    DWRITE_FONT_WEIGHT(i32::from(query.weight)),
+                    font_style(query.italic),
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    &mut mapped,
+                    &mut font,
+                    &mut scale,
+                )
+                .ok()?;
+        }
+        dwrite_family_name(&font.filter(|f| font_has_char(f, sample.into()))?)
+    }
+
+    /// The font of the family `name`, registered (then `true`) or the
+    /// system's.
+    fn find(
+        &self,
+        custom: Option<&IDWriteFontCollection>,
+        name: &str,
+        query: &FontQuery<'_>,
+    ) -> Option<(IDWriteFont, bool)> {
+        let find = |c| find_matching_font(c, name, query.weight, query.italic);
+        if let Some(font) = custom.and_then(find) {
+            return Some((font, true));
+        }
+        Some((find(self.collection.as_ref()?)?, false))
+    }
+
+    /// The installed (or registered) family `query` is set in.
+    fn resolve(&self, custom: Option<&IDWriteFontCollection>, query: &FontQuery<'_>) -> Face {
+        let names = self.names(query);
+        let find = |name: &str| {
+            let (font, registered) = self.find(custom, name, query)?;
+            Some((HSTRING::from(name), registered, font))
+        };
+        let found = names
+            .iter()
+            .find_map(|n| find(n))
+            .or_else(|| names.iter().find_map(|n| alias(n).and_then(find)))
+            .or_else(|| find(&self.ui_family(query)));
+        let Some((name, custom, font)) = found else {
+            return Face {
+                stack: Rc::new(Stack {
+                    name: (&*self.ui).into(),
+                    others: Vec::new(),
+                }),
+                custom: false,
+                metrics: DEFAULT_METRICS,
+                variable: None,
+            };
+        };
+        // The list's other families the system has, in order.
+        let mut others: Vec<(HSTRING, bool)> = Vec::new();
+        for (other, registered, _) in names
+            .iter()
+            .filter_map(|n| find(n).or_else(|| alias(n).and_then(find)))
         {
-            return Some((name.to_owned(), true));
+            if other != name && !others.iter().any(|(n, _)| *n == other) {
+                others.push((other, registered));
+            }
         }
-        find_matching_font(system.as_ref()?, name, weight, italic)?;
-        Some((name.to_owned(), false))
-    };
-    let (primary, is_custom) = names
-        .iter()
-        .find_map(|n| find(n))
-        .or_else(|| names.iter().find_map(|n| alias(n).and_then(find)))
-        .unwrap_or_else(|| (ui.to_string(), false));
-    let primary_h = HSTRING::from(&primary);
-    let mut others: Vec<(HSTRING, bool)> = Vec::new();
-    for (found, registered) in names
-        .iter()
-        .filter_map(|n| find(n).or_else(|| alias(n).and_then(find)))
-    {
-        let h = HSTRING::from(&found);
-        if h != primary_h && !others.iter().any(|(n, _)| *n == h) {
-            others.push((h, registered));
+        let mut metrics = DWRITE_FONT_METRICS::default();
+        // SAFETY: COM call on a live font with a local out value.
+        unsafe { font.GetMetrics(&mut metrics) };
+        Face {
+            stack: Rc::new(Stack { name, others }),
+            custom,
+            metrics: Metrics::of(&metrics),
+            variable: Variable::of(&font),
         }
     }
-    let fallback = build_fallback(&factory, &others, custom.as_ref());
-    let variable = if is_custom { &custom } else { &system }
-        .as_ref()
-        .and_then(|c| find_matching_font(c, &primary, weight, italic))
-        .and_then(|font| Variable::of(&font));
+
+    /// Checks whether the first font in `query`'s stack (primary + explicit
+    /// fallbacks) that contains `cp` is a non-color font.
+    fn has_non_color_glyph(
+        &self,
+        custom: Option<&IDWriteFontCollection>,
+        query: &FontQuery<'_>,
+        cp: u32,
+    ) -> bool {
+        let find = |name: &str| self.find(custom, name, query);
+        self.names(query)
+            .iter()
+            .filter_map(|name| find(name).or_else(|| alias(name).and_then(find)))
+            .find(|(font, _)| font_has_char(font, cp))
+            .is_some_and(|(font, _)| !is_font_color(&font))
+    }
+}
+
+/// Resolves a `fontFamily` stack (with CSS generics, Apple-platform aliases,
+/// app-registered custom fonts, and system fonts) for text in `locale`, as
+/// [`DWriteTextEngine`] does.
+pub(crate) fn resolve_family(
+    family: Option<&str>,
+    weight: u16,
+    italic: bool,
+    locale: Option<Locale>,
+) -> ResolvedFamily {
+    let custom = custom_collection();
+    let query = FontQuery {
+        family,
+        weight,
+        italic,
+        locale,
+    };
+    let face = SYSTEM_FONTS.with(|system| system.resolve(custom.as_ref(), &query));
     ResolvedFamily {
-        name: primary_h,
-        collection: if is_custom { custom } else { None },
-        fallback,
-        variable,
+        name: face.stack.name.clone(),
+        fallback: build_fallback(&crate::gfx::dwrite(), &[face.stack], custom.as_ref()),
+        collection: if face.custom { custom } else { None },
+        variable: face.variable,
     }
 }
 
@@ -1151,13 +1311,77 @@ fn dwrite_family_name(font: &IDWriteFont) -> Option<String> {
     }
 }
 
-/// Text for DirectWrite's font fallback ([`FieldFonts::first`]): one
-/// left-to-right paragraph in one locale.
+/// `locale` as DirectWrite takes it: NUL-terminated, empty for none.
+fn locale_name(locale: Option<Locale>) -> Vec<u16> {
+    let name = locale.as_ref().map_or("", Locale::as_str);
+    name.encode_utf16().chain([0]).collect()
+}
+
+/// Whether the character at `at` is of Chinese or Japanese text, and where
+/// the characters after it that are as it is end.
+fn ideograph_run(units: &[u16], at: usize) -> (bool, usize) {
+    let mut run = None;
+    let mut end = at;
+    while end < units.len() {
+        let (next, cp) = decode_next_scalar(units, end).unwrap_or((end + 1, 0));
+        let is = char::from_u32(cp).is_some_and(is_chinese_or_japanese);
+        // A mark goes with the character it is on.
+        if *run.get_or_insert(is) != is && !joins_cluster(cp) {
+            break;
+        }
+        end = next;
+    }
+    (run.unwrap_or(false), end)
+}
+
+/// Has the ideographs of `units`, the text of `layout` in `locale`, drawn as
+/// for the first of the `user`'s languages that writes them when `locale`
+/// does not: DirectWrite has one font for them in any other language,
+/// whatever the user reads.
+fn set_ideographs_language(
+    layout: &IDWriteTextLayout,
+    units: &[u16],
+    locale: Option<Locale>,
+    user: &Languages,
+) {
+    // The first ideographs of Unicode (or half of a pair).
+    const FIRST: u16 = 0x2E80;
+    if locale.is_some_and(is_cjk_language) || units.iter().all(|&u| u < FIRST) {
+        return;
+    }
+    let Some(language) = cjk_language(None, user) else {
+        return;
+    };
+    let name = HSTRING::from(language.as_str());
+    let mut at = 0;
+    while at < units.len() {
+        let (is, end) = ideograph_run(units, at);
+        if is {
+            // SAFETY: a COM call on a live layout with a range of its text.
+            let _ = unsafe { layout.SetLocaleName(&name, range(at as u32, end as u32)) };
+        }
+        at = end;
+    }
+}
+
+/// [`set_ideographs_language`] with the languages of this computer's user,
+/// for a layout that is not a [`DWriteTextEngine`]'s.
+pub(crate) fn set_user_ideographs(
+    layout: &IDWriteTextLayout,
+    units: &[u16],
+    locale: Option<Locale>,
+) {
+    set_ideographs_language(layout, units, locale, user_languages());
+}
+
+/// Text for DirectWrite's font fallback: one left-to-right paragraph.
 #[implement(IDWriteTextAnalysisSource)]
 struct FallbackSource {
     text: Vec<u16>,
-    /// NUL-terminated.
+    /// Its language ([`locale_name`]).
     locale: Vec<u16>,
+    /// The language of its ideographs, if they have another.
+    cjk_locale: Option<Vec<u16>>,
 }
 
 impl IDWriteTextAnalysisSource_Impl for FallbackSource_Impl {
@@ -1212,10 +1436,17 @@ impl IDWriteTextAnalysisSource_Impl for FallbackSource_Impl {
         length: *mut u32,
         locale: *mut *mut u16,
     ) -> windows::core::Result<()> {
+        let (name, end) = match &self.cjk_locale {
+            Some(cjk) => match ideograph_run(&self.text, position as usize) {
+                (true, end) => (cjk, end),
+                (false, end) => (&self.locale, end),
+            },
+            None => (&self.locale, self.text.len()),
+        };
         // SAFETY: as above.
         unsafe {
-            *length = (self.text.len() as u32).saturating_sub(position);
-            *locale = self.locale.as_ptr().cast_mut();
+            *length = (end as u32).saturating_sub(position);
+            *locale = name.as_ptr().cast_mut();
         }
         Ok(())
     }
@@ -1242,14 +1473,15 @@ pub(crate) struct FieldFonts {
     fallback: Option<IDWriteFontFallback>,
     weight: u16,
     italic: bool,
-    /// NUL-terminated.
+    /// As a [`FallbackSource`] has them.
     locale: Vec<u16>,
+    cjk_locale: Option<Vec<u16>>,
 }
 
 impl Default for FieldFonts {
     /// The system's UI font.
     fn default() -> Self {
-        Self::new(&resolve_family(None, 400, false), 400, false, "")
+        Self::new(&resolve_family(None, 400, false, None), 400, false, None)
     }
 }
 
@@ -1258,7 +1490,13 @@ impl FieldFonts {
     /// asks for what is left of a paragraph after each run.
     const RUN: usize = 512;
 
-    pub(crate) fn new(family: &ResolvedFamily, weight: u16, italic: bool, locale: &str) -> Self {
+    /// The fonts of `family`, resolved for text in `locale`.
+    pub(crate) fn new(
+        family: &ResolvedFamily,
+        weight: u16,
+        italic: bool,
+        locale: Option<Locale>,
+    ) -> Self {
         let factory = crate::gfx::dwrite();
         // `MapCharacters` looks the base family up only in the collection
         // it is given: unlike a text format's, a missing one is not the
@@ -1294,7 +1532,11 @@ impl FieldFonts {
             collection,
             weight,
             italic,
-            locale: locale.encode_utf16().chain([0]).collect(),
+            cjk_locale: match locale {
+                Some(locale) if is_cjk_language(locale) => None,
+                _ => cjk_language(None, user_languages()).map(|l| locale_name(Some(l))),
+            },
+            locale: locale_name(locale),
         }
     }
 
@@ -1326,6 +1568,7 @@ impl FieldFonts {
         let source: IDWriteTextAnalysisSource = FallbackSource {
             text: text.to_vec(),
             locale: self.locale.clone(),
+            cjk_locale: self.cjk_locale.clone(),
         }
         .into();
         let (mut mapped, mut font, mut scale) = (0u32, None, 1.0f32);
@@ -1354,7 +1597,9 @@ impl FieldFonts {
         let Some(font) = font else {
             return Some((own?.clone(), mapped));
         };
+        // Another font of the family may have what this weight of it lacks.
         if let Some(own) = own
+            && decode_next_scalar(text, 0).is_some_and(|(_, cp)| face_has_char(own, cp))
             && dwrite_family_name(&font).is_some_and(|name| {
                 name.to_lowercase() == self.family.to_string_lossy().to_lowercase()
             })
@@ -1397,18 +1642,81 @@ pub(crate) fn field_face(id: u32) -> Option<IDWriteFontFace> {
 /// A `fontFamily` resolved to an installed (or registered) family.
 #[derive(Debug)]
 struct Face {
-    /// The family name DirectWrite gets.
-    name: HSTRING,
+    /// The family name DirectWrite gets, and the families after it.
+    stack: Rc<Stack>,
     /// It is a registered font (in [`custom_collection`]).
     custom: bool,
     /// Its primary font's metrics.
     metrics: Metrics,
     /// Its primary font, if that is a variable one.
     variable: Option<Variable>,
-    /// The other families of its `fontFamily` list the system has, which
-    /// characters the first lacks are taken from before the system's
-    /// fallback (`None`: the system's alone).
-    fallback: Option<IDWriteFontFallback>,
+}
+
+/// Which font `face` is, whatever its size: its PostScript name, its file and
+/// its place in it (two fonts may share a name), its axes and what is
+/// synthesized of it. `None` when DirectWrite does not say.
+fn font_face(face: &IDWriteFontFace) -> Option<FontFace> {
+    use std::fmt::Write as _;
+    let mut name = postscript_name(face).unwrap_or_default();
+    // SAFETY: COM calls on live objects with local out values; a file's key
+    // is its own, and read while the file is held.
+    unsafe {
+        let mut count = 0u32;
+        face.GetFiles(&mut count, None).ok()?;
+        let mut files: Vec<Option<IDWriteFontFile>> = vec![None; count as usize];
+        face.GetFiles(&mut count, Some(files.as_mut_ptr())).ok()?;
+        for file in files.iter().flatten() {
+            let (mut key, mut len) = (std::ptr::null_mut(), 0u32);
+            file.GetReferenceKey(&mut key, &mut len).ok()?;
+            if key.is_null() {
+                return None;
+            }
+            let key = std::slice::from_raw_parts(key.cast::<u8>(), len as usize);
+            let _ = write!(name, " {:016x}", hash(key));
+        }
+        let _ = write!(name, "#{}", face.GetIndex());
+        if let Ok(face) = face.cast::<IDWriteFontFace5>()
+            && face.HasVariations().as_bool()
+        {
+            let mut axes =
+                vec![DWRITE_FONT_AXIS_VALUE::default(); face.GetFontAxisValueCount() as usize];
+            face.GetFontAxisValues(&mut axes).ok()?;
+            for axis in axes {
+                let tag = axis.axisTag.0.to_le_bytes();
+                let _ = write!(name, " {}={}", tag.escape_ascii(), axis.value);
+            }
+        }
+        let simulations = face.GetSimulations();
+        for (simulation, called) in [
+            (DWRITE_FONT_SIMULATIONS_BOLD, " bold"),
+            (DWRITE_FONT_SIMULATIONS_OBLIQUE, " oblique"),
+        ] {
+            if simulations.0 & simulation.0 != 0 {
+                name.push_str(called);
+            }
+        }
+    }
+    Some(FontFace::new(&name))
+}
+
+fn postscript_name(face: &IDWriteFontFace) -> Option<String> {
+    let face: IDWriteFontFace3 = face.cast().ok()?;
+    let (mut names, mut exists) = (None, BOOL(0));
+    // SAFETY: COM calls on live objects with local out values and a buffer
+    // of the length asked for.
+    unsafe {
+        face.GetInformationalStrings(
+            DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME,
+            &mut names,
+            &mut exists,
+        )
+        .ok()?;
+        let names = names?;
+        let len = names.GetStringLength(0).ok()? as usize;
+        let mut name = vec![0u16; len + 1];
+        names.GetString(0, &mut name).ok()?;
+        Some(String::from_utf16_lossy(&name[..len]))
+    }
 }
 
 /// Metrics of a font a run is set in.
@@ -2300,17 +2608,21 @@ impl Prepared {
     }
 }
 
-/// What resolves a family: `(fontFamily, weight, italic)`.
-type FaceKey = (Option<FontFamily>, u16, bool);
+/// What resolves a family: `(fontFamily, weight, italic)` and the language
+/// of the text.
+type FaceKey = (Option<FontFamily>, u16, bool, Option<Locale>);
+
+/// The fallback made for the families of a layout, for the next one in them.
+type MadeFallback = (Vec<Rc<Stack>>, Option<IDWriteFontFallback>);
 
 /// The text engine of a surface (one per engine thread). Made without a
 /// window, it measures text as a surface does (headless layout checks).
 pub struct DWriteTextEngine {
     factory: IDWriteFactory2,
-    system: Option<IDWriteFontCollection>,
-    ui_family: Arc<str>,
-    /// Resolved families by `(fontFamily, weight, italic)`.
+    system: SystemFonts,
+    /// Resolved families.
     faces: RefCell<FxHashMap<FaceKey, Rc<Face>>>,
+    fallbacks: RefCell<Vec<MadeFallback>>,
     /// Fonts runs are set in, by face and size.
     fonts: RefCell<FxHashMap<(usize, u32), Arc<FontInfo>>>,
     /// Typographies by variant, explicit feature settings and whether the
@@ -2463,7 +2775,7 @@ pub(crate) fn trimming_sign(
     variable: Option<&Variable>,
 ) -> Option<IDWriteInlineObject> {
     let axes = variable
-        .filter(|font| font.has('\u{2026}'))
+        .filter(|font| face_has_char(&font.0, 0x2026))
         .and_then(|_| format.cast::<IDWriteTextFormat3>().ok());
     let set = |axis: &[DWRITE_FONT_AXIS_VALUE]| {
         if let Some(format) = &axes {
@@ -2486,15 +2798,11 @@ pub(crate) fn trimming_sign(
 impl DWriteTextEngine {
     /// An engine whose default family is `ui_family`.
     pub(crate) fn new(ui_family: Arc<str>) -> Self {
-        let factory = crate::gfx::dwrite();
-        let mut system = None;
-        // SAFETY: a COM call with a local out value.
-        let _ = unsafe { factory.GetSystemFontCollection(&mut system, false) };
         DWriteTextEngine {
-            factory,
-            system,
-            ui_family,
+            factory: crate::gfx::dwrite(),
+            system: SystemFonts::new(ui_family),
             faces: RefCell::default(),
+            fallbacks: RefCell::default(),
             fonts: RefCell::default(),
             typographies: RefCell::default(),
             custom: RefCell::new((u64::MAX, None)),
@@ -2538,11 +2846,11 @@ impl DWriteTextEngine {
         self.hot_reflow_clock.set(None);
     }
 
-    /// The height of a line in `style`, and how far down it the baseline is,
-    /// as this engine stacks lines: by its line height and its own font,
-    /// whatever font a character falls back to.
-    pub(crate) fn line_of(&self, style: &ResolvedTextStyle) -> (f32, f32) {
-        let m = self.face(style).metrics;
+    /// The height of a line in `style` of text in `locale`, and how far down
+    /// it the baseline is, as this engine stacks lines: by its line height
+    /// and its own font, whatever font a character falls back to.
+    pub(crate) fn line_of(&self, style: &ResolvedTextStyle, locale: Option<Locale>) -> (f32, f32) {
+        let m = self.face(style, locale).metrics;
         let (up, down) = SpanBox {
             start: 0,
             end: 0,
@@ -2562,89 +2870,60 @@ impl DWriteTextEngine {
             *custom = (generation, custom_collection());
             // Families resolve differently now (one may have been missing).
             self.faces.borrow_mut().clear();
+            self.fallbacks.borrow_mut().clear();
             self.hot_reflow.borrow_mut().clear();
         }
         custom.1.clone()
     }
 
-    /// The installed family `style` is set in.
-    fn face(&self, style: &ResolvedTextStyle) -> Rc<Face> {
+    /// The installed family text in `style` and `locale` is set in.
+    fn face(&self, style: &ResolvedTextStyle, locale: Option<Locale>) -> Rc<Face> {
         let custom = self.custom();
-        let key = (style.font_family, style.font_weight, style.italic);
+        let key = (style.font_family, style.font_weight, style.italic, locale);
         if let Some(face) = self.faces.borrow().get(&key) {
             return face.clone();
         }
-        let names = match style.font_family {
-            Some(f) => family_names(&f.name(), &self.ui_family),
-            None => vec![self.ui_family.to_string()],
+        let family = style.font_family.map(|f| f.name());
+        let query = FontQuery {
+            family: family.as_deref(),
+            weight: style.font_weight,
+            italic: style.italic,
+            locale,
         };
-        let (weight, italic) = (style.font_weight, style.italic);
-        let find = |name: &str| -> Option<Face> {
-            if let Some(c) = &custom
-                && let Some((metrics, variable)) = find_font(c, name, weight, italic)
-            {
-                return Some(Face {
-                    name: name.into(),
-                    custom: true,
-                    metrics,
-                    variable,
-                    fallback: None,
-                });
-            }
-            let (metrics, variable) = find_font(self.system.as_ref()?, name, weight, italic)?;
-            Some(Face {
-                name: name.into(),
-                custom: false,
-                metrics,
-                variable,
-                fallback: None,
-            })
-        };
-        let mut face = names
-            .iter()
-            .find_map(|n| find(n))
-            .or_else(|| names.iter().find_map(|n| alias(n).and_then(find)))
-            .unwrap_or_else(|| {
-                // Not installed: DirectWrite falls back per character;
-                // lines take the UI font's metrics.
-                let metrics = self
-                    .system
-                    .as_ref()
-                    .and_then(|s| find_font(s, &self.ui_family, weight, italic))
-                    .map_or(DEFAULT_METRICS, |(metrics, _)| metrics);
-                Face {
-                    name: names[0].as_str().into(),
-                    custom: false,
-                    metrics,
-                    variable: None,
-                    fallback: None,
-                }
-            });
-        // The list's other families the system has, in order.
-        let mut others: Vec<(HSTRING, bool)> = Vec::new();
-        for found in names
-            .iter()
-            .filter_map(|n| find(n).or_else(|| alias(n).and_then(find)))
-        {
-            if found.name != face.name && !others.iter().any(|(n, _)| *n == found.name) {
-                others.push((found.name, found.custom));
-            }
-        }
-        face.fallback = self.fallback(&others, custom.as_ref());
-        let face = Rc::new(face);
+        let face = Rc::new(self.system.resolve(custom.as_ref(), &query));
         self.faces.borrow_mut().insert(key, face.clone());
         face
     }
 
-    /// A fallback that takes a character from the first of `families` (a
-    /// name, and whether it is registered) that has it, then from the
-    /// system's fallback; `None` without families.
-    fn fallback(
-        &self,
-        families: &[(HSTRING, bool)],
-        custom: Option<&IDWriteFontCollection>,
-    ) -> Option<IDWriteFontFallback> {
-        build_fallback(&self.factory, families, custom)
+    /// The fallback of a layout of `t`: a layout has one, for all the
+    /// families its spans are set in ([`build_fallback`]), then that of its
+    /// strut, which only the ellipsis may be in.
+    fn fallback(&self, t: &AttributedText) -> Option<IDWriteFontFallback> {
+        let strut = t.paragraph_strut_or_first();
+        let asked = |s: &ResolvedTextStyle| (s.font_family, s.font_weight, s.italic);
+        let (mut stacks, mut last): (Vec<Rc<Stack>>, _) = (Vec::new(), None);
+        for style in t.spans.iter().map(|s| &s.style).chain([&strut]) {
+            if last.replace(asked(style)) == Some(asked(style)) {
+                continue;
+            }
+            let stack = self.face(style, t.locale).stack.clone();
+            if !stacks.iter().any(|s| s.name == stack.name) {
+                stacks.push(stack);
+            }
+        }
+        if stacks.iter().all(|s| s.others.is_empty()) {
+            return None;
+        }
+        if let Some((_, made)) = self.fallbacks.borrow().iter().find(|(s, _)| *s == stacks) {
+            return made.clone();
+        }
+        let made = build_fallback(&self.factory, &stacks, self.custom().as_ref());
+        let mut fallbacks = self.fallbacks.borrow_mut();
+        if fallbacks.len() >= 32 {
+            fallbacks.clear();
+        }
+        fallbacks.push((stacks, made.clone()));
+        made
     }
 
     fn typography(&self, style: &ResolvedTextStyle) -> Option<IDWriteTypography> {
@@ -2668,7 +2947,7 @@ impl DWriteTextEngine {
     /// The paragraph format of `t`.
     fn format(&self, t: &AttributedText, rtl: bool) -> Option<IDWriteTextFormat> {
         let base = t.paragraph_strut_or_first();
-        let face = self.face(&base);
+        let face = self.face(&base, t.locale);
         let custom = if face.custom { self.custom() } else { None };
         let locale_name = t
             .locale
@@ -2679,7 +2958,7 @@ impl DWriteTextEngine {
             let format = self
                 .factory
                 .CreateTextFormat(
-                    &face.name,
+                    &face.stack.name,
                     custom.as_ref(),
                     DWRITE_FONT_WEIGHT(i32::from(base.font_weight)),
                     font_style(base.italic),
@@ -2688,10 +2967,10 @@ impl DWriteTextEngine {
                     &locale_name,
                 )
                 .ok()?;
-            if let Some(fallback) = &face.fallback
+            if let Some(fallback) = self.fallback(t)
                 && let Ok(format1) = format.cast::<IDWriteTextFormat1>()
             {
-                let _ = format1.SetFontFallback(fallback);
+                let _ = format1.SetFontFallback(&fallback);
             }
             let (left, right) = if rtl {
                 (
@@ -2763,15 +3042,15 @@ impl DWriteTextEngine {
                 if r.length == 0 {
                     return;
                 }
-                let face = self.face(style);
-                let _ = layout.SetFontFamilyName(&face.name, r);
+                let face = self.face(style, t.locale);
+                let _ = layout.SetFontFamilyName(&face.stack.name, r);
                 // Restate the collection for every span: the range before it
                 // may have been set in the registered fonts, and a family
                 // name is only looked up in the collection in force.
                 let collection = if face.custom {
                     self.custom()
                 } else {
-                    self.system.clone()
+                    self.system.collection.clone()
                 };
                 let _ = layout.SetFontCollection(collection.as_ref(), r);
                 let _ = layout.SetFontSize(style.font_size.0.max(0.1), r);
@@ -2809,6 +3088,7 @@ impl DWriteTextEngine {
             if let Some((at, style)) = block.ellipsis {
                 apply(range(at, at + 1), &style);
             }
+            set_ideographs_language(&layout, block.text, t.locale, &self.system.languages);
             for (a, object) in t.attachments.iter().zip(block.placeholders) {
                 if let Some(at) = to_cut(block.pieces, a.index) {
                     let _ = layout.SetInlineObject(object, range(at, at + 1));
@@ -2829,16 +3109,14 @@ impl DWriteTextEngine {
                         .spans
                         .get(span_at(&t.spans, orig))
                         .map_or(&default, |s| &s.style);
-                    let fam = style.font_family.map(|f| f.name());
-                    family_stack_has_non_color_glyph(
-                        self.system.as_ref(),
-                        custom.as_ref(),
-                        &self.ui_family,
-                        fam.as_deref(),
-                        style.font_weight,
-                        style.italic,
-                        cp,
-                    )
+                    let family = style.font_family.map(|f| f.name());
+                    let query = FontQuery {
+                        family: family.as_deref(),
+                        weight: style.font_weight,
+                        italic: style.italic,
+                        locale: t.locale,
+                    };
+                    self.system.has_non_color_glyph(custom.as_ref(), &query, cp)
                 });
             }
             Some(layout)
@@ -2881,7 +3159,7 @@ impl DWriteTextEngine {
             return false;
         };
         let ellipsis_width = if p.ellipsis && p.paragraphs {
-            self.ellipsis_width(&format, &t.paragraph_strut_or_first())
+            self.ellipsis_width(&format, &t.paragraph_strut_or_first(), t.locale)
         } else {
             0.0
         };
@@ -2931,8 +3209,13 @@ impl DWriteTextEngine {
         self.configure_layout(p, &dw.layout, width)
     }
 
-    /// The width of an ellipsis in `format`, that of `style`.
-    fn ellipsis_width(&self, format: &IDWriteTextFormat, style: &ResolvedTextStyle) -> f32 {
+    /// The width of an ellipsis in `format`, that of `style` and `locale`.
+    fn ellipsis_width(
+        &self,
+        format: &IDWriteTextFormat,
+        style: &ResolvedTextStyle,
+        locale: Option<Locale>,
+    ) -> f32 {
         // SAFETY: COM calls on live objects with a local out value.
         unsafe {
             let Ok(layout) =
@@ -2945,7 +3228,7 @@ impl DWriteTextEngine {
                 &layout,
                 &[0x2026],
                 style,
-                self.face(style).variable.as_ref(),
+                self.face(style, locale).variable.as_ref(),
             );
             let mut m = DWRITE_TEXT_METRICS::default();
             let _ = layout.GetMetrics(&mut m);
@@ -3872,6 +4155,13 @@ impl Default for DWriteTextEngine {
 }
 
 impl DWriteTextEngine {
+    /// `text` laid out as wide as it is.
+    fn on_a_line(&self, text: &AttributedText) -> TextLayout {
+        let prepared = self.prepare(text);
+        let size = self.measure(&prepared, None);
+        self.layout(&prepared, size)
+    }
+
     /// The text as `prepare`, with the first line of every paragraph
     /// `indent` in from its leading edge (`textIndent`).
     fn prepare_options(
@@ -3896,7 +4186,7 @@ impl DWriteTextEngine {
             .writing_direction
             .unwrap_or_else(|| first_strong(&t.text).unwrap_or(t.rtl));
         let root_strut = t.paragraph_strut_or_first();
-        let root_metrics = self.face(&root_strut).metrics;
+        let root_metrics = self.face(&root_strut, t.locale).metrics;
         let spans: Vec<SpanBox> = t
             .spans
             .iter()
@@ -3904,7 +4194,7 @@ impl DWriteTextEngine {
                 let m = if s.style.line_height.0 > 0.0 {
                     root_metrics
                 } else {
-                    self.face(&s.style).metrics
+                    self.face(&s.style, t.locale).metrics
                 };
                 let size = s.style.font_size.0;
                 SpanBox {
@@ -3967,7 +4257,7 @@ impl DWriteTextEngine {
                         let style = t
                             .span_at(a.index)
                             .map_or_else(Default::default, |s| s.style);
-                        let m = self.face(&style).metrics;
+                        let m = self.face(&style, t.locale).metrics;
                         let size = style.font_size.0;
                         nsh_core::FontExtent::new(
                             Points(m.ascent * size),
@@ -4004,14 +4294,19 @@ impl TextEngine for DWriteTextEngine {
 
     fn rasterize(&self, text: &AttributedText) -> Option<nsh_core::TextCoverage> {
         // Small text in as many pixels as large: strokes thinner than a
-        // pixel have no edges to measure.
+        // pixel have no edges to measure. Laid out at its own size (at least
+        // the 0.1 a layout takes), and drawn larger.
         let size = text.spans.first()?.style.font_size.0;
-        let scale = (96.0 / size.max(0.1)).clamp(1.0, 16.0);
-        let prepared = self.prepare(text);
-        let measured = self.measure(&prepared, None);
-        self.layout(&prepared, measured)
+        let scale = (96.0 / size.max(0.1)).max(1.0);
+        self.on_a_line(text)
             .downcast::<WinLayout>()?
             .coverage(&self.factory, scale)
+    }
+
+    fn faces(&self, text: &AttributedText) -> Vec<TextFace> {
+        self.on_a_line(text)
+            .downcast::<WinLayout>()
+            .map_or_else(Vec::new, WinLayout::faces)
     }
 
     fn supports_input_font_features(&self) -> bool {
@@ -5863,6 +6158,40 @@ impl WinLayout {
         })
     }
 
+    /// The fonts its characters are drawn in, in their order
+    /// ([`TextEngine::faces`]).
+    fn faces(&self) -> Vec<TextFace> {
+        // Where each cluster starts, with its font unless all of it is
+        // missing glyphs, and where text without glyphs does.
+        let mut starts: Vec<(u32, Option<FontFace>)> = Vec::new();
+        for run in self.runs.iter().filter(|run| !run.sign) {
+            let face = font_face(&run.font.face.0);
+            let glyphs = run.indices.iter().zip(&run.glyphs);
+            starts.extend(glyphs.map(|(&at, &glyph)| (at, face.filter(|_| glyph != 0))));
+        }
+        starts.extend(self.inline.iter().map(|inline| (inline.index, None)));
+        starts.extend(self.lines.iter().map(|line| (line.info.end, None)));
+        starts.sort_by_key(|(at, _)| *at);
+        starts.dedup_by(|next, kept| {
+            let same = next.0 == kept.0;
+            if same {
+                kept.1 = kept.1.or(next.1);
+            }
+            same
+        });
+        let mut faces: Vec<TextFace> = Vec::new();
+        for pair in starts.windows(2) {
+            let &[(start, Some(face)), (end, _)] = pair else {
+                continue;
+            };
+            match faces.last_mut() {
+                Some(last) if last.end == start && last.face == face => last.end = end,
+                _ => faces.push(TextFace { start, end, face }),
+            }
+        }
+        faces
+    }
+
     /// Its glyphs as the share of each pixel they cover, at `scale` pixels
     /// per point, half an em clear of the edges; `None` without any.
     fn coverage(&self, factory: &IDWriteFactory2, scale: f32) -> Option<nsh_core::TextCoverage> {
@@ -6230,12 +6559,13 @@ mod tests {
     /// rest stays in the field's.
     #[test]
     fn fields_fall_back_as_text_does() {
-        let family = resolve_family(Some("'MS Gothic', sans-serif"), 400, false);
+        let locale = Locale::parse("zh-CN");
+        let family = resolve_family(Some("'MS Gothic', sans-serif"), 400, false, locale);
         if family.name != "MS Gothic" {
             eprintln!("MS Gothic is not installed: skipped");
             return;
         }
-        let fonts = FieldFonts::new(&family, 400, false, "zh-CN");
+        let fonts = FieldFonts::new(&family, 400, false, locale);
         let own = fonts.own.clone().expect("MS Gothic's face");
         // 请 (U+8BF7) is not in JIS; 我 is.
         let text: Vec<u16> = "a请b我".encode_utf16().collect();
@@ -6370,6 +6700,8 @@ mod tests {
 
     #[test]
     fn families() {
+        let family_names =
+            |name: &str, ui: &str| super::family_names(name, || ui.to_owned(), || None);
         assert_eq!(family_names(r#"'A\\B', 'A\"B'"#, "X"), [r"A\B", "A\"B"]);
         assert_eq!(family_names("Inter", "Segoe UI"), ["Inter"]);
         assert_eq!(family_names("system-ui", "Segoe UI"), ["Segoe UI"]);
@@ -6384,6 +6716,13 @@ mod tests {
             ["ACME, Inc", "serif"]
         );
         assert_eq!(alias("Menlo"), Some("Consolas"));
+        // Without a font for it, `ui-cjk` is no family, not the UI font.
+        assert_eq!(family_names("ui-cjk, Inter", "X"), ["Inter"]);
+        assert_eq!(family_names("ui-cjk", "X"), ["X"]);
+        assert_eq!(
+            super::family_names("ui-cjk, Inter", || "X".to_owned(), || Some("Y".to_owned())),
+            ["Y", "Inter"]
+        );
     }
 
     #[test]
@@ -6637,7 +6976,7 @@ mod tests {
 
     /// A style in `family`, if it is installed.
     fn in_family(family: &str, size: f32) -> Option<ResolvedTextStyle> {
-        let installed = resolve_family(Some(family), 400, false).name == family;
+        let installed = resolve_family(Some(family), 400, false, None).name == family;
         if !installed {
             eprintln!("{family} is not installed: skipped");
         }
@@ -6769,11 +7108,217 @@ mod tests {
         }
     }
 
+    /// The languages with ideographs in forms of their own.
+    const IDEOGRAPHS: [&str; 5] = ["zh-Hans", "zh-Hant", "zh-HK", "ja", "ko"];
+
+    /// An engine on a Windows whose UI font is `ui` and whose user reads
+    /// `languages`.
+    fn engine_of(ui: &str, languages: &[&str]) -> DWriteTextEngine {
+        let mut engine = DWriteTextEngine::new(ui.into());
+        engine.system.languages = Languages::parse(languages.iter().copied()).unwrap();
+        engine
+    }
+
+    /// A Windows in English and, where its font is installed, one in Chinese
+    /// whose UI font has ideographs.
+    fn engines() -> Vec<DWriteTextEngine> {
+        let chinese = in_family("Microsoft JhengHei UI", 13.0);
+        let chinese = chinese.map(|_| engine_of("Microsoft JhengHei UI", &["zh-TW", "en-US"]));
+        [engine_of("Segoe UI", &["en-US"])]
+            .into_iter()
+            .chain(chinese)
+            .collect()
+    }
+
+    /// The fonts `s` is drawn in, set in `family` for `locale` (`""`: none).
+    fn faces_in(
+        engine: &DWriteTextEngine,
+        s: &str,
+        family: Option<&str>,
+        font_weight: u16,
+        locale: &str,
+    ) -> Vec<(std::ops::Range<u32>, FontFace)> {
+        let mut t = text(&[(
+            s,
+            ResolvedTextStyle {
+                font_family: family.map(FontFamily::new),
+                font_weight,
+                ..plain(13.0)
+            },
+        )]);
+        t.locale = Locale::parse(locale);
+        let faces = engine.faces(&t);
+        faces.iter().map(|f| (f.start..f.end, f.face)).collect()
+    }
+
+    #[test]
+    fn faces_follow_the_language_and_the_weight() {
+        for engine in engines() {
+            let mut drawn = Vec::new();
+            for locale in IDEOGRAPHS {
+                let sample = cjk_sample(Locale::parse(locale).unwrap()).to_string();
+                for s in ["永", &*sample] {
+                    let of = |family, weight| faces_in(&engine, s, family, weight, locale);
+                    if of(None, 400).is_empty() {
+                        eprintln!("no font has {s}: skipped");
+                        continue;
+                    }
+                    for weight in [400, 500, 600, 700] {
+                        let system = of(None, weight);
+                        assert_eq!(system.len(), 1, "{locale} {weight}");
+                        assert_eq!(system[0].0, 0..1);
+                        for family in ["Consolas, sans-serif", "Consolas", "ui-cjk, Consolas"] {
+                            assert_eq!(of(Some(family), weight), system, "{family} {locale}");
+                        }
+                    }
+                    assert_ne!(of(None, 400), of(None, 700), "{locale}");
+                }
+                let query = FontQuery {
+                    family: None,
+                    weight: 400,
+                    italic: false,
+                    locale: None,
+                };
+                let family = engine.system.fallback_family(Locale::parse(locale), &query);
+                drawn.push((family, faces_in(&engine, "永", None, 400, locale)));
+            }
+            // One font where the system has one for both languages, else two.
+            for (family, face) in &drawn {
+                for (other_family, other) in &drawn {
+                    assert_eq!(face == other, family == other_family, "{family:?}");
+                }
+            }
+        }
+    }
+
+    /// In text of a language without ideographs, they are those of the first
+    /// language of the user's that has them.
+    #[test]
+    fn ideographs_follow_the_user_where_the_language_has_none() {
+        for user in ["ja-JP", "zh-Hans-CN", "ko-KR"] {
+            let engine = engine_of("Segoe UI", &["en-US", user, "zh-TW"]);
+            // The second is in few fonts, another one for each language.
+            for s in ["永", "\u{2A6D6}"] {
+                for family in [None, Some("Consolas, sans-serif"), Some("ui-cjk")] {
+                    let own = faces_in(&engine, s, family, 500, user);
+                    for locale in ["en", "de-DE", ""] {
+                        let faces = faces_in(&engine, s, family, 500, locale);
+                        assert_eq!(faces, own, "{user} {family:?} {locale:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn faces_part_where_the_font_changes() {
+        let engine = engine_of("Segoe UI", &["en-US"]);
+        let faces = |s: &str, family| faces_in(&engine, s, Some(family), 400, "zh-Hans");
+        let ranges = |faces: &[(std::ops::Range<u32>, FontFace)]| -> Vec<_> {
+            faces.iter().map(|(range, _)| range.clone()).collect()
+        };
+        // In no font at all.
+        let missing = faces("ab\u{10FFFF}c", "Segoe UI");
+        assert_eq!(ranges(&missing), [0..2, 4..5]);
+        assert_eq!(missing[0].1, missing[1].1);
+        assert!(faces("", "Segoe UI").is_empty());
+        let rare = faces("永\u{2A6D6}永", "sans-serif");
+        if ranges(&rare) == [0..1, 1..3, 3..4] {
+            assert_eq!(rare[0].1, rare[2].1);
+            assert_ne!(rare[0].1, rare[1].1);
+        } else {
+            eprintln!("no font of its own has U+2A6D6: skipped");
+        }
+        // The punctuation is the first family's.
+        let quoted = "\u{201C}永\u{2026}\u{201D}";
+        if !faces("永", "Consolas").is_empty() {
+            assert_eq!(
+                ranges(&faces(quoted, "Consolas, sans-serif")),
+                [0..1, 1..2, 2..4]
+            );
+            assert_eq!(faces(quoted, "ui-cjk, Consolas").len(), 1);
+        }
+    }
+
+    /// Each span of a text falls back along its own list, as on its own.
+    #[test]
+    fn spans_fall_back_along_their_own_lists() {
+        let families = ["Consolas, 'Times New Roman'", "Georgia, Arial"];
+        let styles: Vec<_> = families
+            .iter()
+            .filter(|list| {
+                list.split(", ")
+                    .all(|f| in_family(f.trim_matches('\''), 1.0).is_some())
+            })
+            .map(|list| ResolvedTextStyle {
+                font_family: Some(FontFamily::new(list)),
+                ..plain(13.0)
+            })
+            .collect();
+        let [first, second] = styles[..] else {
+            return;
+        };
+        let engine = engine();
+        // Neither Consolas nor Georgia has Hebrew.
+        let face = |parts: &[(&str, ResolvedTextStyle)]| -> Vec<FontFace> {
+            let mut t = text(parts);
+            t.writing_direction = Some(false);
+            engine.faces(&t).iter().map(|f| f.face).collect()
+        };
+        let (a, b) = (face(&[("א", first)]), face(&[("א", second)]));
+        assert_ne!(a, b);
+        let both = [a, b].concat();
+        assert_eq!(face(&[("א", first), ("א", second)]), both);
+        assert_eq!(face(&[("א", second), ("א", first)]), [both[1], both[0]]);
+    }
+
+    /// A field draws every character in the font Text has for it.
+    #[test]
+    fn fields_are_in_the_faces_of_text() {
+        let engine = engine();
+        let families = [
+            "system-ui",
+            "Consolas",
+            "Consolas, sans-serif",
+            "ui-cjk, Consolas",
+        ];
+        for family in families.map(Some) {
+            for locale in IDEOGRAPHS.into_iter().chain(["en-US", ""]) {
+                for weight in [400, 500, 600, 700] {
+                    let locale = Locale::parse(locale);
+                    let resolved = resolve_family(family, weight, false, locale);
+                    let fonts = FieldFonts::new(&resolved, weight, false, locale);
+                    let s = "Ж永a\u{2A6D6}\u{2026}あ한";
+                    let units: Vec<u16> = s.encode_utf16().collect();
+                    let mut field: Vec<(std::ops::Range<u32>, FontFace)> = Vec::new();
+                    let mut at = 0;
+                    while at < units.len() {
+                        let (face, len) = fonts.first(&units[at..]).unwrap();
+                        let (start, face) = (at as u32, font_face(&face).unwrap());
+                        at += len as usize;
+                        match field.last_mut() {
+                            Some((range, last)) if *last == face => range.end = at as u32,
+                            _ => field.push((start..at as u32, face)),
+                        }
+                    }
+                    let locale = locale.as_ref().map_or("", Locale::as_str);
+                    let faces = faces_in(&engine, s, family, weight, locale);
+                    if faces.last().is_none_or(|(range, _)| range.end != at as u32) {
+                        eprintln!("a character has no font: skipped");
+                        continue;
+                    }
+                    assert_eq!(field, faces, "{family:?} {locale} {weight}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn rasterize_draws_a_line_clear_of_its_edges() {
         let engine = engine();
-        for size in [13.0, 96.0, 200.0] {
+        for size in [4.0, 13.0, 96.0, 200.0] {
             let drawn = engine.rasterize(&text(&[("Hg", plain(size))])).unwrap();
+            assert!(size * drawn.scale > 95.9, "{size}");
             assert_eq!(drawn.alpha.len(), drawn.width * drawn.height);
             let margin = (size * drawn.scale / 2.0) as usize;
             let rows: Vec<usize> = drawn
@@ -7217,11 +7762,12 @@ mod tests {
             font_size: px(20.0),
             ..Default::default()
         };
-        let face = engine.face(&style("No Such Family, Consolas, Segoe UI"));
-        assert_eq!(face.name.to_string(), "Consolas");
+        let face = engine.face(&style("No Such Family, Consolas, Segoe UI"), None);
+        assert_eq!(face.stack.name.to_string(), "Consolas");
         assert!(!face.custom);
-        assert!(face.fallback.is_some());
-        assert!(engine.face(&style("Consolas")).fallback.is_none());
+        assert!(!face.stack.others.is_empty());
+        let alone = engine.face(&style("Consolas"), None);
+        assert!(alone.stack.others.is_empty());
         // Laid out with the fallback.
         let t = text(&[(
             "Consolas → 中文",
@@ -7247,7 +7793,7 @@ mod tests {
         let prepared = engine.prepare(&t);
         let after = engine.measure(&prepared, None);
         assert_ne!(before, after);
-        assert!(engine.face(&style).custom);
+        assert!(engine.face(&style, None).custom);
         // Pacifico is tall: its lines are more than 1.5 ems.
         assert!(after.height > px(30.0), "{after:?}");
         // A registered family in a list, with installed ones as its fallback.
@@ -7257,10 +7803,10 @@ mod tests {
             )),
             ..style
         };
-        let face = engine.face(&listed);
-        assert_eq!(face.name.to_string(), "Pacifico");
+        let face = engine.face(&listed, None);
+        assert_eq!(face.stack.name.to_string(), "Pacifico");
         assert!(face.custom);
-        assert!(face.fallback.is_some());
+        assert!(!face.stack.others.is_empty());
         an_inline_system_span_is_set_in_the_system_collection(&engine);
     }
 
@@ -7881,34 +8427,43 @@ mod tests {
 
     #[test]
     fn hot_reflow_cache_bounds_capacity_and_expires_after_idle() {
-        let engine = engine();
-        let style = plain(14.0);
-        let total = MAX_HOT_REFLOW + 24;
-        let nodes: Vec<Prepared> = (0..total)
-            .map(|i| {
-                let s = format!("Node #{i:03} — Live resize bounded DirectWrite retention test");
-                engine.prepare(&text(&[(&s, style)]))
-            })
-            .collect();
+        // A parallel test's register_font empties the cache: take a run it did
+        // not split.
+        let (engine, nodes, reflow_clock) = loop {
+            let generation = font_generation();
+            let engine = engine();
+            let style = plain(14.0);
+            let total = MAX_HOT_REFLOW + 24;
+            let nodes: Vec<Prepared> = (0..total)
+                .map(|i| {
+                    let s =
+                        format!("Node #{i:03} — Live resize bounded DirectWrite retention test");
+                    engine.prepare(&text(&[(&s, style)]))
+                })
+                .collect();
 
-        // Initial static layout leaves zero DirectWrite layouts resident.
-        for p in &nodes {
-            let m = engine.measure(p, Some(px(180.0)));
-            let _ = engine.layout(p, m);
-        }
-        assert_eq!(nodes.iter().filter(|p| p.has_dwrite()).count(), 0);
+            // Initial static layout leaves zero DirectWrite layouts resident.
+            for p in &nodes {
+                let m = engine.measure(p, Some(px(180.0)));
+                let _ = engine.layout(p, m);
+            }
+            assert_eq!(nodes.iter().filter(|p| p.has_dwrite()).count(), 0);
 
-        // Width-changing reflow retains at most `MAX_HOT_REFLOW` most recent
-        // nodes. The loop stamps each retention touch with a pinned clock:
-        // on a busy runner it can outlast `HOT_REFLOW_TTL`, and wall-clock
-        // stamps would let early entries expire before the loop ends.
-        let reflow_clock = Instant::now();
-        engine.set_hot_reflow_clock(reflow_clock);
-        for p in &nodes {
-            let m = engine.measure(p, Some(px(300.0)));
-            let _ = engine.layout(p, m);
-        }
-        engine.clear_hot_reflow_clock();
+            // Width-changing reflow retains at most `MAX_HOT_REFLOW` most recent
+            // nodes. The loop stamps each retention touch with a pinned clock:
+            // on a busy runner it can outlast `HOT_REFLOW_TTL`, and wall-clock
+            // stamps would let early entries expire before the loop ends.
+            let reflow_clock = Instant::now();
+            engine.set_hot_reflow_clock(reflow_clock);
+            for p in &nodes {
+                let m = engine.measure(p, Some(px(300.0)));
+                let _ = engine.layout(p, m);
+            }
+            engine.clear_hot_reflow_clock();
+            if font_generation() == generation {
+                break (engine, nodes, reflow_clock);
+            }
+        };
         assert_eq!(
             nodes.iter().filter(|p| p.has_dwrite()).count(),
             MAX_HOT_REFLOW,
@@ -8646,7 +9201,7 @@ mod tests {
                     )
                     .unwrap();
                 let layout = dwrite.CreateTextLayout(&units, &fmt, 100.0, 100.0).unwrap();
-                apply_variation_selectors_for_family(&layout, &units, None, 400, false);
+                apply_variation_selectors_for_family(&layout, &units, None, 400, false, None);
                 let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES1 {
                     pixelFormat: windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT {
                         format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,

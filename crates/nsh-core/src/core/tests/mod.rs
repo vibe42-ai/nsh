@@ -21,6 +21,8 @@ struct FakeEngine {
     batches: bool,
     /// The sizes of the batches [`TextEngine::prepare_batch`] was given.
     batched: std::cell::RefCell<Vec<usize>>,
+    /// The lines [`TextEngine::faces`] was asked about.
+    faces_asked: std::cell::RefCell<Vec<String>>,
 }
 
 /// A text engine that records the options its text blocks ask for
@@ -108,6 +110,25 @@ impl TextEngine for FakeEngine {
             scale: 1.0,
             alpha: vec![255; width],
         })
+    }
+
+    /// Its family in its language, but for a rare ideograph.
+    fn faces(&self, text: &AttributedText) -> Vec<crate::TextFace> {
+        self.faces_asked.borrow_mut().push(text.text.clone());
+        let family = text.spans[0].style.font_family;
+        let family = family.map_or("system".into(), |family| family.name());
+        let own = format!("{family} {}", text.locale.expect("a language"));
+        let mut at = 0;
+        let mut face = |c: char| {
+            let start = at;
+            at += c.len_utf16() as u32;
+            crate::TextFace {
+                start,
+                end: at,
+                face: crate::FontFace::new(if c == '𠮷' { "Rare" } else { &own }),
+            }
+        };
+        text.text.chars().map(&mut face).collect()
     }
 
     fn layout(&self, (chars, attachments): &(usize, Vec<u32>), _: Size<Points>) -> TextLayout {

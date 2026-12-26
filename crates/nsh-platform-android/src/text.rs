@@ -15,13 +15,13 @@ use std::{
 };
 
 use jni::{
-    objects::{GlobalRef, JObject, JStaticMethodID, JValue},
+    objects::{GlobalRef, JIntArray, JObject, JObjectArray, JStaticMethodID, JString, JValue},
     signature::{Primitive, ReturnType},
     sys::jvalue,
 };
 use nsh_core::{
-    Affinity, AttributedText, Bounds, EllipsizeMode, Point, Points, Size, TextAlign, TextEngine,
-    TextLayout, TextPosition,
+    Affinity, AttributedText, Bounds, EllipsizeMode, FontFace, Point, Points, Size, TextAlign,
+    TextEngine, TextFace, TextLayout, TextPosition,
     geometry::{point, px},
 };
 use rustc_hash::FxHashMap;
@@ -690,21 +690,17 @@ impl TextEngine for AndroidTextEngine {
         }
     }
 
-    /// Prepares and draws the text as any other, at one pixel per point.
+    /// Prepares and draws the text as any other, on an enlarged canvas.
     fn rasterize(&self, text: &AttributedText) -> Option<nsh_core::TextCoverage> {
         let mut text = text.clone();
         text.shadow = None;
         for span in &mut text.spans {
             span.style.color = nsh_core::Color(0x0000_00ff);
         }
-        let engine = Self {
-            density: Density::new(1.0),
-            workers: Vec::new(),
-        };
-        let prepared = engine.prepare(&text).0?;
+        let prepared = self.prepare(&text).0?;
         with_env(|env| {
             let j = java();
-            let out = env.new_float_array(3)?;
+            let out = env.new_float_array(4)?;
             let args: [jvalue; 2] = [
                 JValue::Object(prepared.as_obj()).as_jni(),
                 JValue::Object(&out).as_jni(),
@@ -723,17 +719,69 @@ impl TextEngine for AndroidTextEngine {
                 return Ok(None);
             }
             let alpha = env.convert_byte_array(jni::objects::JByteArray::from(alpha))?;
-            let mut size = [0f32; 3];
+            let mut size = [0f32; 4];
             env.get_float_array_region(&out, 0, &mut size)?;
-            let [width, height, baseline] = size;
+            let [width, height, baseline, scale] = size;
             Ok(Some(nsh_core::TextCoverage {
                 width: width as usize,
                 height: height as usize,
                 baseline,
-                scale: 1.0,
+                scale,
                 alpha,
             }))
         })
+    }
+
+    /// Prepares the text as any other and asks Android what its glyphs are
+    /// drawn from (`TextFaces.java`), which it says from Android 12 on.
+    fn faces(&self, text: &AttributedText) -> Vec<TextFace> {
+        let Some(prepared) = self.prepare(text).0 else {
+            return Vec::new();
+        };
+        let mut faces = with_env(|env| {
+            let j = java();
+            let args: [jvalue; 1] = [JValue::Object(prepared.as_obj()).as_jni()];
+            // SAFETY: matches the signature checked in `java::init`.
+            let found = unsafe {
+                env.call_static_method_unchecked(
+                    <&jni::objects::JClass<'_>>::from(j.text.as_obj()),
+                    j.text_faces,
+                    ReturnType::Array,
+                    &args,
+                )
+            }?
+            .l()?;
+            if found.is_null() {
+                return Ok(Vec::new());
+            }
+            let found = JObjectArray::from(found);
+            let runs = JIntArray::from(env.get_object_array_element(&found, 0)?);
+            let names = JObjectArray::from(env.get_object_array_element(&found, 1)?);
+            let mut ints = vec![0; usize::try_from(env.get_array_length(&runs)?).unwrap_or(0)];
+            env.get_int_array_region(&runs, 0, &mut ints)?;
+            let mut fonts = Vec::new();
+            for i in 0..env.get_array_length(&names)? {
+                let name = env.get_object_array_element(&names, i)?;
+                let name = env.auto_local(JString::from(name));
+                fonts.push(FontFace::new(&String::from(env.get_string(&name)?)));
+            }
+            // Start, end and font of each run (`TextFaces.runs`).
+            Ok(ints
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter_map(|&[start, end, font]| {
+                    Some(TextFace {
+                        start: u32::try_from(start).ok()?,
+                        end: u32::try_from(end).ok()?,
+                        face: *fonts.get(usize::try_from(font).ok()?)?,
+                    })
+                })
+                .collect())
+        });
+        // Runs are in the order they are drawn in.
+        faces.sort_by_key(|face| face.start);
+        faces
     }
 
     fn register_font(&self, data: &[u8]) -> Result<(), String> {

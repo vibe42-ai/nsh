@@ -5,16 +5,16 @@ use std::{cell::RefCell, ffi::c_void, ops::Range, ptr::NonNull, sync::Arc};
 
 use nsh_core::{
     Affinity, AttributedText, Color, EllipsizeMode, FamilyName, FontFamily, Point, Points,
-    ResolvedTextStyle, Size, TextAlign, TextEngine, TextLayout, TextPosition,
+    ResolvedTextStyle, Size, TextAlign, TextEngine, TextLayout, TextPosition, platform::Locale,
 };
 use nsh_platform_apple::{
     core_text::{
-        TruncationGrowthCache, background_key, decoration_key, ellipsis_key,
+        TruncationGrowthCache, background_key, cjk_font, decoration_key, ellipsis_key,
         ellipsis_reaching_past, ellipsis_token, fixed_line_tops, glyph_raise_key, has_shifted_run,
         is_near_natural_line_height, line_ends_paragraph, measure_last_line_deficit,
         paragraph_is_rtl, placed_line_ascent, reaches_past, slant_fallbacks, starts_rtl,
         strikethrough_key, strut_ascent, styled_face, truncated_line_growth, truncated_line_x,
-        underline_key,
+        underline_key, with_cascade,
     },
     generations::Generations,
 };
@@ -29,11 +29,11 @@ use objc2_core_text::{
     CTFramesetter, CTLine, CTLineTruncationType, CTParagraphStyle, CTParagraphStyleSetting,
     CTParagraphStyleSpecifier, CTRun, CTRunDelegate, CTRunDelegateCallbacks, CTRunStatus,
     CTTextAlignment, CTTypesetter, CTWritingDirection, kCTBaselineOffsetAttributeName,
-    kCTFontAttributeName, kCTFontCascadeListAttribute, kCTFontFamilyNameAttribute,
-    kCTFontFeatureSettingsAttribute, kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue,
-    kCTFontTraitsAttribute, kCTFontWeightTrait, kCTForegroundColorAttributeName,
-    kCTKernAttributeName, kCTLanguageAttributeName, kCTParagraphStyleAttributeName,
-    kCTRunDelegateAttributeName, kCTRunDelegateCurrentVersion,
+    kCTFontAttributeName, kCTFontFamilyNameAttribute, kCTFontFeatureSettingsAttribute,
+    kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue, kCTFontTraitsAttribute,
+    kCTFontWeightTrait, kCTForegroundColorAttributeName, kCTKernAttributeName,
+    kCTLanguageAttributeName, kCTParagraphStyleAttributeName, kCTRunDelegateAttributeName,
+    kCTRunDelegateCurrentVersion,
 };
 use objc2_ui_kit::{
     UIFont, UIFontWeight, UIFontWeightBlack, UIFontWeightBold, UIFontWeightHeavy,
@@ -41,7 +41,8 @@ use objc2_ui_kit::{
     UIFontWeightThin, UIFontWeightUltraLight,
 };
 
-/// Identifies a font: size bits, weight, family, italic, OpenType features.
+/// Identifies a font: size bits, weight, family, italic, OpenType features
+/// and the language of the fonts it falls back to.
 type FontKey = (
     u32,
     u16,
@@ -49,6 +50,7 @@ type FontKey = (
     bool,
     u8,
     nsh_core::FontFeatureSettings,
+    Option<Locale>,
 );
 
 /// Caches fonts, two generations of 64 ([`Generations`]): an app animating
@@ -60,8 +62,9 @@ struct FontCache {
 }
 
 impl FontCache {
-    /// The key of `style`'s font.
-    fn key(style: &ResolvedTextStyle) -> FontKey {
+    /// The key of `style`'s font in text in `language`. The system's own
+    /// font follows the text's language attribute by itself.
+    fn key(style: &ResolvedTextStyle, language: Option<Locale>) -> FontKey {
         (
             style.font_size.0.to_bits(),
             style.font_weight,
@@ -69,13 +72,14 @@ impl FontCache {
             style.italic,
             style.font_variant.0,
             style.font_feature_settings,
+            language.filter(|_| style.font_family.is_some()),
         )
     }
 
-    fn get(&self, style: &ResolvedTextStyle) -> CFRetained<CTFont> {
+    fn get(&self, style: &ResolvedTextStyle, language: Option<Locale>) -> CFRetained<CTFont> {
         self.fonts
             .borrow_mut()
-            .get_or_insert_with(Self::key(style), || make_font(style))
+            .get_or_insert_with(Self::key(style, language), || make_font(style, language))
     }
 
     fn clear(&self) {
@@ -83,17 +87,21 @@ impl FontCache {
     }
 }
 
-pub(crate) fn make_font(style: &ResolvedTextStyle) -> CFRetained<CTFont> {
-    let (font, fallbacks) = style
+/// The font of `style` in text in `language` (`None`: the user's), which its
+/// fallback fonts follow.
+pub(crate) fn make_font(style: &ResolvedTextStyle, language: Option<Locale>) -> CFRetained<CTFont> {
+    let listed = style
         .font_family
-        .and_then(|family| listed_fonts(&family.name(), style))
-        .unwrap_or_else(|| {
-            let font = system_font(style.font_size.0 as CGFloat, style.font_weight);
-            (
-                styled_face(font, FamilyName::System, style, false),
-                Vec::new(),
-            )
-        });
+        .and_then(|family| listed_fonts(&family.name(), style, language));
+    let Some(Listed {
+        font,
+        fallbacks,
+        system,
+    }) = listed
+    else {
+        let font = system_font(style.font_size.0 as CGFloat, style.font_weight);
+        return with_features(styled_face(font, FamilyName::System, style, false), style);
+    };
     // CoreText does not propagate the primary font's features to a custom
     // cascade. Apply explicit settings to those fonts too.
     let fallbacks = if style.font_feature_settings == Default::default() {
@@ -104,25 +112,43 @@ pub(crate) fn make_font(style: &ResolvedTextStyle) -> CFRetained<CTFont> {
             .map(|font| with_features(font, style))
             .collect()
     };
-    with_cascade(with_features(font, style), &fallbacks)
+    let font = with_features(font, style);
+    match system {
+        Some(system) => with_cascade(font, &fallbacks, &system, language),
+        None => font,
+    }
+}
+
+/// The fonts of a `fontFamily` list the system has.
+struct Listed {
+    font: CFRetained<CTFont>,
+    fallbacks: Vec<CFRetained<CTFont>>,
+    /// The system's font whose fallbacks come after them: of the last
+    /// generic family of the list. `None` where the list is that family
+    /// alone, which falls back to them by itself.
+    system: Option<CFRetained<CTFont>>,
 }
 
 /// The fonts of a `fontFamily` list ([`nsh_core::font_families`]): the
 /// first family the system has, and the others it has, which CoreText
 /// takes the characters the first lacks from ([`with_cascade`]). `None`
 /// (logged) when it has none of them.
-fn listed_fonts(
-    list: &str,
-    style: &ResolvedTextStyle,
-) -> Option<(CFRetained<CTFont>, Vec<CFRetained<CTFont>>)> {
+fn listed_fonts(list: &str, style: &ResolvedTextStyle, language: Option<Locale>) -> Option<Listed> {
     let size = style.font_size.0 as CGFloat;
     let weight = style.font_weight;
     let mut first = None;
     let mut fallbacks = Vec::new();
+    let (mut system, mut own_cascade) = (None, false);
     nsh_core::for_each_font_family(list, |family| {
         let font = match family {
             FamilyName::Named(name) => family_font(name, size, weight),
-            generic => Some(generic_font(generic, size, weight)),
+            FamilyName::Cjk => Some(cjk_font(&system_font(size, weight), language)),
+            generic => {
+                let font = generic_font(generic, size, weight);
+                own_cascade = first.is_none();
+                system = Some(font.clone());
+                Some(font)
+            }
         };
         if let Some(font) = font {
             let font = styled_face(font, family, style, first.is_some());
@@ -137,31 +163,16 @@ fn listed_fonts(
         log::warn!("font family `{list}` is not available; using the system font");
         return None;
     };
-    Some((first, fallbacks))
-}
-
-/// `font` with `fallbacks` as its cascade list
-/// (`kCTFontCascadeListAttribute`): a character `font` lacks is taken from
-/// the first of them that has it, before the system's fallback fonts.
-fn with_cascade(font: CFRetained<CTFont>, fallbacks: &[CFRetained<CTFont>]) -> CFRetained<CTFont> {
-    if fallbacks.is_empty() {
-        return font;
-    }
-    // SAFETY: valid fonts.
-    let descriptors: Vec<CFRetained<CTFontDescriptor>> = fallbacks
-        .iter()
-        .map(|f| unsafe { f.font_descriptor() })
-        .collect();
-    let list = CFArray::from_retained_objects(&descriptors);
-    // SAFETY: an immutable CoreText constant.
-    let key = unsafe { kCTFontCascadeListAttribute };
-    let attributes = CFDictionary::<CFString, CFType>::from_slices(&[key], &[list.as_ref()]);
-    // SAFETY: the attribute's value has the type CoreText documents; size 0
-    // and a null matrix keep the font's.
-    unsafe {
-        let descriptor = CTFontDescriptor::with_attributes(attributes.as_opaque());
-        font.copy_with_attributes(0.0, std::ptr::null(), Some(&descriptor))
-    }
+    let system = if own_cascade && fallbacks.is_empty() {
+        None
+    } else {
+        Some(system.unwrap_or_else(|| system_font(size, weight)))
+    };
+    Some(Listed {
+        font: first,
+        fallbacks,
+        system,
+    })
 }
 
 /// `font` with the effective OpenType feature settings.
@@ -196,8 +207,8 @@ fn with_features(font: CFRetained<CTFont>, style: &ResolvedTextStyle) -> CFRetai
 
 /// The font of `style` as a `UIFont` (toll-free bridged with `CTFont`), for
 /// UIKit text views such as inputs.
-pub(crate) fn ui_font(style: &ResolvedTextStyle) -> Retained<UIFont> {
-    let font = make_font(style);
+pub(crate) fn ui_font(style: &ResolvedTextStyle, language: Option<Locale>) -> Retained<UIFont> {
+    let font = make_font(style, language);
     let ptr = CFRetained::into_raw(font).as_ptr().cast::<UIFont>();
     // SAFETY: toll-free bridging; ownership of the +1 reference moves over.
     unsafe { Retained::from_raw(ptr).expect("non-null font") }
@@ -775,7 +786,7 @@ impl Struts {
     ) -> Option<CGFloat> {
         self.ascents
             .borrow_mut()
-            .get_or_insert_with((FontCache::key(style), line_height.to_bits()), || {
+            .get_or_insert_with((FontCache::key(style, None), line_height.to_bits()), || {
                 strut_ascent(font, line_height)
             })
     }
@@ -810,7 +821,7 @@ impl CoreTextEngine {
         let style = text
             .span_at(a.index)
             .map_or_else(Default::default, |s| s.style);
-        let f = self.fonts.get(&style);
+        let f = self.fonts.get(&style, text.locale);
         // SAFETY: a valid font.
         let (ascent, descent, _leading, x) =
             unsafe { (f.ascent(), f.descent(), f.leading(), f.x_height()) };
@@ -838,7 +849,9 @@ impl CoreTextEngine {
         if line_height <= 0.0 {
             return (top, up, down);
         }
-        let strut_font = self.fonts.get(&text.paragraph_strut_or_first());
+        let strut_font = self
+            .fonts
+            .get(&text.paragraph_strut_or_first(), text.locale);
         // SAFETY: a valid font.
         let (strut_ascent, strut_descent, strut_leading) = unsafe {
             (
@@ -882,7 +895,7 @@ impl CoreTextEngine {
             let style = text
                 .span_at(a.index)
                 .map_or_else(Default::default, |s| s.style);
-            let f = self.fonts.get(&style);
+            let f = self.fonts.get(&style, text.locale);
             // SAFETY: a valid font.
             let (ascent, descent, leading) = unsafe { (f.ascent(), f.descent(), f.leading()) };
             fit_up = fit_up.max(up).max(ascent);
@@ -894,7 +907,7 @@ impl CoreTextEngine {
             if span.start >= span.end {
                 continue;
             }
-            let f = self.fonts.get(&span.style);
+            let f = self.fonts.get(&span.style, text.locale);
             // SAFETY: a valid font.
             let (ascent, descent, leading) = unsafe { (f.ascent(), f.descent(), f.leading()) };
             // A shifted run (`kCTBaselineOffsetAttributeName`) counts as an
@@ -1002,7 +1015,7 @@ impl CoreTextEngine {
             set(
                 range,
                 unsafe { kCTFontAttributeName },
-                self.fonts.get(style).as_ref(),
+                self.fonts.get(style, text.locale).as_ref(),
             );
             set(
                 range,
@@ -1102,7 +1115,7 @@ impl CoreTextEngine {
                 location: span.start as CFIndex,
                 length: (span.end - span.start) as CFIndex,
             };
-            slant_fallbacks(&string, range, &self.fonts.get(&span.style));
+            slant_fallbacks(&string, range, &self.fonts.get(&span.style, text.locale));
         }
         string
     }
@@ -1606,14 +1619,13 @@ fn prepare_options(
     let framesetter = unsafe { CTFramesetter::with_attributed_string(attributed) };
     let strut_style = text.paragraph_strut_or_first();
     let (strut_up, may_undermeasure_last_line) = if lh > 0.0 {
-        let strut_font = engine.fonts.get(&strut_style);
+        let strut_font = engine.fonts.get(&strut_style, text.locale);
         let up = engine.struts.get(&strut_style, &strut_font, lh);
         let near = !text.text.is_empty()
             && (is_near_natural_line_height(&strut_font, lh)
-                || text
-                    .spans
-                    .iter()
-                    .any(|span| is_near_natural_line_height(&engine.fonts.get(&span.style), lh)));
+                || text.spans.iter().any(|span| {
+                    is_near_natural_line_height(&engine.fonts.get(&span.style, text.locale), lh)
+                }));
         (up, near)
     } else {
         (None, false)
@@ -2101,7 +2113,7 @@ impl TextEngine for CoreTextEngine {
         // Small text in as many pixels as large: strokes thinner than a
         // pixel have no edges to measure.
         let size = text.spans.first()?.style.font_size.0 as CGFloat;
-        let scale = (96.0 / size).clamp(1.0, 16.0);
+        let scale = (96.0 / size).clamp(1.0, 96.0);
         let string = self.attributed_string_with_tallest(
             text,
             &nsh_core::AttachmentAlignments::default(),
@@ -2114,6 +2126,21 @@ impl TextEngine for CoreTextEngine {
                 &CTLine::with_attributed_string(string.as_ref()),
                 scale,
             )
+        }
+    }
+
+    fn faces(&self, text: &AttributedText) -> Vec<nsh_core::TextFace> {
+        let string = self.attributed_string_with_tallest(
+            text,
+            &nsh_core::AttachmentAlignments::default(),
+            None,
+            0.0,
+        );
+        // SAFETY: a valid attributed string, and the line made of it.
+        unsafe {
+            nsh_platform_apple::core_text::line_faces(&CTLine::with_attributed_string(
+                string.as_ref(),
+            ))
         }
     }
 
@@ -2814,7 +2841,7 @@ mod truncated_tail {
                         italic: slanted,
                         ..Default::default()
                     };
-                    let actual = make_font(&style);
+                    let actual = make_font(&style, None);
                     // SAFETY: valid native and selected fonts.
                     unsafe {
                         assert_eq!(
@@ -2897,15 +2924,15 @@ mod truncated_tail {
             ..Default::default()
         };
         let system = system_font(14.0, 500);
-        let default_font = make_font(&style);
-        let (primary, _) = listed_fonts("system-ui, Helvetica", &style).unwrap();
-        let (_, fallback) = listed_fonts("Helvetica, system-ui", &style).unwrap();
+        let default_font = make_font(&style, None);
+        let primary = listed_fonts("system-ui, Helvetica", &style, None).unwrap();
+        let listed = listed_fonts("Helvetica, system-ui", &style, None).unwrap();
         // SAFETY: valid selected UI fonts.
         unsafe {
             let native = system.variation();
             assert_eq!(default_font.variation(), native);
-            assert_eq!(primary.variation(), native);
-            assert_eq!(fallback[0].variation(), native);
+            assert_eq!(primary.font.variation(), native);
+            assert_eq!(listed.fallbacks[0].variation(), native);
         }
     }
 

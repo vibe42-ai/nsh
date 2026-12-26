@@ -3104,6 +3104,7 @@ impl TextCache {
                     font.family.as_deref(),
                     font.weight,
                     font.italic,
+                    None,
                 ))
             })
             .clone();
@@ -3150,12 +3151,14 @@ fn make_layout(
         }
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         let layout = factory.CreateTextLayout(&wide, &format, f32::MAX / 4.0, f32::MAX / 4.0)?;
+        crate::text::set_user_ideographs(&layout, &wide, None);
         crate::text::apply_variation_selectors_for_family(
             &layout,
             &wide,
             font.family.as_deref(),
             font.weight,
             font.italic,
+            None,
         );
         // `fontVariantNumeric` (tabular figures in charts...).
         crate::text::style_layout(&layout, &wide, &font.text_style(), family.variable.as_ref());

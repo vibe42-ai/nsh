@@ -255,6 +255,9 @@ fn family_candidate<'a>(
             out.push(Cow::Borrowed(f));
             out.extend(aliases.iter().copied().map(Cow::Borrowed));
         }
+        // GPUI does not say what the system falls back to: the next family
+        // of the list, whose fallbacks have the characters.
+        FamilyName::Cjk => {}
         // The system font, and its rounded design (which GPUI lacks).
         _ => out.push(Cow::Borrowed("")),
     }

@@ -2273,7 +2273,7 @@ impl Input {
                 self.editor_view().becomeFirstResponder();
             }
         }
-        let font = text::ui_font(&config.style);
+        let font = text::ui_font(&config.style, config.locale);
         let feature_font = self.pending_font
             || config.style.font_feature_settings != Default::default()
             || self
@@ -2540,7 +2540,7 @@ impl Input {
         }
         if self.pending_font {
             let selected = selection(self.editor_view());
-            let font = text::ui_font(&config.style);
+            let font = text::ui_font(&config.style, config.locale);
             match &self.editor {
                 Editor::Line(field) => field.setFont(Some(&font)),
                 Editor::Area { view, .. } => view.setFont(Some(&font)),

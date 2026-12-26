@@ -125,7 +125,7 @@ impl TextCache {
             // Lines keep their own fonts.
             self.fonts.clear();
         }
-        let f = crate::text::make_font(&font.text_style());
+        let f = crate::text::make_font(&font.text_style(), None);
         self.fonts.insert(key.clone(), f.clone());
         f
     }
@@ -245,7 +245,11 @@ mod tests {
         }
         // Wider at a larger size, as made afresh.
         assert!(lines[1].width > lines[0].width);
-        let fresh = make_line("1111", &crate::text::make_font(&base.text_style()), false);
+        let fresh = make_line(
+            "1111",
+            &crate::text::make_font(&base.text_style(), None),
+            false,
+        );
         assert_eq!(lines[0].width, fresh.width);
     }
 

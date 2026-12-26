@@ -64,3 +64,16 @@ pub(crate) fn is_hangul(c: char) -> bool {
         | 0xFFA0..=0xFFDF // halfwidth Hangul
     )
 }
+
+/// A character every font for text in `language` has and no other font is
+/// asked for first: what an engine asks its system for, to find the font of
+/// `ui-cjk` ([`FamilyName::Cjk`](crate::FamilyName::Cjk)). A language that is
+/// not Chinese, Japanese or Korean has the ideograph all three write, which
+/// the system draws in the font it prefers for the user.
+pub fn cjk_sample(language: crate::platform::Locale) -> char {
+    match language.language() {
+        "ja" => 'あ',
+        "ko" => '한',
+        _ => '永',
+    }
+}

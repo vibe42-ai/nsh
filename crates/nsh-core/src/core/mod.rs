@@ -2485,6 +2485,9 @@ pub struct Core<M: TextEngine> {
     /// `font-mono`: it applies to text in that, the default font or the
     /// system's ([`Core::cjk_font`]).
     cjk_font: Option<(crate::text::CjkFont, Option<crate::style::FontFamily>)>,
+    /// The app's choice of fonts for the text of a block
+    /// ([`Registry::block_fonts_from`]).
+    block_fonts: Option<crate::text::EngineFonts>,
     /// What the root takes: the default text style.
     base_inherited: Rc<Inherited>,
     /// The last view setting something of what its children inherit that a

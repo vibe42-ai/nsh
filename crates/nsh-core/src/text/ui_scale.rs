@@ -12,7 +12,7 @@ use std::{cell::Cell, ops::Range};
 
 use super::{
     AttachmentAlignments, AttributedText, PrepareRequest, ResolvedTextStyle, TextCoverage,
-    TextEngine, TextLayout, TextLine, TextOptions, TextPosition,
+    TextEngine, TextFace, TextLayout, TextLine, TextOptions, TextPosition,
 };
 use crate::geometry::{Bounds, Point, Points, Size};
 
@@ -253,9 +253,22 @@ impl<M: TextEngine> TextEngine for UiScaled<M> {
         places
     }
 
-    /// At the size it is asked in: the picture is looked at, not shown.
     fn rasterize(&self, text: &AttributedText) -> Option<TextCoverage> {
-        self.inner.rasterize(text)
+        match self.scaled() {
+            Some(s) => {
+                let mut drawn = self.inner.rasterize(&text.ui_scaled(s))?;
+                drawn.scale *= s;
+                Some(drawn)
+            }
+            None => self.inner.rasterize(text),
+        }
+    }
+
+    fn faces(&self, text: &AttributedText) -> Vec<TextFace> {
+        match self.scaled() {
+            Some(s) => self.inner.faces(&text.ui_scaled(s)),
+            None => self.inner.faces(text),
+        }
     }
 
     fn hit_test(&self, layout: &TextLayout, point: Point<Points>) -> TextPosition {

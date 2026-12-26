@@ -40,6 +40,7 @@ on:
       - "examples/tasks/**"
       - "examples/tasks-rs/**"
       - "examples/extra/**"
+      - "tests/compat/rust/block-fonts/**"
       - "tests/compat/rust/generic-maps/**"
       - "tests/compat/rust/tagged-enum/**"
       - "tests/web/by-name/**"
@@ -276,6 +277,7 @@ jobs:
           for app in counter extra gallery post-editor rust-exports tasks tasks-rs; do
             ./target/debug/nsh test "examples/$app"
           done
+          ./target/debug/nsh test tests/compat/rust/block-fonts
           ./target/debug/nsh test tests/compat/rust/generic-maps
           ./target/debug/nsh test tests/compat/rust/tagged-enum
       # NSH's generated declarations type-check themselves: apps skip

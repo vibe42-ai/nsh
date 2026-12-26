@@ -117,8 +117,9 @@ carries bubblewrap's reason, as when WebKitGTK is not installed.
   draw outside their view's bounds (`text::overflow`) is clipped by `overflow: hidden` alone.
 - **`TextEngine::rasterize`** fills the outlines HarfBuzz gives for the engine's own layout as cairo paths
   (`text/coverage.rs`), in the font, weight and language the text is laid out with, and stays out of cairo's FreeType
-  backend, which is not for the engine thread (`measure_font_map`). Text under 96 points is drawn larger
-  (`TextCoverage::scale`).
+  backend, which is not for the engine thread (`measure_font_map`). Text under 96 points keeps its size and gets more
+  pixels to a point (`TextCoverage::scale`). `faces` names the fonts of the same layout's runs by their file, face
+  index, axes and synthesized styles.
 - **Animations run on the frame clock**: native animation values (`animation.rs` over `nsh_core::animation`, the
   Android animator's design), JS frame requests, `LayoutAnimation`, style transitions and keyframes (`transition.rs`;
   curves, interpolation and timing in `nsh_core::transition`, shared with Windows, GPUI and macOS), scroll glides and
