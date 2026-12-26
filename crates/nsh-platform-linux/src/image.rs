@@ -159,6 +159,19 @@ pub(crate) fn load_icon(
     }
 }
 
+/// The bytes of `source` when they are at hand (a file, an asset, `data:`),
+/// read before this returns: for small files that leave GTK as they are,
+/// the tray's icon. `None` for a remote image.
+pub(crate) fn local_bytes(surface: &Surface, source: &ImageSource) -> Option<Vec<u8>> {
+    let context = context(surface, &source.uri);
+    let location = context.locate(source)?;
+    if matches!(location, Location::Url(_)) {
+        return None;
+    }
+    let bytes = nsh_core::image::loader::read_now(&location, &context).ok()?;
+    Some(bytes.to_vec())
+}
+
 /// A decoded image.
 #[derive(Clone)]
 struct Picture {

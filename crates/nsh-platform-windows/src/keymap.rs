@@ -19,7 +19,7 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use nsh_core::{
-    EventKind, EventPayload, PayloadValue, ROOT_ID,
+    EventKind, EventPayload, NodeId, PayloadValue, ROOT_ID,
     keymap::{Key, KeyFocus, KeyMatch, Keymap, Keystroke, Modifiers},
     platform::Os,
 };
@@ -50,6 +50,28 @@ pub(crate) fn clear(surface: &Surface) {
 /// held, repeats one). A binding passing the key through fires and leaves
 /// it to the window.
 pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+    take(surface, event, false)
+}
+
+/// [`key`] for a key down a native component's own window got, which is
+/// where the user types: a focused text input to the bindings' `when`.
+pub(crate) fn component_key(surface: &Rc<Surface>, window: NodeId, vk: u16, repeat: bool) -> bool {
+    let _root = crate::app_window::enter_any(surface, window);
+    let event = KeyEvent {
+        vk,
+        down: true,
+        repeat,
+        modifiers: crate::window::modifiers(),
+        scan: 0,
+        extended: false,
+        sys: false,
+        translated: false,
+        time: None,
+    };
+    take(surface, &event, true)
+}
+
+fn take(surface: &Rc<Surface>, event: &KeyEvent, in_component: bool) -> bool {
     let Some(table) = surface.keymap.table.borrow().clone() else {
         return false;
     };
@@ -67,7 +89,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     if crate::text_input::composing_focused_in(surface, window) {
         return false;
     }
-    let editing = crate::text_input::focused_in(surface, window).is_some();
+    let editing = in_component || crate::text_input::focused_in(surface, window).is_some();
     // Return and Space press a focused control: a binding of the focus
     // takes them first, any other leaves them to the control
     // (`crate::keyboard::activate`).

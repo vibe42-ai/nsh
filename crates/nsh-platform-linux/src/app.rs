@@ -682,6 +682,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> glib::ExitCode {
     let dev_host = source.is_dev_server();
     options.notifications = true;
     prefer_gl_on_nvidia();
+    keep_webkit_off_nvidia();
     fill_data_dirs();
     skip_idle_portal();
     // X11's WM_CLASS comes from the program name: the app's id, as the
@@ -1039,6 +1040,29 @@ fn prefer_gl_on_nvidia() {
     // only one reading the environment (the engine and the dev client start
     // with the window).
     unsafe { std::env::set_var("GSK_RENDERER", "ngl") };
+}
+
+/// Keeps WebKit's web processes off the GPU under NVIDIA's driver. A web
+/// view that closes ends its process, whose Skia GPU worker then races the
+/// driver's teardown and crashes: the desktop reports "WebKitWebProcess
+/// quit unexpectedly". The processes read the variables when they start;
+/// one the user set stays, and `WEBKIT_FORCE_DMABUF_RENDERER` opts out.
+fn keep_webkit_off_nvidia() {
+    let nvidia = ["/sys/module/nvidia", "/proc/driver/nvidia/version"]
+        .iter()
+        .any(|path| std::path::Path::new(path).exists());
+    if !nvidia || std::env::var_os("WEBKIT_FORCE_DMABUF_RENDERER").is_some() {
+        return;
+    }
+    for name in [
+        "WEBKIT_SKIA_ENABLE_CPU_RENDERING",
+        "WEBKIT_DISABLE_DMABUF_RENDERER",
+    ] {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: as in `prefer_gl_on_nvidia`.
+            unsafe { std::env::set_var(name, "1") };
+        }
+    }
 }
 
 /// Keeps GTK off the desktop portal for the run when none runs at start.

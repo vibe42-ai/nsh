@@ -11,7 +11,10 @@
 //!   image pipeline, off the main thread: the item shows once it has. An
 //!   SVG is a template, as on macOS and Windows: painted white when the
 //!   system is dark, black when light (panels don't say their color), and
-//!   painted again when the portal's `color-scheme` changes.
+//!   painted again when the portal's `color-scheme` changes. GNOME's bar is
+//!   dark in light mode too, so there the SVG is also handed over as a
+//!   symbolic icon ([`Symbolic`]), which the shell paints in its bar's text
+//!   color.
 //! - A primary click is `Activate`: the app's `onClick`, or, without one,
 //!   `ItemIsMenu` asks the panel to open the menu instead. The menu's items
 //!   are chosen through `Event(id, "clicked")` and reported as the menu bar's
@@ -59,6 +62,7 @@ const XML: &str = r#"<node>
     <property name="Title" type="s" access="read"/>
     <property name="Status" type="s" access="read"/>
     <property name="IconName" type="s" access="read"/>
+    <property name="IconThemePath" type="s" access="read"/>
     <property name="IconPixmap" type="a(iiay)" access="read"/>
     <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
     <property name="ItemIsMenu" type="b" access="read"/>
@@ -160,6 +164,8 @@ struct Shown {
     /// The loaded icon before painting, per side, if it is a template: it
     /// is painted again when the system's scheme changes.
     templates: Vec<(u32, Vec<u8>)>,
+    /// The template as the icon GNOME paints itself.
+    symbolic: Option<Symbolic>,
     /// The menu, numbered: entry `n` is `entries[n - 1]`.
     entries: Vec<Entry>,
     revision: u32,
@@ -349,6 +355,7 @@ fn publish(
         click: tray.click,
         pixmaps: Vec::new(),
         templates: Vec::new(),
+        symbolic: None,
         entries,
         revision: 1,
         generation,
@@ -420,8 +427,13 @@ fn load_icon(surface: &std::rc::Rc<Surface>, tray: &Tray, generation: u64) {
         return;
     };
     let loaded = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let svg = paints_symbolic_icons()
+        .then(|| crate::image::local_bytes(surface, source))
+        .flatten()
+        .map(std::rc::Rc::<[u8]>::from);
     for side in SIDES {
         let loaded = loaded.clone();
+        let svg = svg.clone();
         let source_uri = source.uri.clone();
         crate::image::load_icon(surface, source, side, move |result| {
             let (texture, template) = match result {
@@ -443,17 +455,21 @@ fn load_icon(surface: &std::rc::Rc<Surface>, tray: &Tray, generation: u64) {
                 .iter()
                 .map(|(side, template, square)| pixmap(square, dark, *template, *side))
                 .collect();
-            let templates = canvases
+            let templates: Vec<_> = canvases
                 .into_iter()
                 .filter(|(_, template, _)| *template)
                 .map(|(side, _, square)| (side, square))
                 .collect();
+            let svg = svg.filter(|_| !templates.is_empty());
             let current = TRAY.with(|t| {
                 let mut t = t.borrow_mut();
                 match t.as_mut() {
                     Some(shown) if shown.generation == generation => {
                         shown.pixmaps = pixmaps;
                         shown.templates = templates;
+                        if shown.symbolic.as_ref().map(|icon| &icon.svg) != svg.as_ref() {
+                            shown.symbolic = svg.and_then(|svg| Symbolic::write(svg, generation));
+                        }
                         true
                     }
                     _ => false,
@@ -463,6 +479,57 @@ fn load_icon(surface: &std::rc::Rc<Surface>, tray: &Tray, generation: u64) {
                 emit(ITEM_PATH, ITEM_INTERFACE, "NewIcon", None);
             }
         });
+    }
+}
+
+/// Whether the panel paints symbolic icons in its own text color: GNOME's
+/// (through the AppIndicator extension). Others draw the file as it is,
+/// black, so they get the pixels.
+fn paints_symbolic_icons() -> bool {
+    !sandboxed()
+        && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| {
+            desktops
+                .split(':')
+                .any(|desktop| desktop.eq_ignore_ascii_case("gnome"))
+        })
+}
+
+/// An SVG in an icon theme directory of its own, for `IconThemePath`,
+/// removed when dropped.
+struct Symbolic {
+    /// The directory.
+    theme: String,
+    /// The icon's name there: another one for each icon, since panels keep
+    /// an icon they have looked up.
+    name: String,
+    svg: std::rc::Rc<[u8]>,
+}
+
+impl Symbolic {
+    fn write(svg: std::rc::Rc<[u8]>, generation: u64) -> Option<Self> {
+        let theme =
+            glib::user_runtime_dir().join(format!("nsh-tray-{}-{generation}", std::process::id()));
+        let icon = Symbolic {
+            theme: theme.to_str()?.to_owned(),
+            name: format!("nsh-tray-{}-{generation}-symbolic", std::process::id()),
+            svg,
+        };
+        let apps = theme.join("hicolor/symbolic/apps");
+        let written = std::fs::create_dir_all(&apps)
+            .and_then(|()| std::fs::write(apps.join(format!("{}.svg", icon.name)), &icon.svg));
+        match written {
+            Ok(()) => Some(icon),
+            Err(e) => {
+                log::warn!("nsh: cannot write the tray's symbolic icon: {e}");
+                None
+            }
+        }
+    }
+}
+
+impl Drop for Symbolic {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.theme);
     }
 }
 
@@ -548,7 +615,12 @@ fn item_property(name: &str) -> glib::Variant {
             "Id" => crate::notifications::app().0.to_variant(),
             "Title" => s.title.to_variant(),
             "Status" => "Active".to_variant(),
-            "IconName" => "".to_variant(),
+            "IconName" => (s.symbolic.as_ref())
+                .map_or("", |icon| icon.name.as_str())
+                .to_variant(),
+            "IconThemePath" => (s.symbolic.as_ref())
+                .map_or("", |icon| icon.theme.as_str())
+                .to_variant(),
             "IconPixmap" => pixmaps(),
             "ToolTip" => {
                 let text = if s.tooltip.is_empty() {

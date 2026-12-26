@@ -112,7 +112,7 @@ use nsh_core::{
     },
 };
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearServerCertificateErrorActionsCompletedHandler,
     ContentLoadingEventHandler, CreateCoreWebView2CompositionControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
@@ -124,8 +124,10 @@ use webview2_com::{
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED, COREWEBVIEW2_DOWNLOAD_STATE,
         COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
-        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_MOUSE_EVENT_KIND,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL, COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE,
+        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND,
+        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+        COREWEBVIEW2_MOUSE_EVENT_KIND, COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL,
+        COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE,
         COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOUBLE_CLICK,
         COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN,
         COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP,
@@ -140,9 +142,9 @@ use webview2_com::{
         COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
         COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
         COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-        COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_POINTER_EVENT_KIND,
-        COREWEBVIEW2_PREFERRED_COLOR_SCHEME, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
-        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        COREWEBVIEW2_POINTER_EVENT_KIND, COREWEBVIEW2_PREFERRED_COLOR_SCHEME,
+        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
         COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW, COREWEBVIEW2_WEB_ERROR_STATUS,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, ICoreWebView2, ICoreWebView2_2,
         ICoreWebView2_4, ICoreWebView2_13, ICoreWebView2_14, ICoreWebView2CompositionController,
@@ -1975,10 +1977,45 @@ impl WebItem {
             }
             Ok(())
         }));
+        // The window never hears the keys the page has: the app's shortcuts
+        // take theirs first here.
+        let weak = Rc::downgrade(self);
+        let key = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let (Some(item), Some(args)) = (weak.upgrade(), args) else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+            let mut vk = 0;
+            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+            // SAFETY: WebView2 getters on the event's live object.
+            unsafe {
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut vk)?;
+                args.PhysicalKeyStatus(&mut status)?;
+            }
+            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+            {
+                return Ok(());
+            }
+            if let (Some(surface), Some((window, _))) = (item.surface.upgrade(), item.host.get())
+                && crate::keymap::component_key(
+                    &surface,
+                    window,
+                    vk as u16,
+                    status.WasKeyDown.as_bool(),
+                )
+            {
+                // SAFETY: a WebView2 call on the event's live object.
+                unsafe { args.SetHandled(true)? };
+            }
+            Ok(())
+        }));
         // SAFETY: WebView2 calls on the live controllers; the handlers hold
         // the item weakly.
         unsafe {
             let _ = composition.add_CursorChanged(&cursor, &mut token);
+            let _ = controller.add_AcceleratorKeyPressed(&key, &mut token);
             let _ = controller.add_GotFocus(&got, &mut token);
             let _ = controller.add_LostFocus(&lost, &mut token);
             let _ = controller.add_MoveFocusRequested(&tab_out, &mut token);
