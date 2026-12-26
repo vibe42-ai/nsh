@@ -149,6 +149,7 @@ impl<M: TextEngine> Core<M> {
             root,
             viewport,
             mount: Vec::new(),
+            taken_out: Vec::new(),
             reorder_batch: None,
             track_tree_order: false,
             tree_order_changed: false,

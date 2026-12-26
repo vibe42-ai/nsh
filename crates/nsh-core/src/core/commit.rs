@@ -1,5 +1,7 @@
 //! Committing a batch: rounds, work counts and tree order tracking.
 
+use rustc_hash::FxHashSet;
+
 use super::*;
 
 impl<M: TextEngine> Core<M> {
@@ -172,6 +174,7 @@ impl<M: TextEngine> Core<M> {
             self.mount.push(MountItem::TreeOrder(order));
         }
         self.drop_superseded_keymaps();
+        self.drop_moot_removals();
         self.end_laps(Phase::Mount);
         if self.mount.is_empty() || matches!(self.mount[..], [MountItem::LayoutAnimation(_)]) {
             self.mount.clear();
@@ -183,6 +186,45 @@ impl<M: TextEngine> Core<M> {
                 items: std::mem::take(&mut self.mount),
             })
         }
+    }
+
+    /// A view the commit takes out of a view it deletes, and deletes too,
+    /// leaves with that view: its `Remove` is dropped. What the app gave a
+    /// Rust component (a button's label, a list's rows) is taken out as the
+    /// component is released; sent, that would empty the component while the
+    /// dialog it is in still fades out.
+    fn drop_moot_removals(&mut self) {
+        if self.taken_out.is_empty() {
+            return;
+        }
+        let taken_out = std::mem::take(&mut self.taken_out);
+        let deleted: FxHashSet<NodeId> = self
+            .mount
+            .iter()
+            .filter_map(|m| match m {
+                MountItem::Delete { id } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if deleted.is_empty() {
+            return;
+        }
+        let mut moot: FxHashSet<NodeId> = taken_out
+            .into_iter()
+            .filter(|(id, parent)| deleted.contains(id) && deleted.contains(parent))
+            .map(|(id, _)| id)
+            .collect();
+        if moot.is_empty() {
+            return;
+        }
+        // One placed elsewhere in the same commit is not where it was.
+        for item in &self.mount {
+            if let MountItem::Insert { child, .. } = item {
+                moot.remove(child);
+            }
+        }
+        self.mount
+            .retain(|m| !matches!(m, MountItem::Remove { id } if moot.contains(id)));
     }
 
     /// Include logical document order in mount batches for a platform's focus traversal.

@@ -23,6 +23,11 @@
 //! animate each frame with the layout animation before it, from where the
 //! view shows. A turn is the engine's (`Core::begin_mount_turn`), whose
 //! commits reach the platform as one batch.
+//!
+//! A list virtualized against a view around it (`parent_viewport.rs`) leaves
+//! the scrolling to that view, and leads the cells placed for another row
+//! only. A layout animation scoped to a node (`layout_scope.rs`) skips those
+//! cells too: they are where their row is, not coming from another's place.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -51,6 +56,17 @@ impl ListMotion {
     /// The turn's layout animation, when it moves frames.
     pub(super) fn active(&self) -> bool {
         self.layout.is_some()
+    }
+
+    /// A list placed `placed`: the cells that show another row than they
+    /// did stay put for the rest of the turn.
+    pub(super) fn appear(&mut self, placed: &Placed) {
+        self.appeared.extend(placed.new.iter().copied());
+    }
+
+    /// The cells placed for another row in the turn.
+    pub(super) fn appeared(&self) -> &FxHashSet<Key> {
+        &self.appeared
     }
 }
 
@@ -105,7 +121,6 @@ impl<M: TextEngine> Core<M> {
             return;
         };
         let motion = &mut self.list_motion;
-        motion.appeared.extend(placed.new.iter().copied());
         let total = {
             let s = motion.scrolled.entry(list).or_insert(0.0);
             *s += scrolled;
@@ -195,7 +210,7 @@ impl<M: TextEngine> Core<M> {
     }
 
     /// Whether `key` is one of `cells` of list `list`, or inside one.
-    fn within(&self, mut key: Key, list: Key, cells: &FxHashSet<Key>) -> bool {
+    pub(super) fn within(&self, mut key: Key, list: Key, cells: &FxHashSet<Key>) -> bool {
         while key != NO_KEY && key != list {
             if cells.contains(&key) {
                 return true;

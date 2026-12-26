@@ -2276,6 +2276,9 @@ pub struct Core<M: TextEngine> {
     root: Key,
     viewport: Size<Points>,
     mount: Vec<MountItem>,
+    /// The views `mount` takes out (`Remove`), each with the view it was in
+    /// (`Core::drop_moot_removals`).
+    taken_out: Vec<(NodeId, NodeId)>,
     /// The region reorder being applied, while its child vectors stay in
     /// their rebuilt order ([`ReorderBatch`]).
     reorder_batch: Option<ReorderBatch>,

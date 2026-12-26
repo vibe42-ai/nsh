@@ -1019,6 +1019,61 @@ fn bench_host_children_and_regions() {
     }
 }
 
+/// What JS gave a component leaves with the view around the component when
+/// one commit deletes them all: a `Remove` of its own would take it off a
+/// dialog that still fades out. Kept by JS, it is removed.
+#[test]
+fn a_js_child_deleted_with_the_view_around_its_host_is_not_removed_first() {
+    let (dialog, host, leaf) = (2, 4, 6);
+    let mounted = || {
+        let mut c = core();
+        let mut registry = Registry::new();
+        registry.register::<EachHost>();
+        c.set_components(registry);
+        let mut ops: Vec<Op> = [dialog, host, leaf]
+            .map(|id| Op::Create { id, tag: Tag::View })
+            .into();
+        ops.push(Op::SetProp {
+            id: host,
+            prop: crate::Prop::Component(std::any::type_name::<EachHost>().into()),
+        });
+        for (parent, child) in [(ROOT_ID, dialog), (dialog, host), (host, leaf)] {
+            ops.push(Op::Insert {
+                parent,
+                child,
+                before: None,
+            });
+        }
+        apply(&mut c, ops);
+        c.commit().unwrap();
+        c
+    };
+    let removed = |ops: Vec<Op>| -> Vec<NodeId> {
+        let mut c = mounted();
+        apply(&mut c, ops);
+        let batch = c.commit().unwrap();
+        batch
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                MountItem::Remove { id } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    };
+    let close = |released: &[NodeId]| {
+        let mut ops = vec![Op::Remove {
+            parent: ROOT_ID,
+            child: dialog,
+        }];
+        ops.extend(released.iter().map(|&id| Op::Release { id }));
+        ops
+    };
+    assert_eq!(removed(close(&[dialog, host, leaf])), [dialog]);
+    assert_eq!(removed(close(&[leaf, host, dialog])), [dialog]);
+    assert_eq!(removed(close(&[dialog, host])), [dialog, leaf]);
+}
+
 /// A JS child moved into a new view of JS's (`<If>` switching from the
 /// bare child to the child in a wrapper) leaves its host, in any order of
 /// JS's ops: JS's own move inserts it into the wrapper with no `Remove`

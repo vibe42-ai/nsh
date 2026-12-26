@@ -72,6 +72,7 @@ final class Mounter {
     private static final int NAV_SHADER = 38;
     private static final int GPU_VIEW = 39;
     private static final int FRAME_CONTENT = 40;
+    private static final int DELETING = 41;
     /** The surface lays out right to left: native widgets mirror. */
     boolean rtl;
     /** The app's appearance (`nsh_core::platform::Appearance`): 0 the system's, 1 light, 2 dark. */
@@ -538,6 +539,12 @@ final class Mounter {
                     break;
                 }
                 case DELETE: delete(b.getInt()); break;
+                case DELETING:
+                    for (int i = b.getInt(); i > 0; i--) {
+                        View v = views.get(b.getInt());
+                        if (v != null) deleting.add(v);
+                    }
+                    break;
                 case FRAME: frame(b.getInt(), b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat()); break;
                 case VIEW_STYLE: style(b); break;
                 case TEXT: {
@@ -945,6 +952,7 @@ final class Mounter {
         staleValues.clear();
         if (!unsizedImages.isEmpty()) loadUnsizedImages();
         finishNavigation();
+        letGo();
         // Commands run before the navigation: a page's `focus()` in the
         // batch that pushes it finds the page placed only now, so it is
         // focused before the frame draws.
@@ -1376,6 +1384,31 @@ final class Mounter {
         }
     }
 
+    /** The views this batch deletes, when more than one: those inside another leave with it. */
+    private final java.util.Set<View> deleting =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** Views deleted in this batch that show an image. */
+    private final java.util.ArrayList<View> pictured = new java.util.ArrayList<>();
+
+    /** Whether a view around {@code v} is deleted with it: {@code v} stays in it, for a dialog that fades out. */
+    private boolean leavesInside(View v) {
+        if (deleting.isEmpty() || v == null) return false;
+        for (ViewParent p = v.getParent(); p instanceof View; p = p.getParent()) {
+            if (deleting.contains(p)) return true;
+        }
+        return false;
+    }
+
+    /** The batch is applied: the images of deleted views go, those in a closing dialog once it is gone. */
+    private void letGo() {
+        deleting.clear();
+        for (int i = 0; i < pictured.size(); i++) {
+            View v = pictured.get(i);
+            ModalHost.whenGone(v, () -> releaseImages(v));
+        }
+        pictured.clear();
+    }
+
     void delete(int id) {
         View v = views.get(id);
         // Still in the tree: a subtree released at once comes as deletes
@@ -1421,8 +1454,10 @@ final class Mounter {
         stickyHosts.remove(id);
         forgetStickyOffset(id);
         if (v instanceof ScrollBox) ((ScrollBox) v).forgetSticky();
-        detach(v);
-        releaseImages(v);
+        // A dialog's root leaves with its window.
+        if (modal == null && !leavesInside(v)) detach(v);
+        if (v instanceof ImageBox) cancelImage((ImageBox) v);
+        if (v instanceof ImageBox || v instanceof CanvasBox || v instanceof VideoBox) pictured.add(v);
         if (v instanceof WebBox) ((WebBox) v).destroy();
         if (v instanceof VideoBox) ((VideoBox) v).destroy();
         if (v instanceof ComponentBox) ((ComponentBox) v).destroy();

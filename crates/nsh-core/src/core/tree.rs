@@ -958,6 +958,7 @@ impl<M: TextEngine> Core<M> {
                 && !self.nodes[key as usize].is_overlay()
             {
                 self.mount.push(MountItem::Remove { id });
+                self.taken_out.push((id, self.nodes[parent as usize].id));
                 self.note_restructured(parent);
             }
         }
