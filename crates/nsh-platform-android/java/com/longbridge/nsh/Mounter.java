@@ -1095,6 +1095,7 @@ final class Mounter {
             audio = null;
         }
         clearMediaSession();
+        for (int i = 0; i < stacks.size(); i++) stacks.get(i).finishTransition();
         for (int i = 0; i < views.size(); i++) {
             View v = views.valueAt(i);
             releaseImages(v);
@@ -1399,14 +1400,47 @@ final class Mounter {
         return false;
     }
 
-    /** The batch is applied: the images of deleted views go, those in a closing dialog once it is gone. */
+    /**
+     * The page {@code v} is, or is in, that its stack takes off: it slides away with its content, so its deleted
+     * views stay in it and hold what they show until the stack is done with it
+     * ({@link StackBox.ScreenBox#whenGone}). Null outside one, and where the stack goes along with it.
+     */
+    private StackBox.ScreenBox leavingPage(View v) {
+        StackBox.ScreenBox found = null;
+        for (Object p = v; p instanceof View; p = ((View) p).getParent()) {
+            if (!(p instanceof StackBox.ScreenBox) || !(((View) p).getParent() instanceof StackBox)) continue;
+            StackBox.ScreenBox page = (StackBox.ScreenBox) p;
+            StackBox stack = (StackBox) page.getParent();
+            if (views.get(stack.id) != stack || deleting.contains(stack)) continue;
+            // The outermost: a stack in a page that leaves goes with that page.
+            if (!stack.screens.contains(page.id) || stack.popped.contains(page.id) || deleting.contains(page)) {
+                found = page;
+            }
+        }
+        return found;
+    }
+
+    /** The batch is applied: the images of deleted views go, those in a closing dialog or page once it is gone. */
     private void letGo() {
         deleting.clear();
         for (int i = 0; i < pictured.size(); i++) {
             View v = pictured.get(i);
-            ModalHost.whenGone(v, () -> releaseImages(v));
+            StackBox.ScreenBox page = leavingPage(v);
+            if (page != null) page.whenGone(() -> releaseImages(v));
+            else ModalHost.whenGone(v, () -> releaseImages(v));
         }
         pictured.clear();
+    }
+
+    /** Deleted view {@code v} gives up its textures and its web page, video or component. */
+    private static void dispose(View v) {
+        if (v instanceof Box) {
+            ((Box) v).dropShader();
+            ((Box) v).dropGpuView();
+        }
+        if (v instanceof WebBox) ((WebBox) v).destroy();
+        if (v instanceof VideoBox) ((VideoBox) v).destroy();
+        if (v instanceof ComponentBox) ((ComponentBox) v).destroy();
     }
 
     void delete(int id) {
@@ -1432,7 +1466,12 @@ final class Mounter {
             modals.remove(id);
             touchTrackers.remove(modal.touches());
         }
-        if (v instanceof StackBox) stacks.remove(v);
+        if (v instanceof StackBox) {
+            stacks.remove(v);
+            ((StackBox) v).finishTransition();
+        }
+        // Read before the view leaves its parent.
+        StackBox.ScreenBox page = modal == null ? leavingPage(v) : null;
         SelectableView area = selectableViews.get(id);
         if (area != null) {
             area.remove();
@@ -1442,10 +1481,6 @@ final class Mounter {
         scrollFollowScreens.remove(id);
         if (v instanceof StackBox.ScreenBox) ((StackBox.ScreenBox) v).detachScroll();
         navShaders.delete(id);
-        if (v instanceof Box) {
-            ((Box) v).dropShader();
-            ((Box) v).dropGpuView();
-        }
         Animator running = layoutAnimators.get(id);
         if (running != null) running.cancel();
         stopEffects(id);
@@ -1455,12 +1490,11 @@ final class Mounter {
         forgetStickyOffset(id);
         if (v instanceof ScrollBox) ((ScrollBox) v).forgetSticky();
         // A dialog's root leaves with its window.
-        if (modal == null && !leavesInside(v)) detach(v);
+        if (modal == null && page == null && !leavesInside(v)) detach(v);
         if (v instanceof ImageBox) cancelImage((ImageBox) v);
         if (v instanceof ImageBox || v instanceof CanvasBox || v instanceof VideoBox) pictured.add(v);
-        if (v instanceof WebBox) ((WebBox) v).destroy();
-        if (v instanceof VideoBox) ((VideoBox) v).destroy();
-        if (v instanceof ComponentBox) ((ComponentBox) v).destroy();
+        if (page != null) page.whenGone(() -> dispose(v));
+        else dispose(v);
         if (v instanceof ScrollBox) {
             ((ScrollBox) v).unmounted = true;
             ((ScrollBox) v).headerScrollListener = null;
@@ -2758,7 +2792,8 @@ final class Mounter {
         } else if (modals.get(id) != null) {
             dirtyModals.add(id);
         } else if (child != null) {
-            detach(child);
+            // A header item goes with the page that leaves.
+            if (leavingPage(child) == null) detach(child);
             dirtyScreens.add(parentId);
         }
         return true;

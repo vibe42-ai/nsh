@@ -248,12 +248,22 @@ final class StackBox extends FrameLayout implements Node {
         if (t != null) t.finish();
     }
 
+    /** `screen` is out of the stack: what the app deleted of it while it was still going lets go. */
+    private void takeOff(ScreenBox screen) {
+        screen.setLayerType(LAYER_TYPE_NONE, null);
+        removeView(screen);
+        screen.runWhenGone();
+    }
+
+    /** Ends a page change that still runs at once, where it would have ended: the stack or its app goes. */
+    void finishTransition() {
+        finishNav();
+        if (transition != null) transition.end();
+    }
+
     /** Only the top screen is visible; covered screens are `GONE` and removed screens leave. */
     private void settle(List<ScreenBox> leaving) {
-        for (ScreenBox s : leaving) {
-            s.setLayerType(LAYER_TYPE_NONE, null);
-            removeView(s);
-        }
+        for (ScreenBox s : leaving) takeOff(s);
         for (int i = 0; i < shown.size(); i++) {
             ScreenBox s = shown.get(i);
             boolean top = i == shown.size() - 1;
@@ -324,7 +334,15 @@ final class StackBox extends FrameLayout implements Node {
 
             @Override
             public void onAnimationEnd(Animator animation) {
-                if (!cancelled) settle(leaving);
+                if (!cancelled) {
+                    settle(leaving);
+                } else {
+                    // The change that cuts it short settles the screens it
+                    // knows of (`shown`): these had left before it.
+                    for (ScreenBox s : leaving) {
+                        if (!shown.contains(s)) takeOff(s);
+                    }
+                }
                 // Ended, or cut short by the next change: its motion is over.
                 tell(upper, Native.TRANSITION_END, !push);
             }
@@ -567,6 +585,9 @@ final class StackBox extends FrameLayout implements Node {
         backProgress = -1;
         shown.remove(shown.size() - 1);
         popped.add(upper.id);
+        // A slide still running ends here, as in `reconcile`: two at once
+        // would place the same screens.
+        if (transition != null) transition.cancel();
         List<ScreenBox> leaving = new ArrayList<>();
         leaving.add(upper);
         if (progress == 0 && shaderAnimate(lower, upper, false, leaving, gesture)) {
@@ -630,6 +651,18 @@ final class StackBox extends FrameLayout implements Node {
         private android.animation.ValueAnimator toolbarColorAnim;
         /** The scroll view followed when {@code transparent && backgroundOnScroll}. */
         private ScrollBox followedScroll;
+        /** What its deleted views still hold, let go once its stack took it off ({@link Mounter#leavingPage}). */
+        private final List<Runnable> whenGone = new ArrayList<>();
+
+        void whenGone(Runnable then) {
+            whenGone.add(then);
+        }
+
+        private void runWhenGone() {
+            List<Runnable> all = new ArrayList<>(whenGone);
+            whenGone.clear();
+            for (Runnable r : all) r.run();
+        }
 
         ScreenBox(Context context, Mounter mounter, int id) {
             super(context);

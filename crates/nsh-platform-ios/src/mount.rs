@@ -753,6 +753,15 @@ struct LeavingScreen {
     animation: nsh_core::ScreenAnimation,
 }
 
+/// A view deleted while the page it is in, `page`, slides away
+/// ([`Mounter::leaving_page`]).
+struct LeftView {
+    page: Retained<crate::navigation::ScreenController>,
+    id: NodeId,
+    /// What it shows: a text's layout, a video, a native component.
+    _slot: Box<Slot>,
+}
+
 /// Applies mount batches to UIKit views. Main thread only.
 pub(crate) struct Mounter {
     /// By node id. Ids only grow, so a `Vec` indexed by id would grow with
@@ -945,6 +954,9 @@ pub(crate) struct Mounter {
     /// releases it in the same batch, before [`Mounter::finish_navigation`]
     /// changes the stack.
     leaving_screens: rustc_hash::FxHashMap<NodeId, LeavingScreen>,
+    /// Deleted views still shown by a page that slides away, let go once it
+    /// is off the screen ([`Mounter::release_left`]).
+    left: Vec<LeftView>,
     /// The tint of this surface's alerts and action sheets, from its
     /// tokens ([`crate::system::alert_tint`]).
     alert_tint: Option<nsh_core::element::AdaptiveColor>,
@@ -1050,6 +1062,7 @@ impl Mounter {
             text_colors: crate::interaction::TextColors::new(&target_for_link),
             nav_shaders: rustc_hash::FxHashMap::default(),
             leaving_screens: rustc_hash::FxHashMap::default(),
+            left: Vec::new(),
             alert_tint: None,
             dialogs: Default::default(),
             hosts: Default::default(),
@@ -1688,6 +1701,8 @@ impl Mounter {
                     }
                     Some((self.root_view_of(view)?, view.window()?))
                 });
+                // Read before the view's place in the tree is forgotten.
+                let page = self.leaving_page(id);
                 let hosted = self.remove_hosted(id);
                 self.tree_changed = true;
                 if let Some(prev) = self.sticky.remove(&id) {
@@ -1760,7 +1775,12 @@ impl Mounter {
                         self.touch_listener_changed(false);
                     }
                     self.touch_trackers.retain(|(root, _)| *root != id);
-                    if !inside {
+                    if page.is_some() {
+                        // It stays in the page without the keyboard.
+                        if restore.is_some() {
+                            s.native.view().resignFirstResponder();
+                        }
+                    } else if !inside {
                         s.native.view().removeFromSuperview();
                     }
                     for key in [&s.image_key, &s.placeholder_key].into_iter().flatten() {
@@ -1768,13 +1788,17 @@ impl Mounter {
                     }
                     self.unlink_anim_view_nodes(id, &s.bindings);
                     self.dirty_animated.remove(&id);
+                    if let Some(page) = &page {
+                        self.left.push(LeftView {
+                            page: page.clone(),
+                            id,
+                            _slot: s,
+                        });
+                    }
                 }
-                let was_screen = self.shaders.draws_screen(id);
-                self.shaders.remove(id);
-                if was_screen {
-                    self.release_root_effect();
+                if page.is_none() {
+                    self.drop_drawn(id);
                 }
-                self.gpu.deleted(id);
                 self.nav_shaders.remove(&id);
                 if let Some((root, window)) = restore {
                     self.target.restore_root_focus(root, window);
@@ -4850,6 +4874,78 @@ impl Mounter {
         true
     }
 
+    /// What the GPU draws for deleted view `id` goes.
+    fn drop_drawn(&mut self, id: NodeId) {
+        let was_screen = self.shaders.draws_screen(id);
+        self.shaders.remove(id);
+        if was_screen {
+            self.release_root_effect();
+        }
+        self.gpu.deleted(id);
+    }
+
+    /// The page view `id` is, or is in, that its stack takes off while it is
+    /// on screen. The app lets go of a page it pops at once, and UIKit
+    /// slides that page away: its deleted views stay in it, and hold what
+    /// they show, until it is off the screen ([`Mounter::release_left`]).
+    /// The outermost: a stack in a page that leaves goes with that page.
+    fn leaving_page(&self, id: NodeId) -> Option<Retained<crate::navigation::ScreenController>> {
+        let leaves = |page: &crate::navigation::ScreenController| {
+            let id = page.screen_id();
+            (self.deleting.contains(&id) || !self.hosts.contains_key(&id))
+                && page
+                    .viewIfLoaded()
+                    .is_some_and(|view| view.window().is_some())
+        };
+        match &self.slot(id)?.native {
+            Native::Modal(_) => None,
+            // In the navigation bar, not in the page.
+            Native::HeaderItem(_) => {
+                let page = *self.hosts.get(&id)?;
+                match self.slot(page).map(|s| &s.native) {
+                    Some(Native::Screen(screen)) => Some(&screen.controller),
+                    _ => self
+                        .left
+                        .iter()
+                        .find(|l| l.page.screen_id() == page)
+                        .map(|l| &l.page),
+                }
+                .filter(|page| leaves(page))
+                .cloned()
+            }
+            native => {
+                let mut found = None;
+                let mut responder = native.view().nextResponder();
+                while let Some(r) = responder {
+                    responder = r.nextResponder();
+                    if let Ok(page) = r.downcast::<crate::navigation::ScreenController>()
+                        && leaves(&page)
+                    {
+                        found = Some(page);
+                    }
+                }
+                found
+            }
+        }
+    }
+
+    /// Lets go of the deleted views of pages that are off the screen.
+    fn release_left(&mut self) {
+        if self.left.is_empty() {
+            return;
+        }
+        let (still, gone): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.left).into_iter().partition(|l| {
+                l.page
+                    .viewIfLoaded()
+                    .is_some_and(|view| view.window().is_some())
+            });
+        self.left = still;
+        for view in gone {
+            self.drop_drawn(view.id);
+        }
+    }
+
     /// The counterpart of [`Mounter::insert_hosted`] for removals.
     fn remove_hosted(&mut self, id: NodeId) -> bool {
         let Some(parent) = self.hosts.remove(&id) else {
@@ -4920,7 +5016,10 @@ impl Mounter {
                 }
             }
             Some(Native::HeaderItem(view)) => {
-                view.removeFromSuperview();
+                // One of a page the app lets go of leaves with the page.
+                if !self.deleting.contains(&parent) {
+                    view.removeFromSuperview();
+                }
                 self.dirty_headers.push(parent);
             }
             Some(Native::Modal(modal)) => {
@@ -5198,6 +5297,7 @@ impl Mounter {
         self.leaving_screens
             .retain(|stack, _| deferred.contains(stack));
         self.shaders.release_held(|key| deferred.contains(&key));
+        self.release_left();
     }
 
     /// Presents and dismisses the modals whose place in the tree changed.
@@ -5463,6 +5563,16 @@ impl Mounter {
         }
         if self.deferred_stacks.contains(&id) {
             Self::finish_deferred(&self.shared, id);
+        }
+        if !self.left.is_empty() {
+            // UIKit takes the page off around this callback.
+            let shared = self.shared.clone();
+            DispatchQueue::main().exec_async(move || {
+                let mtm = MainThreadMarker::new().expect("main queue");
+                if let Some(m) = shared.get(mtm).borrow_mut().as_mut() {
+                    m.release_left();
+                }
+            });
         }
     }
 

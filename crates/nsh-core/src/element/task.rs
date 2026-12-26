@@ -64,6 +64,9 @@ impl Wake for TaskWaker {
 pub(crate) enum Action {
     /// About a frame of a drag and drop (its session): `core/drag.rs`.
     DragTick(u64),
+    /// The hold of a finger on a drag source came due
+    /// ([`super::ElementRef::lift_drag`]).
+    DragLift(u32),
     /// A drop destination's JS `canDrop` answered for a drag (its
     /// session): whether it takes the value.
     DropAnswer {
@@ -574,6 +577,16 @@ enum TaskRuntime {
     Lazy(Box<dyn FnOnce() -> Handle>),
 }
 
+/// A finger down on a drag source, until it drags or swipes
+/// (`core/drag.rs`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DragPress {
+    pub(crate) finger: u32,
+    /// Its hold came due ([`super::ElementRef::lift_drag`]): moving it
+    /// drags from now on.
+    pub(crate) lifted: bool,
+}
+
 /// The executor of one core's component tasks.
 #[derive(Default)]
 pub(crate) struct Executor {
@@ -593,6 +606,8 @@ pub(crate) struct Executor {
     pub(crate) back: Rc<RefCell<super::back::BackListeners>>,
     /// The components' listeners of the back gesture's steps.
     pub(crate) back_progress: Rc<RefCell<super::back::BackProgressListeners>>,
+    /// The finger down on a drag source that has not dragged it.
+    pub(crate) drag_press: std::cell::Cell<Option<DragPress>>,
     /// The components' listeners of the host's events
     /// ([`super::on_host_event`]).
     pub(crate) host_events: Rc<RefCell<super::host_events::HostListeners>>,

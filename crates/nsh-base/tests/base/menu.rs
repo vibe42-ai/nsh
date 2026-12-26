@@ -27,7 +27,7 @@ use nsh_base::{
     menu_item, submenu,
 };
 use nsh_core::{
-    Checked, Command, MountItem, NodeId, Size,
+    Checked, Command, MountItem, NodeId, Size, TouchPhase,
     element::Root,
     platform::{CONTEXT_MENU_COMPONENT, Idiom, Os},
     prelude::*,
@@ -1345,40 +1345,93 @@ fn a_tap_on_a_context_menus_trigger_still_presses() {
 /// listening.
 fn hold_row(app: &mut App, pointer_type: nsh_core::PointerType) {
     let row = app.seen.lock().unwrap().test_ids["row"];
-    let touch = |phase| {
-        EventPayload::Touch(Box::new(nsh_core::TouchEvent {
-            phase,
-            timestamp: 0.0,
-            points: vec![nsh_core::TouchPoint {
-                id: 1,
-                target: row,
-                path: if phase == nsh_core::TouchPhase::Start {
-                    vec![row]
-                } else {
-                    Vec::new()
-                },
-                page: point(px(10.0), px(110.0)),
-                location: point(px(10.0), px(10.0)),
-                changed: true,
-                pointer_type,
-                pressure: 0.5,
-                tilt_x: 0.0,
-                tilt_y: 0.0,
-                coalesced: Vec::new(),
-                eraser: false,
-                barrel: false,
-            }],
-            modifiers: Default::default(),
-            activated: None,
-        }))
-    };
-    let control = app.app.engine().control();
-    control.dispatch_event(
+    app.app.engine().control().dispatch_event(
         nsh_core::ROOT_ID,
         EventKind::Touch,
-        touch(nsh_core::TouchPhase::Start),
+        row_touch(row, pointer_type, TouchPhase::Start, 0.0, 110.0),
     );
     app.app.wait(std::time::Duration::from_millis(600)).unwrap();
+}
+
+/// One finger (or pointer) on the row with node id `row`, at `y`.
+fn row_touch(
+    row: nsh_core::NodeId,
+    pointer_type: PointerType,
+    phase: TouchPhase,
+    timestamp: f64,
+    y: f32,
+) -> EventPayload {
+    EventPayload::Touch(Box::new(nsh_core::TouchEvent {
+        phase,
+        timestamp,
+        points: vec![nsh_core::TouchPoint {
+            id: 1,
+            target: row,
+            path: if phase == TouchPhase::Start {
+                vec![row]
+            } else {
+                Vec::new()
+            },
+            page: point(px(10.0), px(y)),
+            location: point(px(10.0), px(10.0)),
+            changed: true,
+            pointer_type,
+            pressure: 0.5,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            coalesced: Vec::new(),
+            eraser: false,
+            barrel: false,
+        }],
+        modifiers: Default::default(),
+        activated: None,
+    }))
+}
+
+/// A draggable row with a context menu (Rename).
+#[component]
+fn DraggableRow() -> impl IntoElement {
+    view().pt(px(100.0)).child(
+        context_menu()
+            .trigger(
+                view()
+                    .test_id("row")
+                    .w(px(200.0))
+                    .h(px(40.0))
+                    .drag_value(DragValue::new("row"))
+                    .child(text("Row")),
+            )
+            .child(menu_item().child(text("Rename"))),
+    )
+}
+
+#[test]
+fn a_finger_held_on_a_drag_source_drags_it_and_opens_the_menu_as_it_lifts_in_place() {
+    let start = || start_on(nsh_testing::windowed_root::<DraggableRow>(), Os::Android);
+    let touch = |app: &mut App, phase, timestamp, y| {
+        let row = app.seen.lock().unwrap().test_ids["row"];
+        app.app.engine().control().dispatch_event(
+            nsh_core::ROOT_ID,
+            EventKind::Touch,
+            row_touch(row, PointerType::Touch, phase, timestamp, y),
+        );
+        app.app.settle();
+    };
+    let held = std::time::Duration::from_millis(600);
+    let mut app = start();
+    touch(&mut app, TouchPhase::Start, 0.0, 110.0);
+    app.app.wait(held).unwrap();
+    assert!(!app.app.shows("Rename"), "the finger may drag the row yet");
+    touch(&mut app, TouchPhase::End, 600.0, 110.0);
+    app.app.wait_for("Rename").unwrap();
+
+    let mut app = start();
+    touch(&mut app, TouchPhase::Start, 0.0, 110.0);
+    app.app.wait(held).unwrap();
+    touch(&mut app, TouchPhase::Move, 600.0, 117.0);
+    touch(&mut app, TouchPhase::End, 700.0, 117.0);
+    app.app.wait(held).unwrap();
+    assert!(!app.app.shows("Rename"), "the row was dragged");
 }
 
 #[test]

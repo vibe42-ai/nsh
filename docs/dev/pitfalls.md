@@ -394,6 +394,16 @@ Things that were found the hard way. Read the section of the area you change bef
   delegate when the stack is created can be overwritten. Bind the current recognizer in `didShow`, after UIKit has
   configured the screen, so hidden headers use NSH's mounted `popOnSwipe` / `popOnBack` policy too. Verify the gesture
   with real system edge input; the in-process test agent does not start UIKit's interactive pop.
+- **A page popped by code is on screen after its nodes are gone**: the pop animates over a third of a second, while the
+  batch that removed the page deletes its views at once. Taking them out of the controller's view showed the
+  controller's own white, and a terminal's or a canvas' content went first. `mount.rs` leaves the views of a page that
+  is leaving where they are (`Mounter::left`), forgets their ids, and drops them after `didShow`
+  (`release_left`).
+- **The edge swipe back and a horizontal pan inside the page start on the same movement**: the pan's
+  `activeOffsetX` can be shorter than UIKit's own slop, so whichever recognizes first wins. `StackDelegate` makes the
+  pan wait for the edge recognizer (`gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:`), and `PanGate`
+  holds back a pan that starts on the edge the page pops from (`edge_swipe_goes_first`). The swipe from the middle of
+  the page (iOS 26) is the other way round: it waits for the pan.
 - **`UIAlertController` asserts when its presentation controller's delegate is set**; a popover action sheet (iPad, Mac) hides
   its cancel action and runs it on a tap outside, so sheets without one get a hidden, untitled cancel answering "dismissed" (`null`).
 - **Catalyst: a mouse drag does not scroll a UIScrollView** (Mac behavior); test scrolling with trackpad-style scroll wheel
@@ -742,6 +752,11 @@ Things that were found the hard way. Read the section of the area you change bef
   push) would otherwise cover the revealed one. A push or replace keeps the new top in front. The views' order does
   not matter to a `transitionShader`, which draws both pages itself. `tests/stack-pop-order/run.py` checks push, pop,
   a `setRoutes` two pages shorter, a pop during a push and the back button on a device or emulator.
+- **Android, a page deleted while it slides off**: the app lets go of a popped page at once, so its `Delete`s land in the
+  batch that pops it or, after the back button, in the first ones of the slide. Taking the views out as they are deleted
+  left only the revealed page moving. `Mounter.leavingPage` finds the page a deleted view goes with: the view stays in it
+  and keeps its texture, web page, video, component and images until `StackBox.takeOff`, when the slide ends or the next
+  change cuts it short. The same run checks it.
 - **Android, animations out of sight**: HWUI draws the window again for any view whose properties change, seen or
   not. Native loops keep running on cards scrolled away (the gallery's Animations page: the hero's orbits, Aurora's
   drifting lights), and a still screen above them drew 120 frames a second on a Pixel 10 Pro (~4.5 ms of

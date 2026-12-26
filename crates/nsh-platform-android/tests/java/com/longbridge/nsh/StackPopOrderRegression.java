@@ -19,7 +19,7 @@ import java.util.function.BooleanSupplier;
  * one sliding away.
  */
 public final class StackPopOrderRegression extends Instrumentation {
-    private static final int STACK = 2, LIST = 3, PAGE = 4, DETAIL = 5;
+    private static final int STACK = 2, LIST = 3, PAGE = 4, DETAIL = 5, CONTENT = 10;
     private HostActivity host;
 
     @Override public void onCreate(Bundle arguments) {
@@ -75,7 +75,8 @@ public final class StackPopOrderRegression extends Instrumentation {
             });
             settled(LIST);
             depthCues();
-            result.putString("stream", "StackPopOrderRegression: PASS (push, pop, setRoutes shorter by two, pop during a push, back, depth cues)\n");
+            deletedWhileLeaving();
+            result.putString("stream", "StackPopOrderRegression: PASS (push, pop, setRoutes shorter by two, pop during a push, back, depth cues, deleted while leaving)\n");
         } catch (Throwable error) {
             result.putString("stream", "StackPopOrderRegression: FAIL " + android.util.Log.getStackTraceString(error));
             status = Activity.RESULT_CANCELED;
@@ -129,6 +130,67 @@ public final class StackPopOrderRegression extends Instrumentation {
         });
         settled(LIST);
         onMain(() -> require(host.stack.depthAmount() == 0, "a settled pop leaves no scrim"));
+    }
+
+    /**
+     * The core deletes a page's views as the app lets go of them: in the batch that pops the page, or right after the
+     * back button did. The page still slides off with its content, and goes once the slide ends or is cut short.
+     */
+    private void deletedWhileLeaving() throws Exception {
+        routes(LIST, PAGE);
+        settled(PAGE);
+        onMain(() -> {
+            host.stack.screens.remove((Integer) PAGE);
+            host.delete(PAGE);
+            host.stack.reconcile();
+            order("a page the app pops and deletes at once slides off over the list", PAGE, LIST);
+            require(host.contents[PAGE].getParent() == host.screens[PAGE].root, "it keeps its content while it slides");
+        });
+        settled(LIST);
+        gone(PAGE);
+
+        onMain(() -> host.addScreen(PAGE));
+        routes(LIST, PAGE);
+        settled(PAGE);
+        onMain(() -> {
+            host.stack.pop();
+            host.stack.screens.remove((Integer) PAGE);
+            host.stack.popped.clear();
+            host.delete(PAGE);
+            host.stack.reconcile();
+            order("a page the back button pops and the app then deletes slides off over the list", PAGE, LIST);
+            require(host.contents[PAGE].getParent() == host.screens[PAGE].root, "it keeps its content while it slides");
+        });
+        settled(LIST);
+        gone(PAGE);
+
+        // Another change during the slide: the deleted page does not stay behind.
+        onMain(() -> {
+            host.addScreen(PAGE);
+            host.addScreen(DETAIL);
+        });
+        routes(LIST, PAGE, DETAIL);
+        settled(DETAIL);
+        onMain(() -> {
+            host.stack.pop();
+            host.stack.screens.remove((Integer) DETAIL);
+            host.stack.popped.clear();
+            host.delete(DETAIL);
+            host.stack.reconcile();
+            host.stack.pop();
+            require(host.screens[DETAIL].getParent() == null, "a second pop takes the page still sliding off with it");
+            order("a second pop slides the next page off over the list", PAGE, LIST);
+        });
+        settled(LIST);
+    }
+
+    /** The page left the stack, and what it held was let go. */
+    private void gone(int page) {
+        onMain(() -> {
+            require(host.screens[page].getParent() == null, "the deleted page leaves the stack once it slid off");
+            require(host.components[page].destroyed == 1, "its component is destroyed once, after the slide ("
+                    + host.components[page].destroyed + ")");
+        });
     }
 
     private static int red(android.graphics.Bitmap shot, int x, int y) {
@@ -190,11 +252,33 @@ public final class StackPopOrderRegression extends Instrumentation {
         if (!condition) throw new AssertionError(message);
     }
 
+    private static final class Counted implements NshComponent {
+        private final android.view.View view;
+        int destroyed;
+
+        Counted(android.view.View view) {
+            this.view = view;
+        }
+
+        @Override public android.view.View view() {
+            return view;
+        }
+
+        @Override public void setProp(String name, Object value) {}
+
+        @Override public void destroy() {
+            destroyed++;
+        }
+    }
+
     /** A stack as the core builds one, with three pages it can show. */
     public static final class HostActivity extends Activity {
         NshView owner;
         StackBox stack;
         final StackBox.ScreenBox[] screens = new StackBox.ScreenBox[DETAIL + 1];
+        /** What each page holds: a native component in a box of its own. */
+        final ComponentBox[] contents = new ComponentBox[DETAIL + 1];
+        final Counted[] components = new Counted[DETAIL + 1];
 
         @Override public void onCreate(Bundle state) {
             super.onCreate(state);
@@ -204,11 +288,26 @@ public final class StackPopOrderRegression extends Instrumentation {
             stack = new StackBox(this, mounter, STACK);
             mounter.views.put(STACK, stack);
             root.addView(stack, new FrameLayout.LayoutParams(-1, -1));
-            for (int id = LIST; id <= DETAIL; id++) {
-                screens[id] = new StackBox.ScreenBox(this, mounter, id);
-                mounter.views.put(id, screens[id]);
-            }
+            for (int id = LIST; id <= DETAIL; id++) addScreen(id);
             setContentView(root);
+        }
+
+        void addScreen(int id) {
+            Mounter mounter = owner.mounter();
+            screens[id] = new StackBox.ScreenBox(this, mounter, id);
+            mounter.views.put(id, screens[id]);
+            int content = id + CONTENT;
+            contents[id] = new ComponentBox(this, mounter, content);
+            components[id] = new Counted(new android.view.View(this));
+            contents[id].attach(components[id]);
+            screens[id].root.addView(contents[id]);
+            mounter.views.put(content, contents[id]);
+        }
+
+        /** The core deletes a page with what it holds. */
+        void delete(int id) {
+            owner.mounter().delete(id);
+            owner.mounter().delete(id + CONTENT);
         }
 
         @Override protected void onDestroy() {

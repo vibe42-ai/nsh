@@ -72,7 +72,9 @@ core and never mounted (Android's `Native.java` still lists their codes, as it l
 holding a JS function (`HostInput::callback`) asked once per drag with `Callback::call_async`; the value of a JS
 source is its JSON (`HostInput::json`), carried in `EventPayload::Drag`. `dragPreview` is an overlay the core makes
 inside the source, as for `tooltip`, hidden until the drag (`OverlayProp::DragPreview`, which Rust's `drag_preview`
-sets on its own overlay). Destinations are hit tested from the last layout on every move and every ~16 ms tick, which
+sets on its own overlay). A finger held on a source that is, or is in, a `ContextMenu`'s trigger is asked for by both: the
+hold picks the source up, moving the finger drags it, and lifting it in place opens the menu (`ElementRef::drag_waits` /
+`lift_drag`). The preview and `data-dragging:` show from the hold on (`Action::DragLift`), before the finger moves. Destinations are hit tested from the last layout on every move and every ~16 ms tick, which
 also steps the scroll view or list near whose edge the pointer is.
 
 ## WebView downloads
