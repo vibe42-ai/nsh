@@ -561,6 +561,7 @@ pub(crate) fn push_fade(
         &stops,
     );
     snapshot.pop();
+    crate::decor::fill_mask(snapshot, size.0, size.1);
 }
 
 /// Draws a scroll view's indicator, over its content (inside its clip),

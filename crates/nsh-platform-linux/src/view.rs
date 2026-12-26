@@ -627,6 +627,11 @@ fn inherited_scale(widget: &NshView, root: bool) -> f32 {
     }
 }
 
+/// The device pixels per point `widget` is drawn at, for its decoration.
+pub(crate) fn drawing_scale(widget: &impl IsA<gtk::Widget>) -> f32 {
+    SCALE.get().unwrap_or_else(|| surface_scale(widget))
+}
+
 /// Keeps a scale for child views until dropped.
 struct ScaleScope(Option<f32>);
 
@@ -808,9 +813,9 @@ mod imp {
                 snapshot.save();
                 snapshot.transform(Some(t));
             }
-            if opacity < 1.0 {
-                snapshot.push_opacity(opacity as f64);
-            }
+            let under = snapshot;
+            let faded = (opacity < 1.0).then(gtk::Snapshot::new);
+            let snapshot = faded.as_ref().unwrap_or(under);
             // Masked after the filters, as CSS does.
             let masked = crate::decor::push_mask(snapshot, &state);
             // `clipPath`: everything below is drawn inside it, the view's
@@ -946,7 +951,7 @@ mod imp {
             }
             let snapshot = outer;
             if !above {
-                crate::decor::draw_border(snapshot, &state);
+                crate::decor::draw_border(snapshot, &state, obj.upcast_ref());
             }
             for _ in 0..filters {
                 snapshot.pop();
@@ -957,11 +962,11 @@ mod imp {
             if masked {
                 snapshot.pop();
             }
-            if opacity < 1.0 {
-                snapshot.pop();
+            if let Some(node) = faded.as_ref().and_then(|s| s.clone().to_node()) {
+                crate::decor::append_faded(under, &node, opacity, obj.upcast_ref());
             }
             if draw_extra.is_some() {
-                snapshot.restore();
+                under.restore();
             }
         }
     }

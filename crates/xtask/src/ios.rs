@@ -603,6 +603,7 @@ pub(crate) fn build(options: Options) -> anyhow::Result<PathBuf> {
                 "crates/nsh-platform-ios/swift",
                 "crates/nsh-platform-ios/include",
             ],
+            false,
         )?),
         None => None,
     };

@@ -321,7 +321,48 @@ pub(crate) fn push_mask(snapshot: &gtk::Snapshot, state: &ViewState) -> bool {
         draw_gradient(snapshot, mask, w, h);
     }
     snapshot.pop();
+    fill_mask(snapshot, w, h);
     true
+}
+
+/// Gives what a mask just pushed applies to the extent of the view it masks,
+/// `w` by `h`. GSK draws a mask offscreen, as large as the content and the
+/// mask have in common: content ending between two pixels makes that a
+/// fraction of a pixel larger than its texture, and GTK 4.14's GL renderer
+/// stretches the texture over it, blurring all of the content.
+pub(crate) fn fill_mask(snapshot: &gtk::Snapshot, w: f32, h: f32) {
+    snapshot.append_color(
+        &gdk::RGBA::TRANSPARENT,
+        &graphene::Rect::new(0.0, 0.0, w, h),
+    );
+}
+
+/// Draws `node`, the picture of `widget`, at `opacity`. GSK fades several
+/// things together offscreen too: their extent is taken out to whole pixels
+/// of the window, or they blur as a mask's do ([`fill_mask`]).
+pub(crate) fn append_faded(
+    snapshot: &gtk::Snapshot,
+    node: &gsk::RenderNode,
+    opacity: f32,
+    widget: &gtk::Widget,
+) {
+    let scale = crate::view::drawing_scale(widget);
+    let origin = widget
+        .native()
+        .and_then(|native| widget.compute_point(&native, &graphene::Point::zero()))
+        .unwrap_or_else(graphene::Point::zero);
+    let whole = |from: f32, length: f32, origin: f32| {
+        let start = ((from + origin) * scale).floor() / scale;
+        let end = ((from + length + origin) * scale).ceil() / scale;
+        (start - origin, end - start)
+    };
+    let bounds = node.bounds();
+    let (x, w) = whole(bounds.x(), bounds.width(), origin.x());
+    let (y, h) = whole(bounds.y(), bounds.height(), origin.y());
+    snapshot.push_opacity(opacity as f64);
+    snapshot.append_color(&gdk::RGBA::TRANSPARENT, &graphene::Rect::new(x, y, w, h));
+    snapshot.append_node(node);
+    snapshot.pop();
 }
 
 thread_local! {
@@ -670,6 +711,36 @@ fn outset_shadow(
     snapshot.pop();
 }
 
+/// A ring (a shadow with neither offset nor blur) `width` wide at a device
+/// scale of `scale`, as rings of whole device pixels from the box's edge:
+/// where each starts, its width and its opacity. GTK 4.14's GL renderer
+/// fills the pixels whose centers a side covers, so half a pixel drew at
+/// full strength on two sides and not at all on the other two; the part of
+/// a pixel goes into the opacity instead, as an antialiased edge has it.
+fn ring_layers(width: f32, scale: f32) -> impl Iterator<Item = (f32, f32, f32)> {
+    let pixels = width * scale;
+    let whole = (pixels + 0.01).floor();
+    let part = pixels - whole;
+    let outer = (whole > 0.0).then_some((0.0, whole / scale, 1.0));
+    let inner = (part > 0.01).then_some((whole / scale, 1.0 / scale, part));
+    outer.into_iter().chain(inner)
+}
+
+/// Whether a box shadow is a ring ([`ring_layers`]).
+fn is_ring(b: &nsh_core::BoxShadow) -> bool {
+    b.offset_x.0 == 0.0 && b.offset_y.0 == 0.0 && b.blur.0 <= 0.0 && b.spread.0 > 0.0
+}
+
+/// `color` at `opacity` of its own.
+fn faded(color: gdk::RGBA, opacity: f32) -> gdk::RGBA {
+    gdk::RGBA::new(
+        color.red(),
+        color.green(),
+        color.blue(),
+        color.alpha() * opacity,
+    )
+}
+
 /// Shadows, the background, gradients and inset shadows, under the
 /// content; the border too when the children are not clipped. `soft`
 /// draws outer shadows as blurred shapes ([`soft_shadows`]).
@@ -696,6 +767,16 @@ pub(crate) fn draw_background(
                 if let Some(shape) = &shape {
                     let params = (b.offset_x.0, b.offset_y.0, b.spread.0, b.blur.0.max(0.0));
                     continuous_outset_shadow(snapshot, shape, &rgba(b.color), params, widget);
+                    continue;
+                }
+                if !soft && is_ring(b) {
+                    let scale = crate::view::drawing_scale(widget);
+                    for (start, width, opacity) in ring_layers(b.spread.0, scale) {
+                        let mut edge = outline;
+                        edge.shrink(-start, -start, -start, -start);
+                        let color = faded(rgba(b.color), opacity);
+                        snapshot.append_outset_shadow(&edge, &color, 0.0, 0.0, width, 0.0);
+                    }
                     continue;
                 }
                 outset_shadow(
@@ -745,6 +826,16 @@ pub(crate) fn draw_background(
                     continuous_inset_shadow(snapshot, padding, &rgba(b.color), params, widget);
                     continue;
                 }
+                if is_ring(b) {
+                    let scale = crate::view::drawing_scale(widget);
+                    for (start, width, opacity) in ring_layers(b.spread.0, scale) {
+                        let mut edge = padding;
+                        edge.shrink(start, start, start, start);
+                        let color = faded(rgba(b.color), opacity);
+                        snapshot.append_inset_shadow(&edge, &color, 0.0, 0.0, width, 0.0);
+                    }
+                    continue;
+                }
                 snapshot.append_inset_shadow(
                     &padding,
                     &rgba(b.color),
@@ -760,7 +851,7 @@ pub(crate) fn draw_background(
 
 /// The border and the outline, over the children (as UIKit draws layer
 /// borders, so content the core placed under a border never covers it).
-pub(crate) fn draw_border(snapshot: &gtk::Snapshot, state: &ViewState) {
+pub(crate) fn draw_border(snapshot: &gtk::Snapshot, state: &ViewState, widget: &gtk::Widget) {
     let (w, h) = (state.frame.size.width.0, state.frame.size.height.0);
     if w <= 0.0 || h <= 0.0 {
         return;
@@ -776,7 +867,12 @@ pub(crate) fn draw_border(snapshot: &gtk::Snapshot, state: &ViewState) {
     let continuous = Shape::of(state).is_some();
     if border {
         let outline = rounded(graphene::Rect::new(0.0, 0.0, w, h), radii);
-        draw_borders(snapshot, state, &outline);
+        draw_borders(
+            snapshot,
+            state,
+            &outline,
+            crate::view::drawing_scale(widget),
+        );
     }
     if o.is_visible() {
         // Outside the border box by `offset`; rounded corners follow the
@@ -888,8 +984,24 @@ fn each_side(
     }
 }
 
-/// The view's borders along `outline` (its rounded bounds).
-fn draw_borders(snapshot: &gtk::Snapshot, state: &ViewState, outline: &gsk::RoundedRect) {
+/// A border's `width` in whole device pixels at `scale` pixels a point, as
+/// CSS rounds it: down, but no thinner than one. GTK 4.14's GL renderer
+/// draws one 1.5 pixels wide as one pixel on two sides and two on the others.
+fn border_width(width: f32, scale: f32) -> f32 {
+    if width <= 0.0 || scale <= 0.0 {
+        return width;
+    }
+    (width * scale + 0.01).floor().max(1.0) / scale
+}
+
+/// The view's borders along `outline` (its rounded bounds), at `scale`
+/// device pixels a point.
+fn draw_borders(
+    snapshot: &gtk::Snapshot,
+    state: &ViewState,
+    outline: &gsk::RoundedRect,
+    scale: f32,
+) {
     let b = &state.borders();
     if !b.is_visible() {
         return;
@@ -901,7 +1013,7 @@ fn draw_borders(snapshot: &gtk::Snapshot, state: &ViewState, outline: &gsk::Roun
         if !continuous {
             snapshot.append_border(
                 outline,
-                &b.widths.to_array().map(|w| w.0),
+                &b.widths.to_array().map(|w| border_width(w.0, scale)),
                 &b.colors.map(rgba),
             );
             return;

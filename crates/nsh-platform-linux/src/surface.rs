@@ -254,6 +254,9 @@ pub(crate) struct Surface {
     /// The app's own windows (`<Window>`, `Window.open`), by the dialog
     /// root each shows ([`crate::window`]).
     pub(crate) windows: RefCell<rustc_hash::FxHashMap<nsh_core::NodeId, crate::window::AppWindow>>,
+    /// The windows of the app that was replaced, waiting for the next
+    /// one's ([`crate::replace`]).
+    pub(crate) replacing: crate::replace::Replacing,
     /// What the main window keeps: its attributes, its state's
     /// bookkeeping ([`crate::window`]).
     pub(crate) main_window: RefCell<crate::window::MainWindow>,
@@ -443,6 +446,7 @@ impl Surface {
             anim: RefCell::new(UiAnimation::default()),
             nav: RefCell::default(),
             windows: RefCell::default(),
+            replacing: Default::default(),
             main_window: RefCell::default(),
             standalone: Cell::new(false),
             popups: Default::default(),
@@ -723,6 +727,7 @@ impl Surface {
         crate::system::clear(self);
         crate::media_session::clear(self);
         crate::window::clear(self);
+        crate::replace::stopped(self);
         self.mounter.borrow_mut().clear();
         self.native.clear();
         *self.anim.borrow_mut() = UiAnimation::default();

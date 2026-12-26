@@ -48,6 +48,12 @@ const DEFAULT_SIZE: (f32, f32) = (480.0, 360.0);
 const SETTLE: Duration = Duration::from_millis(150);
 /// How long a new window waits for its first frame at most.
 const FIRST_FRAME: Duration = Duration::from_millis(150);
+/// The same for a window that shows a picture of the app it replaced
+/// ([`crate::replace`]) meanwhile, which is better than an empty one.
+const ADOPTED_FRAME: Duration = Duration::from_secs(2);
+/// No root node: what a window's handlers follow ([`connect`]) while it
+/// waits for the next app ([`Kept`]).
+const NO_ROOT: NodeId = 0;
 /// The hidden title bar's height at least, in points (Adwaita's header
 /// bar), and the space around the window buttons.
 const HEADER_HEIGHT: f32 = 46.0;
@@ -307,7 +313,12 @@ struct Tracker {
 
 /// A window of the app's own.
 pub(crate) struct AppWindow {
+    /// The app's id for it ([`nsh_core::desktop::WindowOptions::id`]).
+    name: String,
+    kind: WindowKind,
     window: gtk::Window,
+    /// The root its handlers follow ([`connect`]).
+    root: Rc<Cell<NodeId>>,
     overlay: gtk::Overlay,
     view: glib::WeakRef<NshView>,
     /// The root node of the window that owns it.
@@ -343,6 +354,86 @@ pub(crate) struct AppWindow {
     title_bar: Option<EdgeInsets>,
     /// When it opened (a count): the oldest open window is the primary one.
     opened: u64,
+    /// The GTK window was the replaced app's ([`crate::replace`]): whether
+    /// it showed.
+    adopted: Option<bool>,
+    /// The picture of that app over the root, until the first frame.
+    cover: Option<gtk::Picture>,
+}
+
+/// A GTK window of the app that was replaced ([`crate::replace`]), waiting
+/// for the next app's.
+pub(crate) struct Kept {
+    /// The app's id for it.
+    pub(crate) name: String,
+    pub(crate) window: gtk::Window,
+    root: Rc<Cell<NodeId>>,
+    /// What the window shows meanwhile: the picture of its content.
+    holder: gtk::Overlay,
+    cover: Option<gtk::Picture>,
+    size: Option<Size<Points>>,
+    header: Header,
+    normal: Option<Bounds<Points>>,
+    active_once: bool,
+    order: u64,
+    /// The next app's window shows as this one did.
+    shown: bool,
+}
+
+/// Takes the normal windows the app has open out of the surface, each with
+/// a picture of its content in place of it.
+pub(crate) fn keep(surface: &Surface) -> Vec<Kept> {
+    let taken: Vec<AppWindow> = {
+        let mut windows = surface.windows.borrow_mut();
+        let ids: Vec<NodeId> = windows
+            .iter()
+            .filter(|(_, w)| w.kind == WindowKind::Normal && !w.closed)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.iter().filter_map(|id| windows.remove(id)).collect()
+    };
+    taken
+        .into_iter()
+        .map(|w| {
+            if let Some(timer) = w.tracker.settle {
+                timer.remove();
+            }
+            w.root.set(NO_ROOT);
+            if surface.fps_window().as_ref() == Some(w.window.upcast_ref()) {
+                surface.fps_follow(None);
+            }
+            let holder = gtk::Overlay::new();
+            let cover = match w.cover {
+                Some(cover) => {
+                    w.overlay.remove_overlay(&cover);
+                    Some(cover)
+                }
+                None => crate::replace::picture(w.overlay.upcast_ref()),
+            };
+            holder.set_child(cover.as_ref());
+            // Out of the overlay while it is alive, as `clear` does.
+            w.overlay.set_child(None::<&gtk::Widget>);
+            w.window.set_child(Some(&holder));
+            Kept {
+                name: w.name,
+                root: w.root,
+                holder,
+                cover,
+                size: w.reported,
+                header: w.header,
+                normal: w.tracker.normal,
+                active_once: w.active_once,
+                order: w.shown,
+                // A window still waiting for its first frame shows with it,
+                // or stays as it was adopted.
+                shown: match (w.pending, w.adopted) {
+                    (Some(_), adopted) => adopted.unwrap_or(true),
+                    (None, _) => w.window.is_visible(),
+                },
+                window: w.window,
+            }
+        })
+        .collect()
 }
 
 /// What the main window keeps.
@@ -609,50 +700,71 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
     // every field in this window.
     view.set_can_focus(true);
     let options = &open.options;
-    let window = gtk::Window::new();
-    window.add_css_class("nsh-window");
-    crate::surface::reveal_on_frames(window.upcast_ref());
-    crate::gpu::reveal_on_frames(window.upcast_ref(), surface);
-    let main = main_window(surface);
-    if let Some(app) = main.as_ref().and_then(|w| w.application()) {
-        window.set_application(Some(&app));
-    }
+    // The replaced app's window with this id, else a new one.
+    let adopted = crate::replace::adopt(surface, &options.id, options.kind);
+    let window = match &adopted {
+        Some(kept) => kept.window.clone(),
+        None => {
+            let window = gtk::Window::new();
+            window.add_css_class("nsh-window");
+            crate::surface::reveal_on_frames(window.upcast_ref());
+            crate::gpu::reveal_on_frames(window.upcast_ref(), surface);
+            let main = main_window(surface);
+            if let Some(app) = main.as_ref().and_then(|w| w.application()) {
+                window.set_application(Some(&app));
+            }
+            window
+        }
+    };
     let parent = open.parent.and_then(|p| gtk_window(surface, p));
-    if let Some(parent) = &parent {
-        window.set_transient_for(Some(parent));
+    if parent.is_some() || adopted.is_some() {
+        window.set_transient_for(parent.as_ref());
     }
     window.set_modal(options.modal && parent.is_some());
-    let content = open
-        .placement
-        .map(|p| p.bounds.size)
+    let content = adopted
+        .as_ref()
+        .and_then(Kept::content)
+        .or(open.placement.map(|p| p.bounds.size))
         .or(options.default_size)
         .unwrap_or(size(Points(DEFAULT_SIZE.0), Points(DEFAULT_SIZE.1)));
-    let already_laid_out = core_laid_out_at_content_size(open, content);
-    window.set_default_size(pixels(content.width.0), pixels(content.height.0));
-    let mode = open
-        .placement
-        .map(|p| kept_mode(p.mode, maximized_is_meaningless()))
-        .or(options.default_mode)
-        .unwrap_or_default();
-    match mode {
-        WindowMode::Normal => {}
-        WindowMode::Maximized => window.maximize(),
-        WindowMode::FullScreen => match options.display.and_then(monitor) {
-            Some(monitor) => window.fullscreen_on_monitor(&monitor),
-            None => window.fullscreen(),
-        },
+    let already_laid_out = adopted.is_none() && core_laid_out_at_content_size(open, content);
+    if adopted.is_none() {
+        open_at(&window, open, content);
     }
     let overlay = gtk::Overlay::new();
     view.set_hexpand(true);
     view.set_vexpand(true);
     overlay.set_child(Some(view));
-    window.set_child(Some(&overlay));
-    connect(surface, id, &window, view);
+    let root = match &adopted {
+        Some(kept) => {
+            kept.root.set(id);
+            if let Some(cover) = &kept.cover {
+                kept.holder.set_child(None::<&gtk::Widget>);
+                overlay.add_overlay(cover);
+            }
+            window.set_child(Some(&overlay));
+            kept.root.clone()
+        }
+        None => {
+            window.set_child(Some(&overlay));
+            let root = Rc::new(Cell::new(id));
+            connect(surface, &root, &window);
+            root
+        }
+    };
+    follow_root(surface, id, &window, view);
     crate::input::install_on(surface, view, Some(view));
+    let late = match &adopted {
+        Some(_) => ADOPTED_FRAME,
+        None => FIRST_FRAME,
+    };
     surface.windows.borrow_mut().insert(
         id,
         AppWindow {
+            name: options.id.clone(),
+            kind: options.kind,
             window: window.clone(),
+            root,
             overlay,
             view: view.downgrade(),
             parent: open.parent,
@@ -661,18 +773,23 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
             pending: Some(already_laid_out),
             focus_on_show: false,
             closed: false,
-            header: Header::System,
+            header: adopted.as_ref().map_or(Header::System, |k| k.header),
             controls: None,
             decoration_watch: None,
-            tracker: Tracker::default(),
-            active_once: false,
+            tracker: Tracker {
+                normal: adopted.as_ref().and_then(|k| k.normal),
+                ..Tracker::default()
+            },
+            active_once: adopted.as_ref().is_some_and(|k| k.active_once),
             no_input: false,
-            shown: 0,
+            shown: adopted.as_ref().map_or(0, |k| k.order),
             title_bar: None,
             opened: OPENED.with(|n| {
                 n.set(n.get() + 1);
                 n.get()
             }),
+            adopted: adopted.as_ref().map(|k| k.shown),
+            cover: adopted.and_then(|k| k.cover),
         },
     );
     set_attributes(surface, id, &options.attributes);
@@ -713,7 +830,7 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
     });
     if !already_laid_out {
         let weak = Rc::downgrade(surface);
-        glib::timeout_add_local_once(FIRST_FRAME, move || {
+        glib::timeout_add_local_once(late, move || {
             if let Some(surface) = weak.upgrade() {
                 show_first(&surface, id);
             }
@@ -721,29 +838,44 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
     }
 }
 
-/// Follows window `id`'s size, state, focus and close presses.
-fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshView) {
-    // Its own focus chain: Tab stops, focus events, a stop's keys.
-    crate::key_focus::watch(surface, window);
+impl Kept {
+    /// The size its content has now, else (hidden) the one it last had.
+    fn content(&self) -> Option<Size<Points>> {
+        let (width, height) = (self.holder.width(), self.holder.height());
+        if width > 0 && height > 0 {
+            Some(size(Points(width as f32), Points(height as f32)))
+        } else {
+            self.size
+        }
+    }
+}
+
+/// Gives a new window the size and mode it opens in.
+fn open_at(window: &gtk::Window, open: &OpenWindow, content: Size<Points>) {
+    window.set_default_size(pixels(content.width.0), pixels(content.height.0));
+    let mode = open
+        .placement
+        .map(|p| kept_mode(p.mode, maximized_is_meaningless()))
+        .or(open.options.default_mode)
+        .unwrap_or_default();
+    match mode {
+        WindowMode::Normal => {}
+        WindowMode::Maximized => window.maximize(),
+        WindowMode::FullScreen => match open.options.display.and_then(monitor) {
+            Some(monitor) => window.fullscreen_on_monitor(&monitor),
+            None => window.fullscreen(),
+        },
+    }
+}
+
+/// Follows root `id` in `window`: its keys, drops and size.
+fn follow_root(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshView) {
     // The app's shortcuts, with the focus in its content first.
     crate::keymap::attach(surface, view);
     // File drops into this window when any view listens to `onFileDrop`.
     crate::file_drop::attach(surface, view);
     // The keyboard scrolls its scroll views.
     crate::scroll::watch_keys(surface, window, view);
-    // The mouse's back button goes back in it, as Escape does.
-    let back = gtk::GestureClick::new();
-    back.set_button(8);
-    let weak = Rc::downgrade(surface);
-    back.connect_pressed(move |gesture, _, _, _| {
-        if let Some(surface) = weak.upgrade()
-            && crate::navigation::go_back_in(&surface, id)
-        {
-            crate::input::cancel_aux_surface_button(&surface, id, nsh_core::AuxClickButton::Back);
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-        }
-    });
-    window.add_controller(back);
     let weak = Rc::downgrade(surface);
     let resized = view.downgrade();
     view.on_resize(move |width, height| {
@@ -756,11 +888,34 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
             state_changed(&surface, id);
         }
     });
-    let changed = move |surface: &Rc<Surface>| {
+}
+
+/// Follows `window`'s state, focus and close presses, for the root it shows
+/// (`root`, [`NO_ROOT`] between two apps).
+fn connect(surface: &Rc<Surface>, root: &Rc<Cell<NodeId>>, window: &gtk::Window) {
+    // Its own focus chain: Tab stops, focus events, a stop's keys.
+    crate::key_focus::watch(surface, window);
+    // The mouse's back button goes back in it, as Escape does.
+    let back = gtk::GestureClick::new();
+    back.set_button(8);
+    let weak = Rc::downgrade(surface);
+    let of = root.clone();
+    back.connect_pressed(move |gesture, _, _, _| {
+        let id = of.get();
+        if let Some(surface) = weak.upgrade()
+            && crate::navigation::go_back_in(&surface, id)
+        {
+            crate::input::cancel_aux_surface_button(&surface, id, nsh_core::AuxClickButton::Back);
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+        }
+    });
+    window.add_controller(back);
+    let changed = |surface: &Rc<Surface>| {
         let weak = Rc::downgrade(surface);
+        let of = root.clone();
         move |_: &gtk::Window| {
             if let Some(surface) = weak.upgrade() {
-                state_changed(&surface, id);
+                state_changed(&surface, of.get());
             }
         }
     };
@@ -768,16 +923,19 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
     window.connect_fullscreened_notify(changed(surface));
     window.connect_visible_notify(changed(surface));
     let weak = Rc::downgrade(surface);
+    let of = root.clone();
     window.connect_visible_notify(move |window| {
         if let Some(surface) = weak.upgrade()
             && !window.is_visible()
         {
-            crate::input::window_deactivated(&surface, id);
+            crate::input::window_deactivated(&surface, of.get());
             lost_key(&surface, window);
         }
     });
     let weak = Rc::downgrade(surface);
+    let of = root.clone();
     window.connect_is_active_notify(move |window| {
+        let id = of.get();
         if let Some(surface) = weak.upgrade() {
             // The user activated it: the one that would be active too.
             if in_background() && window.is_active() {
@@ -791,6 +949,7 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
         }
     });
     let weak = Rc::downgrade(surface);
+    let of = root.clone();
     window.connect_realize(move |window| {
         if window.renderer().is_some() {
             crate::app::release_prepared_renderer();
@@ -799,9 +958,10 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
             return;
         };
         let follow = |weak: std::rc::Weak<Surface>| {
+            let of = of.clone();
             move || {
                 if let Some(surface) = weak.upgrade() {
-                    state_changed(&surface, id);
+                    state_changed(&surface, of.get());
                 }
             }
         };
@@ -819,6 +979,7 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
         }
     });
     let weak = Rc::downgrade(surface);
+    let of = root.clone();
     window.connect_map(move |_| {
         // The host's window never shows: the app's own windows tell whether
         // it is in the background (`lifecycle()`).
@@ -829,10 +990,11 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
             surface.ensure_ticking();
         }
         let weak = weak.clone();
+        let of = of.clone();
         // After GTK set the surface's own input region.
         glib::idle_add_local_once(move || {
             if let Some(surface) = weak.upgrade() {
-                pass_pointer(&surface, id);
+                pass_pointer(&surface, of.get());
             }
         });
     });
@@ -845,10 +1007,16 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
         }
     });
     let weak = Rc::downgrade(surface);
+    let of = root.clone();
     window.connect_close_request(move |_| {
+        let id = of.get();
         let Some(surface) = weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
+        // Between two apps, neither would know that it closed.
+        if id == NO_ROOT && !QUITTING.get() {
+            return glib::Propagation::Stop;
+        }
         if QUITTING.get() || !is_window(&surface, id) {
             return glib::Propagation::Proceed;
         }
@@ -856,9 +1024,10 @@ fn connect(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshVi
         glib::Propagation::Stop
     });
     let weak = Rc::downgrade(surface);
+    let of = root.clone();
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(move |_, key, _, state| match weak.upgrade() {
-        Some(surface) if window_key(&surface, id, key, state) => glib::Propagation::Stop,
+        Some(surface) if window_key(&surface, of.get(), key, state) => glib::Propagation::Stop,
         _ => glib::Propagation::Proceed,
     });
     window.add_controller(keys);
@@ -1051,9 +1220,29 @@ fn show_first(surface: &Rc<Surface>, id: NodeId) {
         .windows
         .borrow_mut()
         .get_mut(&id)
-        .is_some_and(|w| w.pending.take().is_some());
-    if first {
+        .and_then(|w| w.pending.take().map(|_| w.adopted.is_some() && !w.focus_on_show));
+    let Some(stays) = first else {
+        return;
+    };
+    uncover(surface, id);
+    // The replaced app's window is as the user had it: on the screen, where
+    // it does not come front again, or hidden.
+    if !stays {
         show(surface, id);
+    }
+    crate::replace::first_frame(surface);
+}
+
+/// Window `id` shows its app's content: the picture of the replaced app
+/// goes ([`crate::replace`]).
+fn uncover(surface: &Surface, id: NodeId) {
+    let cover = surface
+        .windows
+        .borrow_mut()
+        .get_mut(&id)
+        .and_then(|w| Some((w.overlay.clone(), w.cover.take()?)));
+    if let Some((overlay, cover)) = cover {
+        overlay.remove_overlay(&cover);
     }
 }
 
@@ -1073,6 +1262,7 @@ fn show(surface: &Rc<Surface>, id: NodeId) {
     }) else {
         return;
     };
+    uncover(surface, id);
     if activates {
         activate(surface, &window);
     } else {
@@ -1089,6 +1279,7 @@ fn hide(surface: &Surface, id: NodeId) {
     }) else {
         return;
     };
+    uncover(surface, id);
     window.set_visible(false);
 }
 
