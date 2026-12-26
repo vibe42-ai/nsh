@@ -243,23 +243,36 @@ pub(crate) fn takes(
 
 /// Imagination's PCI vendor id.
 const IMAGINATION: u32 = 0x1010;
+/// Huawei's PCI vendor id.
+const HUAWEI: u32 = 0x19e5;
 
-/// Whether `adapter` is Vulkan on a PowerVR GPU whose driver opens a device
-/// fine and then dereferences a null pointer inside `vkQueueSubmit`, taking
-/// the app's main thread with it: the low-end Rogue GE8xxx parts (GE8300,
-/// GE8320, GE8322: Unisoc SC9863A, MediaTek Helio P22/P35 and their kin;
-/// #5057; Unity, Flutter and Godot route around the same parts) and the
-/// B-Series BXM-8-256 of MediaTek's MT6855 (Dimensity 930 / 7020 / 7025),
-/// which older drivers name `PowerVR BXM-8-256` and newer ones
-/// `PowerVR B-Series BXM-8-256`. A crash in the driver leaves nothing to
-/// fall back from, so the adapter is passed over before its device opens.
+/// Whether `adapter` is Vulkan on a GPU whose driver crashes the app.
+///
+/// On PowerVR it opens a device fine and then dereferences a null pointer
+/// inside `vkQueueSubmit`, taking the app's main thread with it: the low-end
+/// Rogue GE8xxx parts (GE8300, GE8320, GE8322: Unisoc SC9863A, MediaTek
+/// Helio P22/P35 and their kin; #5057; Unity, Flutter and Godot route around
+/// the same parts) and the B-Series BXM-8-256 of MediaTek's MT6855
+/// (Dimensity 930 / 7020 / 7025), which older drivers name `PowerVR
+/// BXM-8-256` and newer ones `PowerVR B-Series BXM-8-256`. A crash in the
+/// driver leaves nothing to fall back from, so the adapter is passed over
+/// before its device opens.
 /// Matched by name, not vendor: other Imagination GPUs (the PowerVR D-Series
 /// of the Pixel 10) share the vendor id and run Vulkan well, and stay on it
 /// until a crash report covers them.
+///
+/// Huawei's own GPUs (Maleoon) are passed over as a whole: their driver can
+/// dereference a null pointer on a thread of its own, and Flutter leaves
+/// Vulkan off for the vendor too.
 fn broken_vulkan(adapter: &wgpu::AdapterInfo) -> bool {
     adapter.backend == wgpu::Backend::Vulkan
-        && adapter.vendor == IMAGINATION
-        && (adapter.name.contains("PowerVR Rogue GE8") || adapter.name.contains("BXM-8-256"))
+        && match adapter.vendor {
+            IMAGINATION => {
+                adapter.name.contains("PowerVR Rogue GE8") || adapter.name.contains("BXM-8-256")
+            }
+            HUAWEI => true,
+            _ => false,
+        }
 }
 
 impl Renderer {
@@ -2967,6 +2980,8 @@ mod tests {
             assert!(!broken_vulkan(&info(Vulkan, IMAGINATION, name)), "{name}");
         }
         assert!(!broken_vulkan(&info(Vulkan, 0x13b5, "Mali-G57")));
+        assert!(broken_vulkan(&info(Vulkan, HUAWEI, "Maleoon 910")));
+        assert!(!broken_vulkan(&info(Gl, HUAWEI, "Maleoon 910")));
         assert_eq!(
             takes(
                 &info(Vulkan, IMAGINATION, "PowerVR Rogue GE8320"),
