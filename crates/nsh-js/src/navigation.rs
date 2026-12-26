@@ -1299,11 +1299,16 @@ unsafe extern "C" fn modal(
     // SAFETY: a new object.
     let state = unsafe { qjs::JS_NewObject(cx) };
     let tick = reactive::new_signal(cx, qjs::JS_NewFloat64(0.0));
-    let run = native(cx, modal_run, 0, &mut [props, state, tick]);
+    let shown = native(cx, modal_shown, 0, &mut [props, state, tick]);
+    let make = native(cx, modal_layer, 0, &mut [props, state, tick]);
     free(cx, state);
     free(cx, tick);
-    let shown = reactive::memo(cx, run, false);
-    reactive::finish_value(cx, shown)
+    // Made again only when it opens (not when what `open` reads changes and
+    // it stays open): a new layer comes in again and loses what was typed.
+    let layer = dom::cond_value(cx, shown, make);
+    free(cx, shown);
+    free(cx, make);
+    layer
 }
 
 /// The `closed` flag of a dialog's state object.
@@ -1327,7 +1332,9 @@ fn set_closed_by_user(cx: *mut JsContext, state: JsValue, closed: bool) {
     }
 }
 
-unsafe extern "C" fn modal_run(
+/// Whether a dialog shows: `open` is not false and the user did not close
+/// it.
+unsafe extern "C" fn modal_shown(
     cx: *mut JsContext,
     _this: JsValue,
     _argc: c_int,
@@ -1347,11 +1354,26 @@ unsafe extern "C" fn modal_run(
     if closed {
         // The app followed (or closed it itself): the next `open` shows it.
         set_closed_by_user(cx, state, false);
-        return qjs::JS_NULL;
+        return qjs::JS_FALSE;
     }
     if closed_by_user(cx, state) {
-        return qjs::JS_NULL;
+        qjs::JS_FALSE
+    } else {
+        qjs::JS_TRUE
     }
+}
+
+/// The layer of an open dialog, made on each opening.
+unsafe extern "C" fn modal_layer(
+    cx: *mut JsContext,
+    _this: JsValue,
+    _argc: c_int,
+    _argv: *mut JsValue,
+    _magic: c_int,
+    data: *mut JsValue,
+) -> JsValue {
+    // SAFETY: three data values (props, state, tick).
+    let (props, state, tick) = unsafe { (*data, *data.add(1), *data.add(2)) };
     reactive::untracked_with(cx, || {
         let node = match dom::create_element(cx, Tag::Modal) {
             Ok(node) => node,

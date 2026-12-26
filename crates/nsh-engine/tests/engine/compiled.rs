@@ -209,11 +209,11 @@ fn start_app_culling(
     header_heights: (Points, Points),
     content_culling: bool,
 ) -> (Engine, Receiver<MountBatch>) {
+    static APPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "nsh-compiled-nav-{}-{}-{}",
+        "nsh-compiled-nav-{}-{}",
         std::process::id(),
-        app.len(),
-        header_heights.0.0
+        APPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -570,6 +570,46 @@ fn removed_modal_hears_its_dismissal() {
     control.dispatch_event(modal, EventKind::Dismiss, EventPayload::None);
     let batch = next(&rx, |b| text_id(b, "dismissed").is_some());
     assert!(text_id(&batch, "dismissed").is_some());
+}
+
+const MODAL_FROM_DATA: &str = r#"import { mount, signal, Text, View } from "nsh";
+import { Dialog } from "nsh/base";
+
+const item = signal<{ name: string } | null>({ name: "first" });
+
+mount(() => (
+  <View style={{ flex: 1 }}>
+    <Text onPress={() => item.set({ name: "second" })}>refresh</Text>
+    <Dialog open={item() !== null}>
+      <Text>{item()?.name}</Text>
+    </Dialog>
+  </View>
+));
+"#;
+
+/// New data under `open` that leaves it open updates the dialog in place:
+/// it is not made (and does not come in) again.
+#[test]
+fn a_dialog_stays_while_what_open_reads_changes() {
+    let (engine, rx) = start_app(MODAL_FROM_DATA);
+    let first = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first frame");
+    let refresh = text_id(&first, "refresh").expect("the button");
+    engine
+        .control()
+        .dispatch_event(refresh, EventKind::Press, EventPayload::None);
+    let batch = next(&rx, |b| text_id(b, "second").is_some());
+    assert!(
+        !batch.items.iter().any(|i| matches!(
+            i,
+            MountItem::Create {
+                kind: nsh_core::ViewKind::Modal,
+                ..
+            } | MountItem::Remove { .. }
+        )),
+        "the dialog was made again"
+    );
 }
 
 const REPLACED_WITH_OPEN_DIALOG: &str = r#"import { mount, signal, Text, View } from "nsh";
