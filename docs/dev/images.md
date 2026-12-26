@@ -4,7 +4,9 @@
   requests for the same key are coalesced and downloads nobody waits for are cancelled (Android: HttpURLConnection / APK assets →
   `BitmapFactory` power-of-two sampling, same coalescing; downloads and file and asset reads run on threads of their own
   apart from decodes, so a stalled download never holds a decode, an in-memory `data:` icon's included). With `cover`, iOS and Android decode large enough to fill
-  both of the view's sides, so an image of another shape than the view decodes past the view's longer side. Android's reusable bitmaps are entries of the process
+  both of the view's sides, so an image of another shape than the view decodes past the view's longer side. A view that grows
+  past the image it shows (a larger interface scale, a wider window) decodes it again on Android as on the desktops, showing
+  the smaller one meanwhile and sending no new load events (`Mounter.enlargeImage`). Android's reusable bitmaps are entries of the process
   image budget, charged at `Bitmap.getAllocationByteCount()`. A view, cross-fade, video poster or canvas holds
   its entry until it replaces or releases the image. Android memory pressure clears idle entries, prefetched bytes,
   baked shadows and menu icons (`Caches.java`). Run the ARM64 device regression with

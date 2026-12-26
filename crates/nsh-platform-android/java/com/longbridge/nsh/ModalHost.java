@@ -831,11 +831,9 @@ final class ModalHost {
         private int keyboardHeight(WindowInsets insets) {
             if (insets == null) return 0;
             if (Build.VERSION.SDK_INT >= 30) {
-                return insets.getInsets(WindowInsets.Type.ime()).bottom;
+                return SafeInsets.keyboard(insets);
             }
-            int bottom = insets.getSystemWindowInsetBottom();
-            int navigation = navigationBarHeight();
-            return bottom > navigation ? bottom : 0;
+            return SafeInsets.keyboard(insets.getSystemWindowInsetBottom(), navigationBarHeight());
         }
 
         private int navigationBarHeight() {

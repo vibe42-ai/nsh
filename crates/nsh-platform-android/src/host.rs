@@ -1591,7 +1591,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_resize(
 /// app state (0 resumed, 1 paused, 2 stopped), 24-hour time (1), the
 /// default network's kind (`NetworkState.java`: 0 unknown, 1 none, 2 Wi-Fi,
 /// 3 cellular, 4 wired, 5 other), metered (1), Data Saver on it (1), the
-/// host's UI scale, a keyboard with keys ready to type on (1).
+/// host's UI scale, a keyboard with keys ready to type on (1), a hinge (1).
 /// `locale`: `Locale.getDefault()`'s language tag; `regional`: the format
 /// locale's, with Android 14's regional preferences as its extension;
 /// `short_date`: `DateFormat.getDateFormat`'s pattern, or empty; `accent`: the dynamic colors' primary in light and in dark (ARGB), null
@@ -1612,7 +1612,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_environment(
 ) {
     // SAFETY: Java passes its live handle.
     let host = unsafe { host(handle) };
-    let mut v = [0f32; 20];
+    let mut v = [0f32; 21];
     if env.get_float_array_region(&values, 0, &mut v).is_err() {
         return;
     }
@@ -1661,6 +1661,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_environment(
     // `NshView.setUiScale` (the engine holds it to its range).
     environment.ui_scale = v[18];
     environment.hardware_keyboard = Some(v[19] != 0.0);
+    environment.foldable = v[20] != 0.0;
     if let Ok(tag) = env.get_string(&locale) {
         environment.locale = Locale::parse(&String::from(tag)).unwrap_or_default();
     }

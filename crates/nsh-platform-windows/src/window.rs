@@ -2295,6 +2295,9 @@ fn touch_or_pen(
         WM_POINTERCAPTURECHANGED => PointerKind::Cancel,
         _ => PointerKind::Move,
     };
+    if kind == PointerKind::Down {
+        crate::touch_keyboard::touched(surface);
+    }
     let time = surface.clock();
     let sample = pen_sample(id, info.pointerType.0 == 3, hwnd, scale, time);
     crate::input::set_pen_sample(id + 2, Some(sample));
@@ -3021,8 +3024,9 @@ pub(crate) fn set_cursor(cursor: crate::input::Cursor) {
             return;
         }
         Cursor::Native(handle) => {
-            // SAFETY: a cursor handle WebView2 gave (system cursors and its
-            // own stay valid while it shows them).
+            // SAFETY: a cursor handle WebView2 or a native component gave;
+            // both keep it alive while they return it, and `SetCursor` only
+            // fails on one that is gone.
             unsafe { SetCursor(Some(HCURSOR(handle as *mut _))) };
             return;
         }

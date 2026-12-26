@@ -67,6 +67,8 @@ pub struct Environment {
     pub os_version: (u16, u16),
     /// The kind of device.
     pub idiom: Idiom,
+    /// The device folds ([`crate::platform::Environment::foldable`]).
+    pub foldable: bool,
     /// The user's locale, for formatting numbers and dates.
     pub locale: Locale,
     /// The language the app ([`crate::i18n::set_locale`]) or the app
@@ -181,6 +183,7 @@ impl Default for Environment {
             platform: None,
             os_version: (0, 0),
             idiom: Idiom::Phone,
+            foldable: false,
             locale: Locale::EN_US,
             language: None,
             locale_settings: LocaleSettings::default(),
