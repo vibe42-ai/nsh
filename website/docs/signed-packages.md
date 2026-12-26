@@ -383,6 +383,36 @@ accepts at once, as `openPackage` does on iOS and Android. Both take the host pr
 The package's declared [capabilities](./sandbox-and-capabilities.md) travel with it: a package can do only what it
 declares, and only what the host app grants on top.
 
+### Replacing the app while it runs
+
+A Rust host that runs its app standalone (`run_app` on macOS, iOS, Linux and Windows; `NshView.loadAssetBundle` on
+Android) can run a verified package at once instead of at the next start:
+
+```rust
+use std::sync::Arc;
+use nsh_engine::verify_package;
+use nsh_platform_macos::{AssetBase, host_profile, replace_app};
+
+// Off the main thread: verifies the package and writes its assets under `packages_dir`.
+let package = verify_package(&trust, &bytes, &packages_dir, &host_profile())?;
+let mut bundle = package.bundle;
+bundle.trial = Some(Arc::new(MyTrial)); // told whether it starts and keeps running
+replace_app(bundle, Some(AssetBase::Directory(package.assets)), || {
+    // On the main thread: the old code no longer runs, the new one's has not begun.
+});
+```
+
+- The engine and its JS runtime start over: state the app keeps only in memory is lost, its storage is not. The
+  process, and what native code of the host keeps in it, stay.
+- The windows stay. A window the new code opens with the `id` of an open one gets that native window: its place, mode
+  and focus are kept, and the old content shows until the new one's first frame. A hidden window stays hidden. The
+  windows it does not open again close, and so do dialogs, panels and popups.
+- It waits up to three seconds for a text composition, a press or a gesture under way to end.
+- A package that fails tells its `trial`; call `replace_app` again with the bundle to go back to.
+
+On Android, the assets are a directory (`None` for the APK's own), and `nsh_platform_android::set_launch` chooses what
+`loadAssetBundle` runs at launch.
+
 Full API: [GPUI](./gpui.md#embedding-in-a-gpui-app), [Embedding in iOS apps](./ios.md#signed-packages),
 [Embedding in Android apps](./android.md#signed-packages).
 

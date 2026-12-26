@@ -189,14 +189,24 @@ fn send_system_quit() {
         ];
         event
     };
-    // SAFETY: Sending to our own process, with kAENoReply. There is no
-    // session-wide logout event and no other application is addressed.
+    // The system reads the reply: an error there means the app refuses to
+    // quit, and the log out or shut down stops (`kAEWaitReply`).
+    let wants_reply = case() == "system-default";
+    // SAFETY: Sending to our own process. There is no session-wide logout
+    // event and no other application is addressed.
     unsafe {
         let mut error: *mut AnyObject = std::ptr::null_mut();
-        let _: Option<Retained<AnyObject>> = msg_send![&*event,
-            sendEventWithOptions: 1usize, timeout: 1.0f64, error: &mut error
+        let options: usize = if wants_reply { 3 } else { 1 };
+        let reply: Option<Retained<AnyObject>> = msg_send![&*event,
+            sendEventWithOptions: options, timeout: 1.0f64, error: &mut error
         ];
         assert!(error.is_null(), "could not send the test quit event");
+        if wants_reply {
+            let reply = reply.expect("the quit event has a reply");
+            let refused: Option<Retained<AnyObject>> =
+                msg_send![&*reply, paramDescriptorForKeyword: u32::from_be_bytes(*b"errn")];
+            assert!(refused.is_none(), "the app that quits refused to");
+        }
     }
 }
 

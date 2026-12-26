@@ -55,6 +55,7 @@ mod panels;
 mod picker;
 mod popup;
 mod presenting;
+mod replace;
 mod screen_color;
 mod scroll;
 mod selectable_view;
@@ -98,5 +99,6 @@ pub use crate::{
     image::AssetBase,
     native::{ComponentContext, ComponentFactory, Components, NativeComponent},
     presenting::{native_view, presenting_view},
+    replace::replace_app,
     text::CoreTextEngine,
 };

@@ -123,6 +123,20 @@ impl Watch {
         self.window.replace(None);
     }
 
+    /// Its frame when last seen windowed, for the watch that takes over
+    /// from this one ([`crate::replace`]).
+    pub(crate) fn windowed(&self) -> Option<NSRect> {
+        self.windowed.get()
+    }
+
+    /// Goes on from the watch of the app before ([`Self::windowed`]), whose
+    /// window was `shown`: covered by another one now, it is occluded, and
+    /// no notification will tell.
+    pub(crate) fn take_over(&self, windowed: Option<NSRect>, shown: bool) {
+        self.windowed.set(windowed);
+        self.seen.set(shown);
+    }
+
     /// The window observed, while there is one.
     fn window(&self) -> Option<Retained<NSWindow>> {
         self.window.borrow().as_ref().and_then(Weak::load)

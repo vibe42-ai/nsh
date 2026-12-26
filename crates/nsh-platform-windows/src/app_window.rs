@@ -30,6 +30,10 @@
 //!   ([`removed`]). Escape, losing the focus and the parent closing hide it
 //!   the same way when its policies say so. Windows it owns are let go of
 //!   first, so they stay until the app removes them too.
+//! - **Replaced app** ([`crate::replace`]): a normal window whose app is
+//!   replaced while it runs keeps its native window and its swap chain
+//!   ([`keep`]), which the next app's window with the same id takes over
+//!   ([`open`]).
 //! - **State**: its mode, bounds, focus and display are reported as
 //!   `WindowEvent::State` on its root; a move or a resize once it settles.
 //!   The area of its hidden title bar goes before it
@@ -68,6 +72,12 @@ use crate::{
 const SHOW_TIMER: usize = 1;
 /// How long a window waits for its first frame at most.
 const SHOW_WAIT_MS: u32 = 500;
+/// The same for a window that shows the app it replaced meanwhile
+/// ([`crate::replace`]), which is better than an empty one.
+const ADOPTED_WAIT_MS: u32 = 2000;
+/// No root node: what the native window is of while it waits for the next
+/// app ([`Kept`]).
+const NO_ROOT: NodeId = 0;
 /// The timer that reports a moved or resized window once it settles.
 const STATE_TIMER: usize = 2;
 /// How long a window must stay put before its new bounds are reported.
@@ -89,6 +99,12 @@ enum ShowState {
 pub(crate) struct AppWindow {
     /// The dialog root it shows.
     id: NodeId,
+    /// The app's id for it ([`nsh_core::desktop::WindowOptions::id`]).
+    name: String,
+    kind: WindowKind,
+    /// The native window shows the replaced app until this one's first
+    /// frame ([`crate::replace`]): nothing is drawn before.
+    covered: Cell<bool>,
     hwnd: HWND,
     view: NshView,
     /// Its owner, which it stays above (and disables while it is modal).
@@ -156,6 +172,84 @@ impl AppWindow {
         };
         self.show_state.set(next);
     }
+}
+
+/// A native window of the app that was replaced ([`crate::replace`]),
+/// waiting for the next app's: its swap chain goes on showing its last
+/// frame.
+pub(crate) struct Kept {
+    /// The app's id for it.
+    pub(crate) name: String,
+    hwnd: HWND,
+    pub(crate) composition: Option<Rc<Composition>>,
+    swap: Option<crate::gfx::SwapChain>,
+    target_scale: f32,
+    /// The next app's window opens hidden, as this one is.
+    hidden: bool,
+}
+
+/// Takes the normal windows the app has open out of the surface; they show
+/// their last frame until the next app takes them over.
+pub(crate) fn keep(surface: &Surface) -> Vec<Kept> {
+    let taken: Vec<Rc<AppWindow>> = {
+        let mut windows = surface.windows.borrow_mut();
+        let (taken, left) = std::mem::take(&mut *windows)
+            .into_iter()
+            .partition(|w| w.kind == WindowKind::Normal && !w.closed.get());
+        *windows = left;
+        taken
+    };
+    taken
+        .into_iter()
+        .map(|window| {
+            let hwnd = window.hwnd;
+            // SAFETY: a plain query.
+            let shown = unsafe { IsWindowVisible(hwnd).as_bool() };
+            // One still waiting for its first frame shows with the next
+            // app's.
+            let hidden = window.hidden.get() || (window.is_opened() && !shown);
+            release_children(surface, hwnd, false);
+            crate::popup::clear(surface, hwnd);
+            let_go(surface, &window);
+            crate::window::set_app_window_root(hwnd, NO_ROOT);
+            Kept {
+                name: window.name.clone(),
+                hwnd,
+                composition: window.composition.clone(),
+                swap: window.swap.take(),
+                target_scale: window.target_scale.get(),
+                hidden,
+            }
+        })
+        .collect()
+}
+
+/// The next app did not open `kept`'s window again: it closes.
+pub(crate) fn close_kept(kept: Kept) {
+    let Kept {
+        hwnd,
+        composition,
+        swap,
+        ..
+    } = kept;
+    drop(swap);
+    if let Some(c) = composition {
+        c.release_surfaces();
+    }
+    // SAFETY: plain calls on a window of this thread, if it is still there.
+    unsafe {
+        if IsWindow(Some(hwnd)).as_bool() {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+/// The user moves or resizes one of the windows, or composes text in one.
+pub(crate) fn busy(surface: &Surface) -> bool {
+    surface.windows.borrow().iter().any(|w| {
+        crate::window::shell(w.hwnd).is_some_and(|s| s.sizing.get())
+            || crate::text_input::composing_focused_in(surface, w.id)
+    })
 }
 
 /// The window showing dialog root `id`.
@@ -506,18 +600,25 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         || crate::shell::system_backdrop(resolved.backdrop) != Backdrop::None
         || resolved.click_through
         || resolved.box_none;
-    let hwnd = match crate::window::create_app_window(
-        surface,
-        id,
-        options.kind,
-        &attributes,
-        owner,
-        composed,
-    ) {
-        Ok(hwnd) => hwnd,
-        Err(err) => return log::error!("window: cannot create a window: {err}"),
+    // The replaced app's window with this id, else a new one.
+    let adopted = crate::replace::adopt(surface, &options.id, options.kind, composed);
+    let hwnd = match &adopted {
+        Some(kept) => kept.hwnd,
+        None => match crate::window::create_app_window(
+            surface,
+            id,
+            options.kind,
+            &attributes,
+            owner,
+            composed,
+        ) {
+            Ok(hwnd) => hwnd,
+            Err(err) => return log::error!("window: cannot create a window: {err}"),
+        },
     };
-    let composition = if composed {
+    let composition = if let Some(kept) = &adopted {
+        kept.composition.clone()
+    } else if composed {
         match crate::compose::Composition::new(hwnd) {
             Ok(c) => Some(c),
             Err(err) => {
@@ -528,8 +629,15 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
     } else {
         None
     };
+    let adopts = adopted.is_some();
+    let (hidden, target_scale, swap) = adopted.map_or((false, 0.0, None), |kept| {
+        (kept.hidden, kept.target_scale, kept.swap)
+    });
     let window = Rc::new(AppWindow {
         id,
+        name: options.id.clone(),
+        kind: options.kind,
+        covered: Cell::new(adopts),
         hwnd,
         view: view.clone(),
         owner,
@@ -538,8 +646,8 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         web: RefCell::default(),
         placed: RefCell::default(),
         composed: RefCell::default(),
-        swap: RefCell::new(None),
-        target_scale: Cell::new(0.0),
+        swap: RefCell::new(swap),
+        target_scale: Cell::new(target_scale),
         pixels: Cell::new((0, 0)),
         scale: Cell::new(surface.scale()),
         prepared_size: Cell::new(None),
@@ -553,7 +661,7 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         reported: Cell::new(None),
         show_state: Cell::new(ShowState::Waiting { focus: false }),
         closed: Cell::new(false),
-        hidden: Cell::new(false),
+        hidden: Cell::new(hidden),
         state: Cell::new(None),
     });
     let weak = Rc::downgrade(&window);
@@ -567,11 +675,26 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
             }
         }
     }));
+    if adopts {
+        crate::window::set_app_window_root(hwnd, id);
+    }
     surface.windows.borrow_mut().push(window.clone());
     crate::navigation::window_opened(surface, id);
     crate::file_drop::window_opened(surface, id, hwnd);
-    crate::shell::sync(surface, hwnd, None, resolved);
-    place(&window, open);
+    if adopts {
+        // SAFETY: a plain call on a live window of this thread.
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_HWNDPARENT,
+                owner.map_or(0, |owner| owner.0 as isize),
+            );
+        }
+        crate::shell::adopt(surface, id, hwnd, attributes.title.as_deref(), resolved);
+    } else {
+        crate::shell::sync(surface, hwnd, None, resolved);
+        place(&window, open);
+    }
     window.positioned.set(true);
     hold_owner(surface, &window);
     resized(surface, &window);
@@ -592,8 +715,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
             };
         })
     });
-    // SAFETY: a timer on the window just made.
-    unsafe { SetTimer(Some(hwnd), SHOW_TIMER, SHOW_WAIT_MS, None) };
+    let wait = if adopts {
+        ADOPTED_WAIT_MS
+    } else {
+        SHOW_WAIT_MS
+    };
+    // SAFETY: a timer on the window just opened.
+    unsafe { SetTimer(Some(hwnd), SHOW_TIMER, wait, None) };
 }
 
 /// Sizes and places a window opening: the placement the core kept, else
@@ -692,12 +820,18 @@ fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
     let ShowState::Waiting { focus } = window.show_state.get() else {
         return;
     };
+    let adopted = window.covered.get();
+    if adopted {
+        crate::replace::first_frame(surface);
+    }
     if window.closed.get() {
+        window.covered.set(false);
         window.show_state.set(ShowState::Opened);
         return;
     }
     window.show_state.set(ShowState::Opening { focus });
     if window.hidden.get() {
+        window.covered.set(false);
         window.show_state.set(ShowState::Opened);
         // It opened hidden: the app reads that it is not visible.
         report_now(surface, window);
@@ -706,6 +840,7 @@ fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
     // What the engine sent so far, then recheck whether draining hid, closed,
     // or destroyed this window before painting or showing it.
     surface.drain();
+    window.covered.set(false);
     if window.closed.get()
         || !get(surface, window.id).is_some_and(|current| Rc::ptr_eq(&current, window))
         // SAFETY: plain validity query.
@@ -719,7 +854,10 @@ fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
         report_now(surface, window);
         return;
     }
-    paint(surface, window);
+    // The replaced app's window may be minimized: nothing to draw yet.
+    if !adopted || crate::window::is_paintable(window.hwnd) {
+        paint(surface, window);
+    }
     let focus = matches!(
         window.show_state.replace(ShowState::Opened),
         ShowState::Opening { focus: true }
@@ -735,7 +873,11 @@ fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
         report_now(surface, window);
         return;
     }
-    crate::window::show(window.hwnd);
+    // The replaced app's window on the screen stays as the user has it.
+    // SAFETY: a plain query.
+    if !adopted || !unsafe { IsWindowVisible(window.hwnd).as_bool() } {
+        crate::window::show(window.hwnd);
+    }
     if focus {
         crate::shell::request(window.hwnd, &WindowRequest::Focus);
     }
@@ -1152,6 +1294,10 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
         return;
     }
     window.invalid.set(false);
+    // It shows the replaced app's last frame until its own first one.
+    if window.covered.get() {
+        return;
+    }
     crate::surface::disarm_retry(window.hwnd, &window.retry_armed);
     let mut result = {
         window.painting.set(true);
@@ -1669,10 +1815,12 @@ pub(crate) fn close_all(surface: &Surface) {
     crate::system::lifecycle_changed(surface);
 }
 
-fn destroy(surface: &Surface, window: &AppWindow) {
+/// Lets go of what `window` holds of the surface and of its native window,
+/// which goes or waits for the next app ([`keep`]).
+fn let_go(surface: &Surface, window: &AppWindow) {
     window.closed.set(true);
     release_owner(surface, window);
-    // SAFETY: cancelling any pending timers on the window being destroyed.
+    // SAFETY: cancelling any pending timers on a window of this thread.
     unsafe {
         let _ = KillTimer(Some(window.hwnd), SHOW_TIMER);
         let _ = KillTimer(Some(window.hwnd), STATE_TIMER);
@@ -1689,9 +1837,13 @@ fn destroy(surface: &Surface, window: &AppWindow) {
     crate::native::window_closing(surface, window.hwnd);
     window.placed.borrow_mut().clear();
     window.composed.borrow_mut().clear();
-    release_surface(window);
     crate::file_drop::window_closing(surface, window.hwnd);
     crate::box_none::forget(window.hwnd);
+}
+
+fn destroy(surface: &Surface, window: &AppWindow) {
+    let_go(surface, window);
+    release_surface(window);
     // SAFETY: plain calls on a window of this thread, if it is still there
     // (the system destroys owned windows with their owner).
     unsafe {
@@ -1736,6 +1888,9 @@ pub(crate) mod tests {
         .unwrap();
         surface.windows.borrow_mut().push(Rc::new(AppWindow {
             id,
+            name: String::new(),
+            kind: WindowKind::Normal,
+            covered: Cell::new(false),
             hwnd,
             view,
             owner: None,
@@ -1796,6 +1951,9 @@ pub(crate) mod tests {
         .unwrap();
         surface.windows.borrow_mut().push(Rc::new(AppWindow {
             id,
+            name: String::new(),
+            kind: WindowKind::Normal,
+            covered: Cell::new(false),
             hwnd,
             view: view.clone(),
             owner: None,
@@ -2255,6 +2413,9 @@ pub(crate) mod tests {
         .unwrap();
         surface.windows.borrow_mut().push(Rc::new(AppWindow {
             id,
+            name: String::new(),
+            kind: WindowKind::Normal,
+            covered: Cell::new(false),
             hwnd,
             view: view.clone(),
             owner: None,
@@ -2312,6 +2473,9 @@ pub(crate) mod tests {
         .unwrap();
         surface.windows.borrow_mut().push(Rc::new(AppWindow {
             id,
+            name: String::new(),
+            kind: WindowKind::Normal,
+            covered: Cell::new(false),
             hwnd,
             view,
             owner: None,
@@ -3404,6 +3568,9 @@ pub(crate) mod tests {
         .unwrap();
         let window = Rc::new(AppWindow {
             id,
+            name: String::new(),
+            kind: WindowKind::Normal,
+            covered: Cell::new(false),
             hwnd,
             view,
             owner: None,
@@ -3943,6 +4110,9 @@ pub(crate) mod tests {
         .unwrap();
         surface.windows.borrow_mut().push(Rc::new(AppWindow {
             id: 104,
+            name: String::new(),
+            kind: WindowKind::Normal,
+            covered: Cell::new(false),
             hwnd,
             view: win_root.clone(),
             owner: None,

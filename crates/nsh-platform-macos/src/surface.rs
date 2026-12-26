@@ -282,6 +282,9 @@ pub(crate) struct Surface {
     /// The app's own windows (`Window.open`), by the dialog root each
     /// shows ([`crate::window`]).
     pub(crate) windows: RefCell<rustc_hash::FxHashMap<NodeId, crate::window::AppWindow>>,
+    /// The windows of the app that was replaced, waiting for the next
+    /// one's ([`crate::replace`]).
+    pub(crate) replacing: crate::replace::Replacing,
     /// Pointer input state ([`crate::input`]).
     pub(crate) input: crate::input::Input,
     /// The text selection ([`crate::text::Selected`]).
@@ -500,6 +503,7 @@ impl Surface {
             anim: RefCell::new(UiAnimation::default()),
             nav: RefCell::default(),
             windows: RefCell::default(),
+            replacing: Default::default(),
             input: Default::default(),
             selection: Default::default(),
             engine: RefCell::new(None),
@@ -706,6 +710,7 @@ impl Surface {
         *self.anim.borrow_mut() = UiAnimation::default();
         self.nav.borrow_mut().reset();
         crate::window::close_all(self);
+        crate::replace::stopped(self);
         crate::input::reset(self);
         crate::keymap::clear(self);
         crate::keyboard::reset(self);

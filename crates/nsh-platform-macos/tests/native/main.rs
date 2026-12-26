@@ -148,6 +148,8 @@ mod refresh_dismiss;
 mod reload_prompt;
 #[cfg(target_os = "macos")]
 mod removed_focus;
+#[cfg(all(target_os = "macos", feature = "js"))]
+mod replace_app;
 #[cfg(target_os = "macos")]
 mod scaled_input;
 #[cfg(target_os = "macos")]
@@ -262,6 +264,12 @@ fn main() {
             } else if std::env::var_os("NSH_IMPLICIT_QUIT_CHECK_ONLY").is_some() {
                 #[cfg(feature = "js")]
                 implicit_quit::run();
+            } else if std::env::var_os("NSH_REPLACE_APP_CASE").is_some() {
+                #[cfg(feature = "js")]
+                replace_app::run_case();
+            } else if std::env::var_os("NSH_REPLACE_APP_CHECK_ONLY").is_some() {
+                #[cfg(feature = "js")]
+                replace_app::run();
             } else if std::env::var_os("NSH_RELOAD_PROMPT_CASE").is_some() {
                 #[cfg(feature = "dev")]
                 reload_prompt::run_case();
@@ -497,6 +505,8 @@ fn main() {
                 app_appearance::run();
                 #[cfg(feature = "js")]
                 implicit_quit::run();
+                #[cfg(feature = "js")]
+                replace_app::run();
                 window_press::run();
                 window_hover::run();
                 title_bar::run();

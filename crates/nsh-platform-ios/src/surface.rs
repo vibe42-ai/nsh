@@ -79,6 +79,7 @@ impl MountSink for MainThreadSink {
             let mtm = MainThreadMarker::new().expect("main queue runs on the main thread");
             if let Some(mounter) = mounter.get(mtm).borrow_mut().as_mut() {
                 mounter.apply(batch);
+                crate::replace::uncover();
             }
         });
     }

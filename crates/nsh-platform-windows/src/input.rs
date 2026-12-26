@@ -3426,6 +3426,12 @@ fn mouse_up(surface: &Surface, x: f32, y: f32, modifiers: Modifiers, button: Mou
     }
 }
 
+/// Whether a pointer or a mouse button is down in one of the surface's
+/// windows.
+pub(crate) fn pressed(surface: &Surface) -> bool {
+    !surface.input.pointers.borrow().is_empty() || surface.input.mouse_buttons.get() != 0
+}
+
 /// Cancels tracked non-primary presses in `root` when its window loses
 /// activation (`WM_ACTIVATE` with `WA_INACTIVE`).
 pub(crate) fn window_deactivated(surface: &Surface, root: NodeId) {

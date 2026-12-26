@@ -890,6 +890,10 @@ too (`app.rs` `restart_app`) and marks the run; once `app.run()` returns, `run_a
 again (the executable itself outside a bundle). A development host (feature `dev`) only quits: `nsh run` ends with
 its host and stops the dev server, so a host started again would be cut off from both.
 
+`replace_app()` ([window model](window-model.md#replacing-the-app)) also dispatches to the main thread and only affects
+the standalone runner. `tests/native/replace_app.rs` replaces an app twice in one process and checks that its
+`NSWindow`s, their frames and a hidden window's state stay.
+
 Acceptance requires visible/hidden/minimized close, Dock reopen preserving
 state and transfers, repeated reopen without duplicate windows, Quit while
 hidden, a test's quit, and cleanup after run_app returns. Source implementation

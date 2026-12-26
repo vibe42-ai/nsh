@@ -845,7 +845,7 @@ fn drawn_content(
 ) -> Result<(Retained<NSView>, Retained<objc2_app_kit::NSBitmapImageRep>), String> {
     let view = window.contentView().ok_or("the window has no content")?;
     if let Some(layer) = view.layer() {
-        crate::surface::quiet(|| order_by_z(&layer));
+        crate::surface::quiet(|| crate::replace::order_by_z(&layer));
     }
     let bounds = view.bounds();
     let rep = view
@@ -892,34 +892,6 @@ fn draw_over(
     context.flushGraphics();
     NSGraphicsContext::restoreGraphicsState_class();
     Ok(())
-}
-
-/// Orders the sublayers of `layer` and its sublayers by their `zPosition`
-/// (keeping their order where it is equal), as Core Animation composites
-/// them: `cacheDisplayInRect:` draws sublayers in their order and ignores
-/// `zPosition`, so a decoration added before a layer it is above (a
-/// border's stroke before a gradient) would look covered in the shot. The
-/// window looks the same either way.
-pub(crate) fn order_by_z(layer: &objc2_quartz_core::CALayer) {
-    // SAFETY: the main thread reads the layer tree, which nothing else
-    // changes meanwhile.
-    let Some(sublayers) = (unsafe { layer.sublayers() }) else {
-        return;
-    };
-    let layers: Vec<Retained<objc2_quartz_core::CALayer>> = sublayers.to_vec();
-    let sorted = layers
-        .windows(2)
-        .all(|w| w[0].zPosition() <= w[1].zPosition());
-    if !sorted {
-        let mut by_z = layers.clone();
-        by_z.sort_by(|a, b| a.zPosition().total_cmp(&b.zPosition()));
-        for (i, l) in by_z.iter().enumerate() {
-            layer.insertSublayer_atIndex(l, i as u32);
-        }
-    }
-    for l in &layers {
-        order_by_z(l);
-    }
 }
 
 #[cfg(test)]

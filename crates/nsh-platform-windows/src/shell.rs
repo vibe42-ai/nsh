@@ -713,6 +713,34 @@ pub(crate) fn apply(surface: &Surface, hwnd: HWND, diff: &WindowAttributes) {
     sync(surface, hwnd, Some(before), after);
 }
 
+/// Native window `hwnd` of the app that was replaced ([`crate::replace`])
+/// shows dialog root `id` of the next one, titled `title`, with the
+/// attributes `after`.
+pub(crate) fn adopt(
+    surface: &Surface,
+    id: nsh_core::NodeId,
+    hwnd: HWND,
+    title: Option<&str>,
+    after: Attrs,
+) {
+    let Some(shell) = crate::window::shell(hwnd) else {
+        return;
+    };
+    let mut before = shell.attrs();
+    // Forgotten with the app it was for ([`crate::box_none::forget`]).
+    before.box_none = false;
+    shell.set(after);
+    shell.closing.set(false);
+    // The next app is told, for its first frame.
+    shell.title_bar.set(None);
+    if let Some(title) = title {
+        // SAFETY: a plain call with a NUL-terminated string.
+        let _ = unsafe { SetWindowTextW(hwnd, &windows::core::HSTRING::from(title)) };
+    }
+    sync(surface, hwnd, Some(before), after);
+    crate::app_window::title_bar_changed(surface, id, crate::chrome::title_bar_area(hwnd));
+}
+
 /// Carries out on `hwnd` what differs between `before` and `after`
 /// (everything without `before`: a window opening).
 pub(crate) fn sync(surface: &Surface, hwnd: HWND, before: Option<Attrs>, after: Attrs) {
