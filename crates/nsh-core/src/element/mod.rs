@@ -218,8 +218,8 @@ pub use self::{
         DialogReply, ImageSize, Task,
     },
     tokens::{
-        CJK_SIZE_ADJUST, CJK_SIZE_ADJUST_MIN, FONT_CJK, FONT_MONO, FONT_SANS, ThemeTokens, Token,
-        TokenSource, Tokens,
+        CJK_SIZE_ADJUST, CJK_SIZE_ADJUST_MIN, CJK_WEIGHT, FONT_CJK, FONT_MONO, FONT_SANS,
+        FONT_SMOOTHING, ThemeTokens, Token, TokenSource, Tokens,
     },
     value::{
         InContext, JsValue, NodeRef, PropEnum, PropError, SharedString, TsType, TsTypes,

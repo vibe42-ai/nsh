@@ -199,7 +199,7 @@ Each platform shows a kind as its own windows of that role: an `NSPanel` on macO
 | Chrome | `title` | Shown in the title bar, the taskbar, the window switcher and to assistive technologies. In a browser there is no window: the page's title is its [`Head`](./nsh-web.md#head)'s, shown on its tab. |
 | | `titleBar` | `{ style: "default" \| "hidden"; height?; controlsOffset?; controls?: "system" \| "app" }`: the system's title bar, or a title bar of the app's own ([below](#a-title-bar-of-your-own)). `controls: "app"` hides the system's window buttons in a hidden title bar, for an app that draws its own ([below](#window-buttons-of-your-own)); `"system"` (the default) keeps them. `controlsOffset` (`{ x, y }`) places macOS's traffic lights in a hidden title bar; on Windows it moves the caption buttons `x` in from the top right corner and `y` down, with the same inset below them, so their hover fill stays inside an inset header; it has no effect on Linux (GTK follows the desktop's button layout). |
 | | `frame` | `"default"`, or `"none"`: no title bar or border, the app draws everything. |
-| Size | `minSize`, `maxSize` | The least and largest content size the user may give it, `{ width, height }` in points; `null` clears it. |
+| Size | `minSize`, `maxSize` | The least and largest content size the user may give it, `{ width, height }` in points; `null` clears it. As every size and position of a window, it is in the screen's points whatever the app's [interface zoom](../docs/device-and-environment.md#interface-zoom). |
 | | `aspectRatio` | The shape the user's resizes keep the content at: width divided by height (`16 / 9`), so a video or a canvas fills the window as the user drags an edge or a corner. `null` clears it. It limits only the user's resizes: `setBounds`, `sizeToContent` and maximizing do not keep it, and the window keeps its current size until the user resizes it. Windows and macOS keep it (in GPUI apps, macOS only); Linux does not yet ([below](#aspect-ratio)). |
 | | `sizeToContent` | `true`, `"width"` or `"height"`: the window follows its content's laid-out size, natively, without JS on the path. |
 | Behavior | `resizable`, `movable`, `minimizable`, `maximizable`, `closable` | What the user may do with it. The app's requests are not limited by them. |
@@ -301,6 +301,8 @@ interface WindowRef {
   setBounds(bounds: { origin?: Partial<Point>; size?: Partial<Size>; animated?: boolean }): void;
   setPlacement(placement: WindowPlacement): void;
   center(options?: { display?: DisplayId }): void;
+  beginMove(): void;
+  beginResize(edge: ResizeEdge): void;
   requestAttention(options?: { critical?: boolean }): void;
   on(event: WindowEventName, listener: (event) => void): () => void;
 }
@@ -326,6 +328,7 @@ The Rust column names the methods of `WindowRef`.
 | `setBounds({ origin?, size?, animated? })` | `set_bounds(WindowFrame { .. })` | Moves and sizes it, in points; omitted fields keep their values. `origin` (`x`, `y`) is its top left corner from the primary display's top left, `y` growing down; a `height` without a `y` keeps the top edge where it is. On macOS and Windows `size` includes the window's decorations; on Linux it sets GTK's default window size. `animated: true` enables macOS's resize animation, and the content follows the frame while it animates. Widths and heights take positive finite numbers, `x` and `y` finite ones; other values keep the field's. |
 | `setPlacement(placement)` | `set_placement(placement)` | Restores a placement saved from `state().placement`: restored to its bounds, then maximized or in full screen when its mode says so (a hidden window stays hidden and takes the mode when it shows). The bounds are first fitted on the displays there are now: they stay when the window's title bar can still be grabbed on a display, otherwise they are centered on the primary display, no larger than it. |
 | `center({ display? })` | `center(display)` | Centers it on `display`, its own without one. |
+| `beginMove()`, `beginResize(edge)` | `begin_move()`, `begin_resize(ResizeEdge)` | Hands the mouse press that is held to the system, which moves the window, or resizes it by `edge`, until the button is released ([below](#starting-a-drag-from-code)). |
 | `requestAttention({ critical? })` | `request_attention(critical)` | Asks for the user's attention: the Dock's icon bounces, the taskbar button flashes; `critical` until the user activates the app. |
 | `on(event, listener)` | `on_<event>(f)` | Listens to an [event](#events); returns a function that stops. |
 
@@ -341,8 +344,9 @@ Double-clicking a `windowDrag` view does the system's title bar action natively,
 | `modeChange` | `{ mode, minimized }` | Its mode changed, or it was minimized or restored. |
 | `boundsChange` | `{ bounds }` | It moved or was resized, once the move or resize settles. |
 | `displayChange` | `{ display }` | It moved to another display. |
+| `occlusionChange` | `{ occluded }` | The user can no longer see any of it, or sees it again ([`occluded`](#the-windows-state-and-the-displays)). |
 
-`win.on("focusChange", l)` returns a function that stops the listener; a listener registered while a component renders goes with the component. `<Window>` takes the same as props (`onClosePress`, `onFocusChange`, …). Rust: `WindowRef::on_focus_change`, `on_mode_change`, `on_bounds_change`, `on_display_change`, and `window()`'s `.on_close_press(..)` and `.on_open_change(..)`.
+`win.on("focusChange", l)` returns a function that stops the listener; a listener registered while a component renders goes with the component. `<Window>` takes the same as props (`onClosePress`, `onFocusChange`, …). Rust: `WindowRef::on_focus_change`, `on_mode_change`, `on_bounds_change`, `on_display_change`, `on_occlusion_change`, and `window()`'s `.on_close_press(..)` and `.on_open_change(..)`.
 
 ### Closing
 
@@ -966,6 +970,17 @@ A window without a frame (`frame: "none"`) or with its title bar hidden can draw
 </View>
 ```
 
+### Starting a drag from code
+
+`windowDrag` and `windowResize` need no code and stay smooth while the app is busy, so prefer them. When only the app can tell whether a press drags the window (a canvas where empty space moves it, a drag that starts after a long press), call `beginMove()` or `beginResize(edge)` while the primary mouse button pressed in the window is still down:
+
+```tsx
+const win = currentWindow();
+<View onPressDown={() => { if (!hitsAnObject()) win.beginMove(); }} />
+```
+
+The system takes the drag over from there, with its snapping and edge tiling, and the view that was pressed gets no `onPress`. With no such press held, on a touch, for a window that is not `movable` or `resizable`, and in full screen, the calls do nothing. Rust: `WindowRef::begin_move()` and `begin_resize(ResizeEdge::Left)`.
+
 ### Window buttons of your own
 
 With the title bar hidden, the system's window buttons stay over the app's bar. An app that draws its own with `windowControl` views turns them off with `controls: "app"`:
@@ -1024,6 +1039,7 @@ interface WindowState {
   mode: WindowMode;            // "normal", "maximized" or "fullScreen"
   minimized: boolean;
   visible: boolean;            // on the screen: not hidden, not minimized
+  occluded: boolean;           // open, but the user can see none of it
   focused: boolean;            // it has the keyboard focus
   bounds: Bounds;              // its outer frame now, decorations included
   contentBounds: Bounds;       // its content area now
@@ -1047,7 +1063,16 @@ interface Display {
 }
 ```
 
-`win.state()` is a window as the platform reports it, `windowState()` the current window's (or the open `"main"` window's when called outside a render such as an event handler, timer or async callback, returning `null` when closed or none is open; in multi-window apps, capture `currentWindow()` while rendering and call `win.state()`), and `displays()` the displays, the primary one first; all are reactive. Every rectangle is in points, in screen coordinates: from the primary display's top left corner, with `y` growing down, as `setBounds` takes them. A change of mode, of display, of focus, or of being minimized or visible is reported at once; a move or a resize once the window stops for a moment, so what reads them runs once per move rather than at every step. Rust: `WindowRef::state() -> Option<WindowState>` and `displays() -> Vec<Display>` (`nsh_core::desktop`'s types); reading them subscribes to changes.
+`win.state()` is a window as the platform reports it, `windowState()` the current window's (or the open `"main"` window's when called outside a render such as an event handler, timer or async callback, returning `null` when closed or none is open; in multi-window apps, capture `currentWindow()` while rendering and call `win.state()`), and `displays()` the displays, the primary one first; all are reactive. Every rectangle is in points, in screen coordinates: from the primary display's top left corner, with `y` growing down, as `setBounds` takes them. A change of mode, of display, of focus, or of being minimized, visible or occluded is reported at once; a move or a resize once the window stops for a moment, so what reads them runs once per move rather than at every step. Rust: `WindowRef::state() -> Option<WindowState>` and `displays() -> Vec<Display>` (`nsh_core::desktop`'s types); reading them subscribes to changes.
+
+`occluded` is for pausing what only matters while it is seen: a video, a live view, polling. A hidden or minimized window is not `occluded`; one partly covered is not either. It says what the system tells the app, and `false` where the system does not tell:
+
+| | `occluded` is true while |
+|---|---|
+| macOS | Other windows cover all of it, it is on another space, or the screen is locked. A window that has not been seen since it was shown is not occluded yet. |
+| Windows | It is on another virtual desktop, the session is locked, or the display is off. Windows does not tell when other windows cover it. |
+| Linux, Wayland | The compositor suspends the window: usually on another workspace, covered, or with the screen locked, which depends on the compositor. `visible` is `false` too. A compositor that does not tell of minimizing can report a minimized window so. |
+| Linux, X11 | Never. |
 
 A display's `cutouts` are the parts of it a camera housing covers, in the same screen coordinates: on a MacBook with a notch, one rectangle at the top's middle, as tall as the menu bar. A window can sit beside the notch, or show content that grows out of it; on every other display the list is empty.
 

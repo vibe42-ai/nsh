@@ -374,6 +374,23 @@ pub(crate) fn edge_code(edge: ResizeEdge) -> u32 {
     }
 }
 
+/// The system command that drags what hit test `code` names with the
+/// pointer: its low four bits say it is by the caption, or which edge.
+pub(crate) fn drag_command(code: u32) -> Option<u32> {
+    Some(match code {
+        HTCAPTION => SC_MOVE | HTCAPTION,
+        HTLEFT => SC_SIZE | WMSZ_LEFT,
+        HTRIGHT => SC_SIZE | WMSZ_RIGHT,
+        HTTOP => SC_SIZE | WMSZ_TOP,
+        HTTOPLEFT => SC_SIZE | WMSZ_TOPLEFT,
+        HTTOPRIGHT => SC_SIZE | WMSZ_TOPRIGHT,
+        HTBOTTOM => SC_SIZE | WMSZ_BOTTOM,
+        HTBOTTOMLEFT => SC_SIZE | WMSZ_BOTTOMLEFT,
+        HTBOTTOMRIGHT => SC_SIZE | WMSZ_BOTTOMRIGHT,
+        _ => return None,
+    })
+}
+
 /// What a frameless, resizable window's own border answers at `p` (client
 /// pixels) in a client area of `size` pixels with a border `border`
 /// pixels thick: an edge or a corner, `None` inside.
@@ -1115,6 +1132,8 @@ pub(crate) fn request(hwnd: HWND, request: &WindowRequest) -> bool {
             }
             WindowRequest::SetPlacement(placement) => window_state::set_placement(hwnd, *placement),
             WindowRequest::Center { display } => window_state::center(hwnd, *display),
+            WindowRequest::BeginMove => crate::chrome::begin_drag(hwnd, HTCAPTION),
+            WindowRequest::BeginResize(edge) => crate::chrome::begin_drag(hwnd, edge_code(*edge)),
             WindowRequest::RequestAttention { critical } => request_attention(hwnd, *critical),
         }
     }
@@ -1486,6 +1505,12 @@ mod tests {
         let dialog = Attrs::of_kind(WindowKind::Dialog);
         assert_eq!(control_code(WindowControl::Maximize, &dialog), HTCLIENT);
         assert_eq!(edge_code(ResizeEdge::BottomRight), HTBOTTOMRIGHT);
+        assert_eq!(
+            drag_command(edge_code(ResizeEdge::BottomRight)),
+            Some(SC_SIZE | WMSZ_BOTTOMRIGHT)
+        );
+        assert_eq!(drag_command(HTCAPTION), Some(SC_MOVE | HTCAPTION));
+        assert_eq!(drag_command(HTCLIENT), None);
         assert_eq!(allowed(HTBOTTOMRIGHT, &normal, false), HTBOTTOMRIGHT);
         assert_eq!(allowed(HTBOTTOMRIGHT, &normal, true), HTCLIENT, "maximized");
         let popup = Attrs::of_kind(WindowKind::Popup);

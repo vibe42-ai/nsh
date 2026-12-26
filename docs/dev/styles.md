@@ -131,7 +131,11 @@
   (`ClassTokens::replaces`), and `font-sans` is the default font of every text (Tailwind's `--font-sans`, a page's
   preflight). `font-cjk`, `cjk-size-adjust` and `cjk-size-adjust-min` give the Chinese and Japanese clusters of text in
   the system font, `font-sans` or `font-mono` runs of their own as the core builds the text (`CjkFont`,
-  `AttributedText::push_with_cjk`), so every engine draws them alike. The numbers `radius-<step>` and `text-<step>` are the values of the steps of the same names of the
+  `AttributedText::push_with_cjk`), so every engine draws them alike; `cjk-weight-<100 to 900>` gives those runs, and
+  Hangul's, their weights ([Text](text.md)). `font-smoothing` (`auto` or `antialiased`, a keyword:
+  `Tokens::font_smoothing`, which no class or `token()` names) is the `fontSmoothing` the root's text style starts
+  from (`Core::base_text_style`), as `-webkit-font-smoothing` on a page's `html`: every window, popup, overlay and
+  input of the surface inherits it, from its first frame, and a view's own `fontSmoothing` wins below it. The numbers `radius-<step>` and `text-<step>` are the values of the steps of the same names of the
   Tailwind theme's `radius` and `text` scales (`ClassTokens::step`, read by `utilities.rs` `radius` / `text`), as
   Tailwind 4's `--radius-*` and `--text-*`: a token wins over `nsh.json` `"tailwind"`'s step, which wins over
   Tailwind's; `rounded` and the bare sides read `radius-sm`; a `text-<step>` token sets the font size and
@@ -349,7 +353,8 @@
   `auto-cols-[…]` / `auto-rows-[…]` sets nothing, as a browser drops the declaration); text
   `textDecorationStyle` (`double` / `dotted` / `dashed` / `wavy`), `textDecorationThickness`, `textUnderlineOffset`, `em`
   letter spacing and unitless line heights (multiples), and `fontSmoothing` (CSS's `-webkit-font-smoothing`).
-  Text defaults to `auto`, using platform rendering. On the web, an unset value follows CSS inheritance. Explicit
+  Text defaults to the theme's `font-smoothing`, else to `auto`, using platform rendering. On the web, a value set
+  nowhere follows CSS inheritance. Explicit
   `auto` (or the `subpixel-antialiased` class) resets an inherited value. The web encoder writes explicit smoothing
   values as CSS for each run, and macOS turns off `CGContextSetShouldSmoothFonts` for `antialiased` runs. The browser
   setting takes effect on macOS. Other native backends use their platform's

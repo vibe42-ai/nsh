@@ -307,6 +307,7 @@ pub(crate) fn state(hwnd: HWND) -> Option<WindowState> {
         state.mode = mode;
         state.minimized = minimized;
         state.visible = shown && !minimized;
+        state.occluded = state.visible && crate::presence::unseen(hwnd);
         // A window hidden while it had the keyboard can stay the foreground
         // one: the user sees nothing take keys there.
         state.focused = foreground && shown;

@@ -35,6 +35,9 @@ pub struct Environment {
     pub accent_color: Option<super::AdaptiveColor>,
     /// The user's text size relative to the default.
     pub font_scale: f32,
+    /// How much larger than the platform's points the app is drawn
+    /// ([`crate::platform::Environment::ui_scale`]).
+    pub ui_scale: f32,
     /// Less motion asked for.
     pub reduce_motion: bool,
     /// Less transparency asked for
@@ -159,6 +162,7 @@ impl Default for Environment {
             dark: false,
             accent_color: None,
             font_scale: 1.0,
+            ui_scale: 1.0,
             reduce_motion: false,
             reduce_transparency: false,
             screen_reader: false,

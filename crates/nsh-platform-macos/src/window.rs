@@ -1532,6 +1532,10 @@ fn apply_request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
                 crate::window_state::center_on(&window, &screen);
             }
         }
+        WindowRequest::BeginMove => crate::input::begin_window_drag(surface, id, None),
+        WindowRequest::BeginResize(edge) => {
+            crate::input::begin_window_drag(surface, id, Some(*edge))
+        }
         WindowRequest::RequestAttention { critical } => {
             NSApplication::sharedApplication(mtm).requestUserAttention(if *critical {
                 NSRequestUserAttentionType::CriticalRequest

@@ -238,8 +238,8 @@ fn grabbable(bounds: Bounds<Points>, area: Bounds<Points>) -> bool {
 /// A window as the platform reports it (TS `WindowRef.state()` and
 /// `windowState()`, Rust [`crate::element::desktop::WindowRef::state`]).
 /// A move or a resize is reported once the window stops for a moment; a
-/// change of mode, of display, of the focus or of being minimized or
-/// hidden at once.
+/// change of mode, of display, of the focus or of being minimized, hidden
+/// or occluded at once.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Default, JsObject)]
 pub struct WindowState {
@@ -248,9 +248,18 @@ pub struct WindowState {
     /// It is minimized (in the Dock, the taskbar).
     pub minimized: bool,
     /// It is on the screen: shown and not minimized (the app not hidden by
-    /// macOS's Hide). One there that `lifecycle()` reports in the
-    /// background is covered by other windows.
+    /// macOS's Hide). Whether the user can see any of it is
+    /// [`Self::occluded`].
     pub visible: bool,
+    /// It is shown and not minimized, and the system says the user sees
+    /// none of it: covered by other windows, on another desktop or
+    /// workspace, behind the lock screen. What it shows can rest until
+    /// this is `false` again. `false` where the system does not say:
+    /// Windows never tells of a window other windows cover, X11 of none; on
+    /// macOS only a window the user has seen some of since it was last
+    /// shown reads occluded. On Linux an occluded window reads not
+    /// [`Self::visible`] too.
+    pub occluded: bool,
     /// It has the keyboard focus.
     pub focused: bool,
     /// Its outer frame now, window decorations included, in screen

@@ -65,7 +65,7 @@ function App() {
       <Window id="main">
         <Main />
       </Window>
-      <Window id="notes" title="Notes" open={notesOpen()} onOpenChange={changed("notes", notesOpen)} defaultSize={{ width: 300, height: 200 }} defaultPosition={{ x: 40, y: 60 }}>
+      <Window id="notes" title="Notes" open={notesOpen()} onOpenChange={changed("notes", notesOpen)} defaultSize={{ width: 300, height: 200 }} defaultPosition={{ x: 40, y: 60 }} onOcclusionChange={({ occluded }) => log.set(`notes occluded ${occluded}`)}>
         <Inside name="notes" />
       </Window>
       <Window id="popup" kind="popup" open={popupOpen()} onOpenChange={changed("popup", popupOpen)}>

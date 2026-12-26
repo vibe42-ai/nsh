@@ -45,7 +45,7 @@ use objc2_app_kit::{
     NSWindowDidDeminiaturizeNotification, NSWindowDidEndLiveResizeNotification,
     NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
     NSWindowDidMiniaturizeNotification, NSWindowDidMoveNotification,
-    NSWindowDidResignKeyNotification, NSWindowDidResizeNotification,
+    NSWindowDidResignKeyNotification, NSWindowDidResizeNotification, NSWindowOcclusionState,
     NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
 };
 use objc2_core_graphics::{
@@ -93,11 +93,27 @@ pub(crate) struct Watch {
     /// screen when it shows ([`shown`]), since AppKit shows a window that
     /// enters it. Meanwhile its state reads the mode.
     full_screen_on_show: Cell<bool>,
+    /// The window server said the user sees some of it since it was last
+    /// shown ([`Self::occluded`]).
+    seen: Cell<bool>,
     /// Counts moves and resizes, so only the last one of a burst reports.
     settle: Cell<u64>,
 }
 
 impl Watch {
+    /// Whether the user sees none of the window although it is `shown`;
+    /// `visible` is what its `occlusionState` says. The window server tells
+    /// that a moment after the window is ordered in, and of some windows
+    /// never (#3505): one not seen yet since then is about to be, and is
+    /// not occluded.
+    fn occluded(&self, shown: bool, visible: bool) -> bool {
+        if !shown || visible {
+            self.seen.set(shown);
+            return false;
+        }
+        self.seen.get()
+    }
+
     pub(crate) fn stop(&self) {
         let center = NSNotificationCenter::defaultCenter();
         for observer in self.observers.borrow_mut().drain(..) {
@@ -458,7 +474,7 @@ pub(crate) fn observe(surface: &Surface, target: Target, watch: &Watch, window: 
                 NSWindowDidChangeScreenNotification,
                 NSWindowDidBecomeKeyNotification,
                 NSWindowDidResignKeyNotification,
-                // Ordered onto the screen or off it.
+                // Ordered onto the screen or off it, covered or uncovered.
                 NSWindowDidChangeOcclusionStateNotification,
             ],
             [NSWindowDidMoveNotification, NSWindowDidResizeNotification],
@@ -658,6 +674,12 @@ pub(crate) fn read_window(watch: &Watch, window: &NSWindow) -> WindowState {
     let mut state = WindowState::new(bounds, placement);
     state.minimized = minimized;
     state.visible = !hidden && !minimized;
+    state.occluded = watch.occluded(
+        state.visible,
+        window
+            .occlusionState()
+            .contains(NSWindowOcclusionState::Visible),
+    );
     state.focused = crate::window::is_key(window);
     state.content_bounds = to_bounds(window.contentRectForFrameRect(frame), primary);
     state.display = window
@@ -916,6 +938,24 @@ mod tests {
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Points> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn a_window_is_occluded_only_after_the_user_saw_it() {
+        let watch = Watch::default();
+        // Ordered in: the window server has not said it shows yet.
+        assert!(!watch.occluded(true, false));
+        assert!(!watch.occluded(true, true));
+        // Covered, then uncovered.
+        assert!(watch.occluded(true, false));
+        assert!(watch.occluded(true, false));
+        assert!(!watch.occluded(true, true));
+        // Hidden or minimized is not occluded, and shown again it waits for
+        // the window server anew.
+        assert!(!watch.occluded(false, false));
+        assert!(!watch.occluded(true, false));
+        assert!(!watch.occluded(true, true));
+        assert!(watch.occluded(true, false));
     }
 
     #[test]

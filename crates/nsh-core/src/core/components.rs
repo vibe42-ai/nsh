@@ -1639,6 +1639,9 @@ pub(super) struct Components {
     /// The text size the app asked for (`Some(None)`: the user's again),
     /// for the engine ([`Core::apply_environment_requests`]).
     pub(super) font_scale_request: Option<Option<f32>>,
+    /// The UI scale the app asked for (`Some(None)`: the embedding app's
+    /// again), for the engine ([`Core::apply_environment_requests`]).
+    pub(super) ui_scale_request: Option<Option<f32>>,
     /// The language of the app's text last sent to an iOS or Android
     /// platform ([`Command::TextLocale`]).
     text_locale: Option<crate::platform::Locale>,
@@ -1835,6 +1838,7 @@ impl Default for Components {
             url_requests: Vec::new(),
             locale_request: None,
             font_scale_request: None,
+            ui_scale_request: None,
             text_locale: None,
             shaping_locale: Environment::default().locale,
             asks_quit: false,
@@ -2281,7 +2285,7 @@ impl<M: TextEngine> Core<M> {
         self.components.locale_request.take()
     }
 
-    /// Drains both app overrides together. Even a reset to the previous
+    /// Drains the app's overrides together. Even a reset to the previous
     /// value needs a report: JS may have shown another value this turn.
     #[doc(hidden)]
     pub fn apply_environment_requests(
@@ -2295,6 +2299,10 @@ impl<M: TextEngine> Core<M> {
         }
         if let Some(scale) = self.components.font_scale_request.take() {
             app.font_scale = scale.filter(|s| s.is_finite() && *s > 0.0);
+            requested = true;
+        }
+        if let Some(scale) = self.components.ui_scale_request.take() {
+            app.ui_scale = scale.filter(|s| s.is_finite() && *s > 0.0);
             requested = true;
         }
         requested
@@ -2386,7 +2394,8 @@ impl<M: TextEngine> Core<M> {
             let mono = tokens.font(crate::element::FONT_MONO);
             (cjk, mono.map(|f| crate::style::FontFamily::new(f)))
         });
-        self.set_text_fonts(font, cjk);
+        let smoothing = tokens.font_smoothing();
+        self.set_text_defaults(font, smoothing, cjk);
         self.class_tokens_changed();
     }
 
@@ -8871,6 +8880,7 @@ impl<M: TextEngine> Core<M> {
             Action::TranslationsChanged(before) => self.translations_changed(&before),
             Action::Locale(locale) => self.components.locale_request = Some(locale),
             Action::FontScale(scale) => self.components.font_scale_request = Some(scale),
+            Action::UiScale(scale) => self.components.ui_scale_request = Some(scale),
             Action::MainThread(task) => self.components.main_thread.push(task),
             Action::BuiltInScrollbars(source, theme) => {
                 self.set_builtin_scrollbars(theme.map(|theme| (source, theme)))

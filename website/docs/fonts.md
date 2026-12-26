@@ -191,6 +191,22 @@ The full fallback list is preserved, just like `fontFamily` ([Fallback lists](#f
 
 A CJK font often draws its ideographs larger than the Latin font beside it. `font-cjk` gives the Chinese and Japanese characters (Han, kana, Bopomofo and their punctuation, with the curly quotes, dashes and ellipses next to them; a closing quote goes with the one it closes, so `“config.json”` in Chinese text takes the CJK font on both sides) of text in the system font, `font-sans` or `font-mono` a font of their own, and `cjk-size-adjust` scales them, as CSS's `size-adjust` on a CJK `@font-face` does: `"font-cjk": "'PingFang SC', 'Noto Sans CJK SC', sans-serif"`, `"cjk-size-adjust": "0.94"` and `"cjk-size-adjust-min": "11px"` draw them at `max(size × 0.94, min(size, 11))` beside the Latin text at its size. Hangul and text that sets a family of its own keep their font and size. Only text elements take part: the text of inputs, their placeholders and what a `Canvas` draws stay in their own font at their size.
 
+The CJK fonts of a system come in a few fixed weights, and a weight between two of them, such as 560, is Medium on one platform and Semibold on another. `cjk-weight-<weight>` tokens set where each weight starts, as the `font-weight` range of an `@font-face` does. These draw the Chinese, Japanese and Korean characters of the same text at 400 up to weight 449, at 500 from 450 to 599 and at 600 from there on, while the Latin letters beside them keep the exact weight:
+
+```json
+{
+  "cssVars": {
+    "theme": {
+      "cjk-weight-400": 100,
+      "cjk-weight-500": 450,
+      "cjk-weight-600": 600
+    }
+  }
+}
+```
+
+`font-smoothing` is how the app's text is smoothed unless a view sets its own [`fontSmoothing`](./text.md), as `-webkit-font-smoothing` on a page's root is: `"font-smoothing": "antialiased"` draws lighter strokes on macOS in every window, dialog, popover and input of the app. The default is `"auto"`, the platform's rendering.
+
 ```tsx tabs
 import { mount, View } from "nsh";
 import { Window } from "nsh/desktop";

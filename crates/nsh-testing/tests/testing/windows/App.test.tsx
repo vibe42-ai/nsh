@@ -104,6 +104,19 @@ test("the close button closes a window, unless it keeps itself open", async () =
   await expect(() => app.window("guard").pressClose()).rejects.toThrow('no window "guard" is open');
 });
 
+test("a window the user can no longer see says so, and says when it is seen again", async () => {
+  const app = await open("./App.tsx", DESKTOP);
+  await app.press("Open notes");
+  await app.waitFor("In notes");
+  await app.window("notes").setOccluded(true);
+  expect(app.texts()).toContain("Log: notes occluded true");
+  expect(app.window("notes").state()?.occluded).toBe(true);
+  expect(app.window("notes").state()?.visible).toBe(true);
+  await app.window("notes").setOccluded(false);
+  expect(app.texts()).toContain("Log: notes occluded false");
+  await expect(() => app.window("guard").setOccluded(true)).rejects.toThrow('no window "guard" is open');
+});
+
 test("a window's picture needs a real platform, as the main window's does", async () => {
   const app = await open("./App.tsx", DESKTOP);
   await expect(() => app.window("notes").screenshot()).rejects.toThrow('no window "notes" is open');

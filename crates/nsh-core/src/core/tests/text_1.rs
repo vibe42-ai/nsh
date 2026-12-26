@@ -2302,6 +2302,87 @@ fn font_smoothing_defaults_to_platform_rendering_and_a_span_can_use_auto() {
     assert_eq!(smoothing(&batch), default_and_auto);
 }
 
+/// The tokens' `font-smoothing` is the `fontSmoothing` of every text and
+/// input that inherits none, in another window too; a view that sets its
+/// own passes that on instead. Alone it lays nothing out again.
+#[test]
+fn text_takes_the_tokens_font_smoothing() {
+    use crate::FontSmoothing::{Antialiased, Auto};
+    let mut c = core();
+    view_with_classes(&mut c, 2, "");
+    view_with_classes(&mut c, 3, "subpixel-antialiased");
+    let raw = |id, text: &str| Op::CreateText {
+        id,
+        text: text.into(),
+    };
+    let create = |id, tag| Op::Create { id, tag };
+    let insert = |parent, child| Op::Insert {
+        parent,
+        child,
+        before: None,
+    };
+    apply(
+        &mut c,
+        vec![
+            create(4, Tag::Text),
+            raw(5, "in the page"),
+            insert(4, 5),
+            insert(2, 4),
+            create(6, Tag::Input),
+            insert(2, 6),
+            create(7, Tag::Text),
+            raw(8, "its own"),
+            insert(7, 8),
+            insert(3, 7),
+            create(9, Tag::Modal),
+            create(10, Tag::Text),
+            raw(11, "in a window"),
+            insert(10, 11),
+            insert(9, 10),
+            insert(2, 9),
+        ],
+    );
+    let smoothing = |batch: &MountBatch| {
+        let mut out: Vec<_> = batch
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                MountItem::Text { id, text, .. } => Some((*id, text.spans[0].style)),
+                MountItem::Input { id, config } => Some((*id, config.style)),
+                _ => None,
+            })
+            .map(|(id, style)| (id, style.font_smoothing))
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    };
+    assert_eq!(
+        smoothing(&c.commit().unwrap()),
+        [(4, None), (6, None), (7, Some(Auto)), (10, None)]
+    );
+    let mut tokens = crate::element::tokens::sample();
+    c.set_tokens(tokens.clone());
+    c.commit();
+    tokens.set_font_smoothing(Antialiased);
+    c.set_tokens(tokens);
+    let batch = c.commit().unwrap();
+    assert_eq!(
+        smoothing(&batch),
+        [
+            (4, Some(Antialiased)),
+            (6, Some(Antialiased)),
+            (10, Some(Antialiased)),
+        ]
+    );
+    assert!(
+        !batch
+            .items
+            .iter()
+            .any(|i| matches!(i, MountItem::Frame { .. })),
+        "nothing moves"
+    );
+}
+
 #[test]
 fn text_indent_reaches_the_engine() {
     let engine = IndentEngine::default();

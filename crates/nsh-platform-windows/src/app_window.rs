@@ -1358,6 +1358,7 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
         last.mode == next.mode
             && last.minimized == next.minimized
             && last.visible == next.visible
+            && last.occluded == next.occluded
             && last.focused == next.focused
             && last.display == next.display
             && last.scale_factor == next.scale_factor
@@ -1367,6 +1368,15 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
         unsafe { SetTimer(Some(hwnd), STATE_TIMER, STATE_WAIT_MS, None) };
     } else {
         report_now(surface, &window);
+    }
+}
+
+/// What the user sees of the app's own windows may have changed
+/// ([`crate::presence`]).
+pub(crate) fn states_changed(surface: &Surface) {
+    let ids: Vec<NodeId> = surface.windows.borrow().iter().map(|w| w.id).collect();
+    for id in ids {
+        state_changed(surface, id);
     }
 }
 

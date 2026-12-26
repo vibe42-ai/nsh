@@ -12,6 +12,7 @@ pub(crate) fn to_json(state: &WindowState) -> Value {
         "mode": state.mode,
         "minimized": state.minimized,
         "visible": state.visible,
+        "occluded": state.occluded,
         "focused": state.focused,
         "bounds": state.bounds,
         "contentBounds": state.content_bounds,
@@ -36,6 +37,8 @@ pub(crate) fn from_json(value: Value) -> Result<Option<WindowState>, String> {
         mode: WindowMode,
         minimized: bool,
         visible: bool,
+        #[serde(default)]
+        occluded: bool,
         focused: bool,
         bounds: Bounds<Points>,
         content_bounds: Bounds<Points>,
@@ -52,6 +55,7 @@ pub(crate) fn from_json(value: Value) -> Result<Option<WindowState>, String> {
     state.mode = wire.mode;
     state.minimized = wire.minimized;
     state.visible = wire.visible;
+    state.occluded = wire.occluded;
     state.focused = wire.focused;
     state.content_bounds = wire.content_bounds;
     state.display = wire
@@ -76,6 +80,7 @@ mod tests {
         let bounds = Bounds::new(point(px(24.0), px(500.5)), size(px(220.0), px(140.0)));
         let mut state = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
         state.mode = WindowMode::Maximized;
+        state.occluded = true;
         state.focused = true;
         state.display = Some(DisplayId(0xab));
         state.scale_factor = 2.0;

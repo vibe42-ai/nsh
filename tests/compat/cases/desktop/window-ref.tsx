@@ -36,12 +36,15 @@ function App() {
             w.setBounds({ origin: { x: 10 }, size: { height: 300 }, animated: true });
             w.setPlacement({ mode: "maximized", bounds: { origin: { x: 0, y: 0 }, size: { width: 800, height: 600 } } });
             w.center({});
+            w.beginMove();
+            w.beginResize("bottomRight");
             w.requestAttention();
             const stops = [
               w.on("closePress", ({ reason }) => void reason),
               w.on("close", () => {}),
               w.on("focusChange", ({ focused }) => void focused),
               w.on("modeChange", ({ mode, minimized }) => void [mode, minimized]),
+              w.on("occlusionChange", ({ occluded }) => void occluded),
               w.on("boundsChange", ({ bounds }) => void bounds),
               w.on("displayChange", ({ display }) => void display),
             ];

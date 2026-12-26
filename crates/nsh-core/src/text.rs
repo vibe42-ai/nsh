@@ -368,12 +368,46 @@ fn spans_same_but_colors(a: &[TextSpan], b: &[TextSpan]) -> bool {
     }
 }
 
+/// The weights a theme draws CJK characters at
+/// ([`crate::element::CJK_WEIGHT`]): for each of 100 to 900, the text weight
+/// it is drawn from.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct CjkWeights([Option<f32>; 9]);
+
+impl CjkWeights {
+    fn from_tokens(tokens: &crate::element::Tokens) -> Self {
+        let mut starts = Self::default();
+        for (weight, start) in (100..=900).step_by(100).zip(&mut starts.0) {
+            *start = tokens
+                .number(&format!("{}{weight}", crate::element::CJK_WEIGHT))
+                .filter(|n| n.is_finite() && *n >= 0.0);
+        }
+        starts
+    }
+
+    /// The weight CJK characters of text of `weight` are drawn at: the one
+    /// starting last at or under it, `weight` where none does.
+    fn of(&self, weight: u16) -> u16 {
+        let mut drawn = (0.0, weight);
+        for (face, start) in (100u16..=900).step_by(100).zip(self.0) {
+            if let Some(start) = start
+                && start <= f32::from(weight)
+                && start >= drawn.0
+            {
+                drawn = (start, face);
+            }
+        }
+        drawn.1
+    }
+}
+
 /// How a theme sets Chinese and Japanese characters apart from the text
 /// around them ([`crate::element::FONT_CJK`],
 /// [`crate::element::CJK_SIZE_ADJUST`] and
 /// [`crate::element::CJK_SIZE_ADJUST_MIN`]): a CJK font often draws its
 /// ideographs larger than the Latin font beside it at the same size, as
-/// CSS's `size-adjust` on a CJK `@font-face` corrects.
+/// CSS's `size-adjust` on a CJK `@font-face` corrects. Its weights reach
+/// Hangul too.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CjkFont {
     /// The family (`None`: the run's own).
@@ -382,12 +416,13 @@ pub(crate) struct CjkFont {
     size_adjust: f32,
     /// The size the factor takes no font below (a smaller one stays).
     size_adjust_min: f32,
+    weights: CjkWeights,
 }
 
 impl CjkFont {
-    /// What `tokens` give, `None` when they set neither the family nor a
-    /// factor. A factor that is not a positive number, or a minimum that
-    /// is negative, is none.
+    /// What `tokens` give, `None` when they set neither the family, a
+    /// factor nor a weight. A factor that is not a positive number, or a
+    /// minimum or weight that is negative, is none.
     pub(crate) fn from_tokens(tokens: &crate::element::Tokens) -> Option<Self> {
         let family = tokens
             .font(crate::element::FONT_CJK)
@@ -395,7 +430,8 @@ impl CjkFont {
         let size_adjust = tokens
             .number(crate::element::CJK_SIZE_ADJUST)
             .filter(|f| f.is_finite() && *f > 0.0);
-        if family.is_none() && size_adjust.is_none() {
+        let weights = CjkWeights::from_tokens(tokens);
+        if family.is_none() && size_adjust.is_none() && weights == CjkWeights::default() {
             return None;
         }
         Some(Self {
@@ -405,6 +441,7 @@ impl CjkFont {
                 .number(crate::element::CJK_SIZE_ADJUST_MIN)
                 .filter(|m| m.is_finite() && *m >= 0.0)
                 .unwrap_or(0.0),
+            weights,
         })
     }
 
@@ -415,8 +452,19 @@ impl CjkFont {
         ResolvedTextStyle {
             font_family: self.family.or(style.font_family),
             font_size: Points((size * self.size_adjust).max(size.min(self.size_adjust_min))),
+            font_weight: self.weights.of(style.font_weight),
             ..style
         }
+    }
+
+    /// `style` for the Hangul of a run in it, `None` when that is `style`:
+    /// only the weight differs.
+    fn hangul_style(&self, style: ResolvedTextStyle) -> Option<ResolvedTextStyle> {
+        let font_weight = self.weights.of(style.font_weight);
+        (font_weight != style.font_weight).then_some(ResolvedTextStyle {
+            font_weight,
+            ..style
+        })
     }
 }
 
@@ -1483,13 +1531,19 @@ impl AttributedText {
     /// font; between Latin letters (an apostrophe) they stay Latin. A
     /// closing `”` or `’` goes with the `“` or `‘` it closes, so the two
     /// quotes of a pair take one font and size: `“config.json”` in Chinese
-    /// text is quoted in the CJK font on both sides.
+    /// text is quoted in the CJK font on both sides. Hangul stays with the
+    /// text around it but for `cjk`'s weight ([`Self::push_hangul`]).
     fn push_scripts(&mut self, s: &str, style: ResolvedTextStyle, cjk: Option<&CjkFont>) {
         let Some(cjk) = cjk.filter(|_| !s.is_ascii()) else {
             self.push_run(s, style);
             return;
         };
         let set = cjk.style(style);
+        let hangul = cjk.hangul_style(style);
+        if set == style {
+            self.push_run(s, style);
+            return;
+        }
         // `punct`: where the punctuation ending a Latin run starts, which
         // joins the Chinese or Japanese text after it.
         let (mut run, mut at, mut in_cjk, mut punct) = (0, 0, false, None);
@@ -1501,7 +1555,7 @@ impl AttributedText {
             if let Some(quote_cjk) = closed {
                 if quote_cjk && !in_cjk {
                     let start = punct.take().unwrap_or(at);
-                    self.push_run(&s[run..start], style);
+                    self.push_hangul(&s[run..start], style, hangul);
                     (run, in_cjk) = (start, true);
                     quotes.in_cjk_from(start);
                 } else if !quote_cjk && in_cjk {
@@ -1519,7 +1573,7 @@ impl AttributedText {
             }) {
                 if !in_cjk {
                     let start = punct.take().unwrap_or(at);
-                    self.push_run(&s[run..start], style);
+                    self.push_hangul(&s[run..start], style, hangul);
                     (run, in_cjk) = (start, true);
                     quotes.in_cjk_from(start);
                 }
@@ -1538,7 +1592,39 @@ impl AttributedText {
             }
             at = end;
         }
-        self.push_run(&s[run..], if in_cjk { set } else { style });
+        if in_cjk {
+            self.push_run(&s[run..], set);
+        } else {
+            self.push_hangul(&s[run..], style, hangul);
+        }
+    }
+
+    /// Appends `s`, which has no Chinese or Japanese text, with `style`, its
+    /// clusters of Hangul with `hangul` where that is given. The spaces
+    /// after a word of Hangul go with it.
+    fn push_hangul(
+        &mut self,
+        s: &str,
+        style: ResolvedTextStyle,
+        hangul: Option<ResolvedTextStyle>,
+    ) {
+        let Some(hangul) = hangul.filter(|_| !s.is_ascii()) else {
+            self.push_run(s, style);
+            return;
+        };
+        let (mut run, mut at, mut in_hangul) = (0, 0, false);
+        while at < s.len() {
+            let end = crate::text_edit::next_cluster(s, at);
+            let first = s[at..].chars().next();
+            let is_hangul =
+                first.is_some_and(|c| script::is_hangul(c) || in_hangul && c.is_whitespace());
+            if is_hangul != in_hangul {
+                self.push_run(&s[run..at], if in_hangul { hangul } else { style });
+                (run, in_hangul) = (at, is_hangul);
+            }
+            at = end;
+        }
+        self.push_run(&s[run..], if in_hangul { hangul } else { style });
     }
 
     fn push_run(&mut self, s: &str, style: ResolvedTextStyle) {
@@ -3491,6 +3577,7 @@ mod tests {
             family: None,
             size_adjust: 0.5,
             size_adjust_min: 0.0,
+            weights: CjkWeights::default(),
         };
         let style = ResolvedTextStyle {
             italic: true,
@@ -3552,6 +3639,56 @@ mod tests {
         assert_eq!(runs, [(0..4, 14.0), (4..5, 7.0)]);
     }
 
+    /// Chinese, Japanese and Korean characters are drawn at the weight that
+    /// starts last at or under their text's; other text keeps its own, and
+    /// so does all text under every start.
+    #[test]
+    fn cjk_characters_take_the_tokens_weights() {
+        let mut tokens = crate::element::Tokens::default();
+        for (name, start) in [
+            ("cjk-weight-400", 400.0),
+            ("cjk-weight-500", 450.0),
+            ("cjk-weight-600", 600.0),
+        ] {
+            tokens.set_number(name, start);
+        }
+        let cjk = CjkFont::from_tokens(&tokens).unwrap();
+        for (weight, drawn) in [
+            (300, 300),
+            (449, 400),
+            (450, 500),
+            (560, 500),
+            (599, 500),
+            (600, 600),
+            (900, 600),
+        ] {
+            assert_eq!(cjk.weights.of(weight), drawn, "{weight}");
+        }
+        let runs = |font_weight| {
+            let mut t = AttributedText::default();
+            let style = ResolvedTextStyle {
+                font_weight,
+                ..Default::default()
+            };
+            t.push_with_cjk("Ab汉字 한국 어x", style, Some(&cjk));
+            t.spans
+                .iter()
+                .map(|s| (s.start..s.end, s.style.font_weight))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            runs(560),
+            [
+                (0..2, 560),
+                (2..4, 500),
+                (4..5, 560),
+                (5..9, 500),
+                (9..10, 560),
+            ]
+        );
+        assert_eq!(runs(500), [(0..10, 500)]);
+    }
+
     /// The two quotes of a pair take one font and size, the opening one's;
     /// an apostrophe between Latin letters closes nothing.
     #[test]
@@ -3560,6 +3697,7 @@ mod tests {
             family: None,
             size_adjust: 0.5,
             size_adjust_min: 0.0,
+            weights: CjkWeights::default(),
         };
         let runs = |s: &str| {
             let mut t = AttributedText::default();
@@ -3603,6 +3741,7 @@ mod tests {
             family: None,
             size_adjust: 0.5,
             size_adjust_min: 0.0,
+            weights: CjkWeights::default(),
         };
         let runs = |s: &str| {
             let mut t = AttributedText::default();
@@ -3636,6 +3775,7 @@ mod tests {
             family: None,
             size_adjust: 0.5,
             size_adjust_min: 0.0,
+            weights: CjkWeights::default(),
         };
         let n = 2000;
         let texts = [

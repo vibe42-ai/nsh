@@ -1627,6 +1627,9 @@ export interface WindowProps extends WindowOptions {
   onFocusChange?: (event: { focused: boolean }) => void;
   /** Its mode changed, or it was minimized or restored. */
   onModeChange?: (event: { mode: WindowMode; minimized: boolean }) => void;
+  /** The user stopped seeing any of it while it stays shown, or sees it
+   * again (`WindowState.occluded`). */
+  onOcclusionChange?: (event: { occluded: boolean }) => void;
   /** It moved or was resized (once the move or resize settles). */
   onBoundsChange?: (event: { bounds: Bounds }) => void;
   /** It moved to another display. */
@@ -1693,6 +1696,19 @@ export interface WindowRef {
   setPlacement(placement: WindowPlacement): void;
   /** Centers it on `display` (its own without it). */
   center(options?: { display?: DisplayId }): void;
+  /** The user moves it from now on, as with a press on a
+   * `desktop={{ windowDrag }}` view, until the primary button goes up: for
+   * a press the app looks at before it decides. Does nothing unless the
+   * primary button pressed in this window is still down, nor when the
+   * window is not `movable`. For the views the press was on it ends there,
+   * cancelled: no `onPress`. */
+  beginMove(): void;
+  /** The user drags `edge` of it from now on, as with a press on a
+   * `desktop={{ windowResize }}` view, until the primary button goes up,
+   * within its size limits. Does nothing unless the primary button pressed
+   * in this window is still down, nor when the window is not `resizable` or
+   * its mode has no edges to drag. The press ends as with `beginMove`. */
+  beginResize(edge: ResizeEdge): void;
   /** Asks for the user's attention (the Dock's icon bounces, the taskbar
    * button flashes); `critical` until the user activates the app. */
   requestAttention(options?: { critical?: boolean }): void;
@@ -1702,6 +1718,7 @@ export interface WindowRef {
   on(event: "close", listener: () => void): () => void;
   on(event: "focusChange", listener: (event: { focused: boolean }) => void): () => void;
   on(event: "modeChange", listener: (event: { mode: WindowMode; minimized: boolean }) => void): () => void;
+  on(event: "occlusionChange", listener: (event: { occluded: boolean }) => void): () => void;
   on(event: "boundsChange", listener: (event: { bounds: Bounds }) => void): () => void;
   on(event: "displayChange", listener: (event: { display: Display }) => void): () => void;
 }
@@ -1716,6 +1733,14 @@ export interface WindowState {
   minimized: boolean;
   /** It is on the screen (not hidden, not minimized). */
   visible: boolean;
+  /** It is shown and not minimized, and the system says the user sees none
+   * of it: covered by other windows, on another desktop or workspace,
+   * behind the lock screen. What it shows can rest until this is `false`
+   * again. `false` where the system does not say: Windows never tells of a
+   * window other windows cover, X11 of none; on macOS only a window the
+   * user has seen some of since it was last shown reads occluded. On Linux
+   * an occluded window reads not `visible` too. */
+  occluded: boolean;
   /** It has the keyboard focus. */
   focused: boolean;
   /** Its outer frame now, window decorations included. */

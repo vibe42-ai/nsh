@@ -126,6 +126,10 @@ pub(crate) struct Input {
     event_clock: Cell<Option<GdkTime>>,
     /// A draggable background press waiting to become a click or native drag.
     window_press: RefCell<Option<WindowPress>>,
+    /// The primary press that is down and the root of the window it is in:
+    /// what the app begins a drag of the window from
+    /// ([`begin_window_drag`]).
+    primary_press: RefCell<Option<(NodeId, gdk::Event)>>,
     /// The root view of the window the event being handled happened in:
     /// a window of the app's own (`Window.open`), or `None` for the
     /// surface's root.
@@ -403,6 +407,7 @@ pub(crate) fn reset(surface: &Surface) {
     crate::file_drop::reset(surface);
     let input = &surface.input;
     input.window_press.borrow_mut().take();
+    input.primary_press.borrow_mut().take();
     input.control_press.borrow_mut().take();
     input.pointers.borrow_mut().clear();
     input.aux_clicks.borrow_mut().cancel_all();
@@ -922,7 +927,9 @@ fn dispatch(surface: &Rc<Surface>, event: &gdk::Event, hit: Option<Hit>) -> glib
                     x as i32,
                     y as i32,
                 ) {
-                    crate::chrome::begin_move(surface, &press.event);
+                    if let Some(window) = event_window(surface) {
+                        crate::chrome::begin_move(surface, &window, &press.event);
+                    }
                     release_buttons(surface);
                 } else {
                     *surface.input.window_press.borrow_mut() = Some(press);
@@ -1863,6 +1870,47 @@ fn window_resize(surface: &Surface, x: f32, y: f32) -> Option<ResizeEdge> {
         }
     }
     None
+}
+
+/// `beginMove()` (no `edge`) or `beginResize(edge)` of window `id`: the drag
+/// a press on a `windowDrag` or `windowResize` view starts, from the primary
+/// press that is down in it. It starts outside the batch that asked for it.
+pub(crate) fn begin_window_drag(surface: &Rc<Surface>, id: NodeId, edge: Option<ResizeEdge>) {
+    let weak = Rc::downgrade(surface);
+    glib::idle_add_local_once(move || {
+        if let Some(surface) = weak.upgrade() {
+            start_window_drag(&surface, id, edge);
+        }
+    });
+}
+
+/// Starts the drag [`begin_window_drag`] asked for, when the primary button
+/// pressed in the window is still down and the window may be dragged so. The
+/// window manager keeps the release: the press ends for its views here.
+fn start_window_drag(surface: &Rc<Surface>, id: NodeId, edge: Option<ResizeEdge>) {
+    let press = surface.input.primary_press.borrow().clone();
+    let Some((_, event)) = press.filter(|(root, _)| *root == id) else {
+        return;
+    };
+    let Some(window) = crate::window::gtk_window(surface, id) else {
+        return;
+    };
+    if window.is_fullscreen() {
+        return;
+    }
+    let began = match edge {
+        Some(_) if window.is_maximized() => false,
+        Some(edge) => crate::window::begin_resize(surface, &window, &event, edge),
+        None => crate::chrome::begin_move(surface, &window, &event),
+    };
+    if !began {
+        return;
+    }
+    surface.input.window_press.borrow_mut().take();
+    surface.input.control_press.borrow_mut().take();
+    let (x, y) = surface.input.last.get().unwrap_or_default();
+    up(surface, Key::Mouse, x, y, event_time(surface, None), true);
+    release_buttons(surface);
 }
 
 /// What is under a point.
@@ -3810,6 +3858,10 @@ fn record_button(surface: &Surface, event: &gdk::Event) {
     };
     let input = &surface.input;
     let pressed = ty == T::ButtonPress;
+    if button == MouseButton::Left {
+        let press = pressed.then(|| (event_root(surface).state().id, event.clone()));
+        *input.primary_press.borrow_mut() = press;
+    }
     let mut state = event.modifier_state();
     state.set(button_mask(button), pressed);
     input.last_state.set(Some(state));
@@ -3825,6 +3877,7 @@ fn record_button(surface: &Surface, event: &gdk::Event) {
 fn release_buttons(surface: &Surface) {
     let input = &surface.input;
     input.button.set(None);
+    input.primary_press.borrow_mut().take();
     if let Some(mut state) = input.last_state.get() {
         let buttons = gdk::ModifierType::BUTTON1_MASK
             | gdk::ModifierType::BUTTON2_MASK

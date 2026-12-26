@@ -199,7 +199,7 @@ let Some(doc) = open_window(
 | 窗口外框 | `title` | 显示在标题栏、任务栏、窗口切换器中，也提供给辅助技术。浏览器中没有窗口：页面的标题来自 [`Head`](./nsh-web.md#head)，显示在标签页上。 |
 | | `titleBar` | `{ style: "default" \| "hidden"; height?; controlsOffset?; controls?: "system" \| "app" }`：系统标题栏，或应用自己的标题栏（[见下](#自定义标题栏)）。`controls: "app"` 在隐藏的标题栏中不显示系统窗口按钮，供自己绘制按钮的应用使用（[见下](#自定义窗口按钮)）；`"system"`（默认）保留系统按钮。`controlsOffset`（`{ x, y }`）设置隐藏标题栏中 macOS 红绿灯的位置；在 Windows 上把标题按钮从右上角向左移 `x`、向下移 `y`，下方留同样的间距，让 hover 背景留在内缩的标题区里；在 Linux（GTK 按桌面的按钮布局摆放）上不生效。 |
 | | `frame` | `"default"`，或 `"none"`：没有标题栏和边框，由应用绘制全部内容。 |
-| 尺寸 | `minSize`、`maxSize` | 用户能调整到的最小和最大内容尺寸，`{ width, height }`，单位为点；`null` 清除。 |
+| 尺寸 | `minSize`、`maxSize` | 用户能调整到的最小和最大内容尺寸，`{ width, height }`，单位为点；`null` 清除。和窗口的其他尺寸和位置一样，无论应用的[界面缩放](../docs/device-and-environment.md#界面缩放)是多少，都使用屏幕的点。 |
 | | `aspectRatio` | 用户调整大小时内容保持的比例：宽除以高（`16 / 9`），用户拖动边或角时视频、画布始终铺满窗口。`null` 清除。只限制用户的调整：`setBounds`、`sizeToContent` 和最大化不受它约束；设置后窗口保持当前尺寸，直到用户调整。Windows 和 macOS 支持（GPUI 应用只有 macOS）；Linux 暂不支持（[见下文](#宽高比)）。 |
 | | `sizeToContent` | `true`、`"width"` 或 `"height"`：窗口跟随内容布局后的尺寸，原生完成，不经过 JS。 |
 | 行为 | `resizable`、`movable`、`minimizable`、`maximizable`、`closable` | 用户能对它做什么。应用的请求不受它们限制。 |
@@ -300,6 +300,8 @@ interface WindowRef {
   setBounds(bounds: { origin?: Partial<Point>; size?: Partial<Size>; animated?: boolean }): void;
   setPlacement(placement: WindowPlacement): void;
   center(options?: { display?: DisplayId }): void;
+  beginMove(): void;
+  beginResize(edge: ResizeEdge): void;
   requestAttention(options?: { critical?: boolean }): void;
   on(event: WindowEventName, listener: (event) => void): () => void;
 }
@@ -325,6 +327,7 @@ Rust 列给出 `WindowRef` 的方法。
 | `setBounds({ origin?, size?, animated? })` | `set_bounds(WindowFrame { .. })` | 移动它并调整大小，单位为点；省略的字段保持原值。`origin`（`x`、`y`）是它的左上角，从主显示器的左上角量起，`y` 向下增长；只给 `height` 而不给 `y` 时顶边保持不动。macOS 和 Windows 上的 `size` 包含窗口装饰；Linux 上设置 GTK 的默认窗口尺寸。`animated: true` 启用 macOS 的窗口调整动画，动画过程中内容随窗口尺寸同步布局。宽度和高度接受正有限数值，`x` 和 `y` 接受有限数值；其他值保留字段原值。 |
 | `setPlacement(placement)` | `set_placement(placement)` | 恢复从 `state().placement` 保存的位置：先还原到它的外框，模式要求时再最大化或进入全屏（隐藏的窗口保持隐藏，显示时进入该模式）。外框会先放到当前的显示器上：窗口的标题栏仍能在某个显示器上抓到时保持不变，否则居中放到主显示器上，尺寸不超过它。 |
 | `center({ display? })` | `center(display)` | 让它居中于 `display`，省略时居中于它所在的显示器。 |
+| `beginMove()`、`beginResize(edge)` | `begin_move()`、`begin_resize(ResizeEdge)` | 把正按住的鼠标交给系统，由系统移动窗口，或从 `edge` 这条边调整窗口大小，直到松开按键（[见下](#从代码开始拖动)）。 |
 | `requestAttention({ critical? })` | `request_attention(critical)` | 请求用户注意：Dock 图标跳动，任务栏按钮闪烁；`critical` 时持续到用户激活应用。 |
 | `on(event, listener)` | `on_<event>(f)` | 监听一个[事件](#事件)；返回一个停止监听的函数。 |
 
@@ -340,8 +343,9 @@ Rust 列给出 `WindowRef` 的方法。
 | `modeChange` | `{ mode, minimized }` | 它的模式改变，或被最小化、还原。 |
 | `boundsChange` | `{ bounds }` | 它被移动或调整大小，在移动或调整结束后报告。 |
 | `displayChange` | `{ display }` | 它移到了另一个显示器。 |
+| `occlusionChange` | `{ occluded }` | 用户完全看不到它了，或重新看到它（[`occluded`](#窗口状态与显示器)）。 |
 
-`win.on("focusChange", l)` 返回一个停止监听的函数；组件渲染时注册的监听随组件一起移除。`<Window>` 以 props 的形式接受同样的事件（`onClosePress`、`onFocusChange`……）。Rust：`WindowRef::on_focus_change`、`on_mode_change`、`on_bounds_change`、`on_display_change`，以及 `window()` 的 `.on_close_press(..)` 和 `.on_open_change(..)`。
+`win.on("focusChange", l)` 返回一个停止监听的函数；组件渲染时注册的监听随组件一起移除。`<Window>` 以 props 的形式接受同样的事件（`onClosePress`、`onFocusChange`……）。Rust：`WindowRef::on_focus_change`、`on_mode_change`、`on_bounds_change`、`on_display_change`、`on_occlusion_change`，以及 `window()` 的 `.on_close_press(..)` 和 `.on_open_change(..)`。
 
 ### 关闭
 
@@ -904,6 +908,17 @@ fn TitleBar() -> impl IntoElement {
 </View>
 ```
 
+### 从代码开始拖动
+
+`windowDrag` 和 `windowResize` 不需要代码，应用繁忙时也保持流畅，应优先使用。只有应用自己能判断一次按下是否要拖动窗口时（在画布的空白处拖动、长按之后才开始拖动），在窗口内按下的鼠标主键还没松开时调用 `beginMove()` 或 `beginResize(edge)`：
+
+```tsx
+const win = currentWindow();
+<View onPressDown={() => { if (!hitsAnObject()) win.beginMove(); }} />
+```
+
+此后由系统接管拖动，包括贴靠和边缘平铺，被按下的视图不会收到 `onPress`。没有这样按住的鼠标、使用触摸、窗口不是 `movable` 或 `resizable`，以及全屏时，调用不起作用。Rust：`WindowRef::begin_move()` 和 `begin_resize(ResizeEdge::Left)`。
+
 ### 自定义窗口按钮
 
 隐藏标题栏后，系统窗口按钮仍显示在应用的标题栏上。应用用 `windowControl` 视图自己绘制按钮时，用 `controls: "app"` 关掉系统按钮：
@@ -962,6 +977,7 @@ interface WindowState {
   mode: WindowMode;            // "normal"、"maximized" 或 "fullScreen"
   minimized: boolean;
   visible: boolean;            // 在屏上：没有隐藏，也没有最小化
+  occluded: boolean;           // 已打开，但用户完全看不到它
   focused: boolean;            // 拥有键盘焦点
   bounds: Bounds;              // 当前的外框，包含窗口装饰
   contentBounds: Bounds;       // 当前的内容区域
@@ -985,7 +1001,16 @@ interface Display {
 }
 ```
 
-`win.state()` 是平台报告的一个窗口的状态，`windowState()` 是当前窗口的（在渲染期外的事件回调、定时器或异步回调中调用时，为兼容单窗口应用会读取已打开的 `"main"` 窗口，窗口未打开或已关闭时返回 `null`；多窗口应用应在渲染时先捕获 `currentWindow()` 再调用 `win.state()`），`displays()` 是各个显示器，主显示器排在最前；它们都是响应式的。所有矩形的单位都是点，使用屏幕坐标：从主显示器的左上角量起，`y` 向下增长，与 `setBounds` 相同。模式、所在显示器、焦点、最小化或可见状态的变化立即报告；移动和调整大小在窗口停下片刻后报告，读取它们的代码每次移动只运行一次，而不是每一步都运行。Rust：`WindowRef::state() -> Option<WindowState>` 和 `displays() -> Vec<Display>`（类型在 `nsh_core::desktop` 中）；读取即订阅变化。
+`win.state()` 是平台报告的一个窗口的状态，`windowState()` 是当前窗口的（在渲染期外的事件回调、定时器或异步回调中调用时，为兼容单窗口应用会读取已打开的 `"main"` 窗口，窗口未打开或已关闭时返回 `null`；多窗口应用应在渲染时先捕获 `currentWindow()` 再调用 `win.state()`），`displays()` 是各个显示器，主显示器排在最前；它们都是响应式的。所有矩形的单位都是点，使用屏幕坐标：从主显示器的左上角量起，`y` 向下增长，与 `setBounds` 相同。模式、所在显示器、焦点、最小化、可见或被遮挡状态的变化立即报告；移动和调整大小在窗口停下片刻后报告，读取它们的代码每次移动只运行一次，而不是每一步都运行。Rust：`WindowRef::state() -> Option<WindowState>` 和 `displays() -> Vec<Display>`（类型在 `nsh_core::desktop` 中）；读取即订阅变化。
+
+`occluded` 用来暂停只在被看到时才有意义的工作：视频、实时画面、轮询。隐藏或最小化的窗口不算 `occluded`，只被盖住一部分的窗口也不算。它反映系统告诉应用的情况，系统不告诉时为 `false`：
+
+| | `occluded` 为 true 的情况 |
+|---|---|
+| macOS | 其他窗口把它完全盖住、它在另一个空间，或屏幕已锁定。窗口显示后还没有被看到过时不算被遮挡。 |
+| Windows | 它在另一个虚拟桌面、会话已锁定，或显示器已关闭。窗口被其他窗口盖住时，Windows 不会告诉应用。 |
+| Linux，Wayland | 合成器挂起了这个窗口：通常是在另一个工作区、被盖住或屏幕已锁定，具体取决于合成器。此时 `visible` 也是 `false`。不告知最小化的合成器可能让最小化的窗口也报告为被遮挡。 |
+| Linux，X11 | 从不。 |
 
 显示器的 `cutouts` 是摄像头外壳挡住的区域，使用同样的屏幕坐标：在有刘海的 MacBook 上，是屏幕顶部正中的一个矩形，高度与菜单栏相同。窗口可以据此贴在刘海旁边，或者让内容从刘海里展开；其他显示器上这个列表为空。
 

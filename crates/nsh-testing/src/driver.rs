@@ -289,6 +289,11 @@ pub(crate) trait Driver: Send {
     fn window_state(&mut self, id: &str) -> Result<Option<nsh_core::desktop::WindowState>, String>;
     /// The user presses the close button of the app's window `id`.
     fn press_window_close(&mut self, id: &str) -> Result<(), String>;
+    /// The user can no longer see the app's window `id` (`occluded`), or
+    /// sees it again.
+    fn set_window_occluded(&mut self, _id: &str, _occluded: bool) -> Result<(), String> {
+        Err(headless_only("setOccluded"))
+    }
     /// A picture of the app's window `id`, as [`Driver::screenshot`] is of
     /// the main window: PNG bytes of its content.
     fn window_screenshot(&mut self, id: &str) -> Result<Vec<u8>, String>;
@@ -613,6 +618,9 @@ impl Driver for Headless {
     }
     fn press_window_close(&mut self, id: &str) -> Result<(), String> {
         Headless::press_window_close(self, id)
+    }
+    fn set_window_occluded(&mut self, id: &str, occluded: bool) -> Result<(), String> {
+        Headless::set_window_occluded(self, id, occluded)
     }
     fn window_screenshot(&mut self, id: &str) -> Result<Vec<u8>, String> {
         if Headless::window_state(self, id)?.is_none() {

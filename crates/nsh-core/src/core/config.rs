@@ -209,6 +209,7 @@ impl<M: TextEngine> Core<M> {
             ui_scale: 1.0,
             ui_scaled: Default::default(),
             default_font: None,
+            default_smoothing: None,
             cjk_font: None,
             base_inherited,
             shared_passes: None,
@@ -378,33 +379,36 @@ impl<M: TextEngine> Core<M> {
         self.relayout_text();
     }
 
-    /// Sets the font text is drawn with unless it sets its own (the
-    /// tokens' `font-sans`) and the tokens' font for Chinese and Japanese
-    /// characters with the `font-mono` it applies to besides the default
-    /// font: what they change is laid out again, once. Inputs draw no CJK
-    /// runs, so the CJK font alone leaves them.
-    pub(crate) fn set_text_fonts(
+    /// Sets the font and the `fontSmoothing` text is drawn with unless it
+    /// sets its own (the tokens' `font-sans` and `font-smoothing`) and the
+    /// tokens' font for CJK characters with the `font-mono` it applies to
+    /// besides the default font: what they change is laid out again, once,
+    /// and what only the smoothing changes is drawn again. Inputs draw no
+    /// CJK runs, so the CJK font alone leaves them.
+    pub(crate) fn set_text_defaults(
         &mut self,
-        default: Option<crate::style::FontFamily>,
+        font: Option<crate::style::FontFamily>,
+        smoothing: Option<crate::style::FontSmoothing>,
         cjk: Option<(crate::text::CjkFont, Option<crate::style::FontFamily>)>,
     ) {
-        let default_changed = default != self.default_font;
-        if !default_changed && cjk == self.cjk_font {
-            return;
-        }
+        let font_changed = font != self.default_font;
+        let cjk_changed = cjk != self.cjk_font;
         self.cjk_font = cjk;
-        if !default_changed {
-            self.relayout_blocks(false);
-            return;
+        if font_changed || smoothing != self.default_smoothing {
+            self.default_font = font;
+            self.default_smoothing = smoothing;
+            self.base_inherited = Rc::new(Inherited {
+                style: self.base_text_style(),
+                ..Inherited::default()
+            });
+            self.inherit(self.root, self.base_inherited.clone());
         }
-        self.default_font = default;
-        self.base_inherited = Rc::new(Inherited {
-            style: self.base_text_style(),
-            ..Inherited::default()
-        });
-        self.inherit(self.root, self.base_inherited.clone());
-        self.ch_changed(self.root);
-        self.relayout_text();
+        if font_changed {
+            self.ch_changed(self.root);
+            self.relayout_text();
+        } else if cjk_changed {
+            self.relayout_blocks(false);
+        }
     }
 
     /// Lays every text and input out again.

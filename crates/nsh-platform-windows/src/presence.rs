@@ -1,6 +1,7 @@
 //! Whether the user can see the app's window beyond its own show state,
-//! which `lifecycle()` follows ([`crate::system`]): nothing of the app is
-//! seen, and it is in the background, while
+//! which `lifecycle()` follows ([`crate::system`]), and each window's
+//! `occluded` ([`unseen`]): nothing of the app is seen, and it is in the
+//! background, while
 //!
 //! - the session is locked (Win+L, the lock screen after sleep or a
 //!   timeout): `WM_WTSSESSION_CHANGE`'s `WTS_SESSION_LOCK` /
@@ -273,7 +274,7 @@ pub(crate) fn power_setting_changed(surface: &Surface, setting: LPARAM) {
 /// Applies `change` to the thread's screen, then `surface`'s state follows.
 fn changed(surface: &Surface, change: impl FnOnce(Screen) -> Screen) {
     SCREEN.with(|screen| {
-        follow(screen, change, || crate::system::lifecycle_changed(surface));
+        follow(screen, change, || sight_changed(surface));
     });
 }
 
@@ -286,6 +287,22 @@ fn changed(surface: &Surface, change: impl FnOnce(Screen) -> Screen) {
 fn follow(screen: &Cell<Screen>, change: impl FnOnce(Screen) -> Screen, recompute: impl FnOnce()) {
     screen.set(change(screen.get()));
     recompute();
+}
+
+/// What the user sees of `surface`'s windows may have changed: its state and
+/// theirs are worked out again.
+fn sight_changed(surface: &Surface) {
+    crate::system::lifecycle_changed(surface);
+    crate::window_state::report_main(surface);
+    crate::app_window::states_changed(surface);
+}
+
+/// Whether the user sees none of top-level window `hwnd`, as far as Windows
+/// tells (`WindowState.occluded`): it is on another virtual desktop, or the
+/// screen is not seen. Nothing tells of a window that other windows cover.
+/// A test's app is seen whatever the screen shows.
+pub(crate) fn unseen(hwnd: HWND) -> bool {
+    cloaked(hwnd) || !(screen_seen() || crate::window::is_testing(hwnd))
 }
 
 /// Whether the shell cloaks top-level window `root`: on another virtual
@@ -315,7 +332,7 @@ fn handle_cloak_event(hwnd: HWND) {
         if (!own.is_invalid() && unsafe { GetAncestor(own, GA_ROOT) } == hwnd)
             || crate::app_window::hwnds(&surface).contains(&hwnd)
         {
-            crate::system::lifecycle_changed(&surface);
+            sight_changed(&surface);
         }
     }
 }

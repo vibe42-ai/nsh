@@ -4,7 +4,8 @@
 // `neutral`, as nsh.json's is (a `font-weight-*` is a number there, as in
 // Tailwind 4). `token()` reads it at once and classes naming
 // its tokens follow, in each appearance, a page's `headerClass` among them;
-// a derived theme's `calc()`, `var()` and `clamp()` resolve;
+// a derived theme's `calc()`, `var()` and `clamp()` resolve, and its
+// `font-smoothing` keyword and `cjk-weight-*` numbers are taken;
 // a theme with a value NSH cannot read throws a `TypeError` and the theme
 // in force stays; `null` gives nsh.json's back. Its script checks each.
 import { Text, View, cleanup, setColorScheme, setTheme, signal, token } from "nsh";
@@ -16,6 +17,8 @@ const brand = { cssVars: { light: { up: "#2563eb" }, dark: { up: "#93c5fd" } } }
 const derived = {
   cssVars: {
     theme: {
+      "font-smoothing": "antialiased",
+      "cjk-weight-500": 450,
       "font-weight-medium": "500",
       "radius-base": "0.5rem",
       radius: "calc(var(--radius-base) + 4px)",
@@ -32,6 +35,7 @@ const malformed = [
   ["bad-length", '{"cssVars":{"light":{"up":"#zz"},"dark":{"up":"12px"}}}'],
   ["bad-suffix", '{"cssVars":{"light":{"up":"rgb(255 0 0)garbage"}}}'],
   ["bad-calc", '{"cssVars":{"theme":{"radius-card":"calc(100% - 4px)"}}}'],
+  ["bad-smoothing", '{"cssVars":{"theme":{"font-smoothing":"none"}}}'],
 ] as const;
 
 function BaseSetTheme() {

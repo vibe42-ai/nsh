@@ -53,7 +53,7 @@ pub fn is_cjk_form_punctuation(c: char) -> bool {
     )
 }
 
-fn is_hangul(c: char) -> bool {
+pub(crate) fn is_hangul(c: char) -> bool {
     matches!(c as u32,
         0x1100..=0x11FF // Hangul Jamo
         | 0x3130..=0x318F // Hangul compatibility Jamo

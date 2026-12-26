@@ -199,10 +199,12 @@ go elsewhere under these rules rather than into them.
   contents; Rust's `FilePickRequest` has no folder mode either. `OpenDialog` / `SaveDialog` are only the requests
   `FileDialog` sends the platform (no builders), so Rust has one dialog vocabulary.
 - **Environment**: a value that can change while the app runs is an accessor (`colorScheme()`, `pixelRatio()`,
-  `locale()`), with `set<Value>(value | "system")` when the app may override it (`setColorScheme`, `setFontScale`); a value fixed for the life of the engine is a constant (`platform.os`). Never React Native's
+  `locale()`), with `set<Value>(value | "system")` when the app may override it (`setColorScheme`, `setFontScale`, `setUiScale`); a value fixed for the life of the engine is a constant (`platform.os`). Never React Native's
   static objects (`Platform.OS`, `PixelRatio.get()`, `I18nManager.isRTL`).
-  Rust's counterpart to `setFontScale` is `element::set_font_scale(Option<f32>)` in the prelude.
-  Both JS runtimes call that same function. `None` follows the system or embedding app again.
+  Rust's counterparts to `setFontScale` and `setUiScale` are `element::set_font_scale(Option<f32>)` and
+  `element::set_ui_scale(Option<f32>)` in the prelude. Both JS runtimes call those same functions. `None` follows the
+  system or embedding app again. `setUiScale` shares its name with the embedding APIs' (`AppView::set_ui_scale`), as
+  the two set the same scale.
   The user's accent is `accentColor()`, CSS's `AccentColor` system color as a value (React Native has it only as
   `PlatformColor` names, one per platform); Rust's `accent_color()` gives both shades as an `AdaptiveColor`, as
   theme colors are.
@@ -441,6 +443,8 @@ them yet (`compatibility.md`). The frozen RN-shaped modules keep their names. A 
 | `Window.setFrame(frame)` | `WindowRef.setBounds({ origin?, size?, animated? })` | Where names come from | It moves and sizes the window's bounds |
 | `Window.setBounds(bounds)` | `WindowRef.setPlacement(placement)` | Where names come from | It restores a saved placement (Win32's `WINDOWPLACEMENT`) |
 | `WindowBounds { mode: "windowed" \| "maximized" \| "fullscreen", bounds }`, `WindowState.windowBounds` | `WindowPlacement { mode: WindowMode, bounds }`, `WindowState.placement`; `WindowMode` `"normal" \| "maximized" \| "fullScreen"` | Where names come from | `WindowState.hidden` became `visible` |
+| GDK's `gdk_toplevel_begin_move` / `begin_resize`, GPUI's `start_window_move` / `start_window_resize`, Tauri's `startDragging` / `startResizeDragging` | `WindowRef.beginMove()`, `beginResize(edge)`; Rust `begin_move()`, `begin_resize(ResizeEdge)` | Where names come from | 2026-12-22: GDK's names; the edge is `windowResize`'s, and the calls take no pointer, which the platform knows |
+| AppKit's `NSWindow.occlusionState`, GDK's `GDK_TOPLEVEL_STATE_SUSPENDED` | `WindowState.occluded`, `onOcclusionChange({ occluded })` | States | 2026-12-22: a boolean apart from `visible`, which keeps meaning shown and not minimized |
 | `Window.setSkipTaskbar(true)` | `set({ taskbar: false })` | States | An attribute named after what it shows |
 | `Window.orderFront()` | `WindowRef.focus()` | Where names come from | The DOM's and GPUI's verb |
 | `Window.setMenuBar(mode)` | `Menu.setMenuBar(mode)` | Where names come from | The menu bar is the menus' |
@@ -490,6 +494,8 @@ them yet (`compatibility.md`). The frozen RN-shaped modules keep their names. A 
 | `experimental_backgroundImage` | (dropped) | Where names come from | React Native's name of `backgroundImage` |
 | **Theme tokens and materials** | | | |
 | CSS's `size-adjust` on a CJK `@font-face` beside Tailwind's `--font-sans` | `font-cjk`, `cjk-size-adjust`, `cjk-size-adjust-min` (theme tokens; Rust `FONT_CJK`, `CJK_SIZE_ADJUST`, `CJK_SIZE_ADJUST_MIN`) | Where names come from | 2026-12-19: the font of the Chinese and Japanese characters of text in the system font, `font-sans` or `font-mono`, their size factor and the size below which it stops shrinking them. `font-cjk` is a `font-*` token as Tailwind's `--font-sans` and `--font-mono` are (no class: it applies by script); `size-adjust` is CSS's word for the factor, prefixed with the script it applies to so the three sort together; `-min` as `min-*` bounds are. Not `font-han` (kana and Bopomofo are in it) nor `font-zh` (a language, and Japanese is in it) |
+| CSS's `font-weight` range of a CJK `@font-face` (`font-weight: 450 599`) | `cjk-weight-100` ... `cjk-weight-900` (theme tokens; Rust prefix `CJK_WEIGHT`) | Where names come from | 2026-12-22: the text weight from which Chinese, Japanese and Korean characters are drawn at the weight in the name. The face's weight is in the name and the range's start is the value because a token is one number; the range ends where the next one starts, so ranges cannot overlap or leave gaps. Not `cjk-font-weight-*`: Tailwind's `--font-weight-medium` is the weight a class sets, not where a face starts |
+| CSS's `-webkit-font-smoothing` on a page's root | `font-smoothing` (theme; Rust `FONT_SMOOTHING`, `Tokens::font_smoothing`, `Tokens::set_font_smoothing`) | Where names come from | 2026-12-22: the `fontSmoothing` text is drawn with unless a view sets its own, with that style key's values. In the theme beside `font-sans`, the other text default the root passes on, so `setTheme` and an embedding app's overrides reach it. A keyword and not a font family, though its name starts with `font-` as `font-weight-*` numbers' do; `token()` does not name it |
 | AppKit's `NSVisualEffectView.Material` (`popover`, `sidebar`, `hudWindow`, ...) | `MacOsBackdropMaterial` `"plain"` (`macos={{ backdrop: { material: "plain" } }}`, `Dialog`'s `backdropMacos`) | Where names come from | 2026-12-19: not one of AppKit's materials but NSH's: the view's own `backdropFilter` blur at its radius, untinted, and nothing without a blur. In the materials' list because it takes their place, under the plain English word for a surface with no material of its own |
 
 ## Renames

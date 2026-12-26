@@ -23,6 +23,7 @@ use super::{Core, Kind};
 use crate::{
     animation::{self, AnimationOp, AnimationProp, MathOp, Operand},
     canvas::{CanvasOp, Drawing, Num},
+    desktop::{DesktopCommand, TitleBarOptions, WindowEvent, WindowRequest},
     effects::{BoxShadow, Effects, Filter, Gradient},
     geometry::{AbsoluteLength, Bounds, DefiniteLength, Edges, Points},
     mount::{InputConfig, MountItem, ScreenConfig, ScrollBehavior},
@@ -75,6 +76,7 @@ impl<M: TextEngine> Core<M> {
         }
         self.remount();
         self.keep_scrolled();
+        self.resend_window_lengths();
     }
 
     /// The UI scale ([`Core::set_ui_scale`]).
@@ -348,6 +350,9 @@ fn view_style(style: &mut ViewStyle, s: f32, ratio: f32) {
     }
     style.outline.width = line(style.outline.width, s, ratio);
     style.outline.offset *= s;
+    if let Some(keyframes) = &style.keyframes {
+        style.keyframes = Some(Arc::new(keyframes.scaled(s)));
+    }
 }
 
 fn scroll_behavior(b: &mut ScrollBehavior, s: f32) {
@@ -438,14 +443,33 @@ fn command(command: &mut Command, s: f32) {
         Command::ScrollToIndex { view_offset, .. } => *view_offset *= s,
         Command::ZoomTo { center, .. } => *center = center.map(|c| c * s),
         Command::OpenEditMenu { bounds, .. } => *bounds *= s,
-        Command::Desktop(desktop) => {
-            // Window commands stay in the screen's points; a popup menu's
-            // anchor is in the surface's root coordinates.
-            if let crate::desktop::DesktopCommand::PopupMenu { at, .. } = desktop.as_mut() {
-                *at = at.map(|p| p * s);
-            }
-        }
+        Command::Desktop(desktop) => desktop_command(desktop, s),
         // The rest carry no lengths of the surface.
+        _ => {}
+    }
+}
+
+/// Converts what a window command measures of the surface: a popup menu's
+/// anchor, the bar the app draws in place of the title bar, the content a
+/// window fits. The window's own frame (its bounds, its smallest and
+/// largest size) is in the screen's points, as the displays are.
+pub(super) fn desktop_command(command: &mut DesktopCommand, s: f32) {
+    let bar = |bar: &mut Option<TitleBarOptions>| {
+        if let Some(bar) = bar {
+            bar.height = bar.height.map(|h| h * s);
+            bar.controls_offset = bar.controls_offset.map(|p| p * s);
+        }
+    };
+    match command {
+        DesktopCommand::PopupMenu { at, .. } => *at = at.map(|p| p * s),
+        DesktopCommand::OpenWindow(open) => bar(&mut open.options.attributes.title_bar),
+        DesktopCommand::SetAttributes(attributes) => bar(&mut attributes.title_bar),
+        DesktopCommand::Request(WindowRequest::SetContentSize { width, height }) => {
+            // Whole points that hold the content.
+            let fit = |side: Points| Points((side.0 * s).ceil());
+            *width = width.map(fit);
+            *height = height.map(fit);
+        }
         _ => {}
     }
 }
@@ -606,6 +630,13 @@ impl crate::ops::EventPayload {
                 point(&mut drag.position);
                 drag.size = drag.size / scale;
             }
+            // The room the window's buttons take in the app's own bar; the
+            // window's state is in the screen's points.
+            P::Window(event) => {
+                if let WindowEvent::TitleBar(area) = event.as_mut() {
+                    *area = area.map(|e| *e / scale);
+                }
+            }
             // Made by the core, in the app's points already.
             P::Layout(_) | P::TextLayout(_) => {}
             P::None
@@ -618,7 +649,6 @@ impl crate::ops::EventPayload {
             | P::Paste(_)
             | P::Picked { .. }
             | P::Audio { .. }
-            | P::Window(_)
             | P::FileRequest { .. }
             | P::CanvasImage { .. }
             | P::Native { .. }

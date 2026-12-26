@@ -564,6 +564,8 @@ for them ends, as the system reports a move to GPUI while it makes it. On macOS 
 a cutout, read from the display's `NSScreen` (`window/native.rs`) and computed by `nsh_core::desktop::notch`, as the
 AppKit backend computes it.
 
+`WindowRef.beginMove()` and `beginResize()` are ignored with a warning, and `WindowState.occluded` is always false.
+
 What GPUI and the window managers leave out: Linux windows are placed by the window manager (no positions, levels,
 workspaces, taskbar, shadow, color scheme, content protection, maximum size or aspect ratio; a window shows as it
 opens, and hiding minimizes);

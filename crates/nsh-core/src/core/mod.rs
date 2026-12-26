@@ -2471,9 +2471,13 @@ pub struct Core<M: TextEngine> {
     /// `font-sans` (`None`: the system's), as a page's is Tailwind's
     /// `--font-sans`.
     default_font: Option<crate::style::FontFamily>,
-    /// The tokens' font and size for Chinese and Japanese characters, with
-    /// their `font-mono`: it applies to text in that, the default font or
-    /// the system's ([`Core::cjk_font`]).
+    /// The `fontSmoothing` of text in no view that sets one: the tokens'
+    /// `font-smoothing` (`None`: the platform's rendering), as
+    /// `-webkit-font-smoothing` on a page's root is.
+    default_smoothing: Option<crate::style::FontSmoothing>,
+    /// The tokens' font, size and weights for CJK characters, with their
+    /// `font-mono`: it applies to text in that, the default font or the
+    /// system's ([`Core::cjk_font`]).
     cjk_font: Option<(crate::text::CjkFont, Option<crate::style::FontFamily>)>,
     /// What the root takes: the default text style.
     base_inherited: Rc<Inherited>,
