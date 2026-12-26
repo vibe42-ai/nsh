@@ -244,6 +244,16 @@ Things that were found the hard way. Read the section of the area you change bef
   Preserve those faces at the standard weights; only intermediate weights and explicitly named variable
   families need the OpenType coordinate. Use the face's selection through a generic family, not its private
   family name, to distinguish the two.
+- **CoreText narrows a full-width mark before a character of another font, and gives the half back a run later**: the
+  system's CJK fonts kern "、" and "，" against the mark after them. With the Latin of a sentence in an app's own font,
+  "claude、codex 这类" had no space after the mark and two spaces' worth before 这 (macOS 27, iOS 27). A zero
+  `kCTKernAttributeName` on such a mark keeps its width (`core_text::marks_before_another_font`); no OpenType feature
+  setting does.
+- **CoreText widens the first space between Latin and CJK text when a text starts in a font that is not the system's**:
+  it parts the two scripts by an eighth of the size where no space does, but there it adds that to the space too, so
+  "Chat 视图" had a wider gap than "打开 Chat 视图" (macOS 27, iOS 27). No attribute or feature setting turns it off: a
+  negative `kCTKernAttributeName` on that space takes back what a measurement finds added
+  (`core_text::first_space_before_cjk`).
 - **A CoreText truncation token can be taller than the source text**: a last line consisting of CJK fallback
   glyphs can have less ascent or descent than its Latin ellipsis, even in one style. A measurement that skips
   truncating must bound both the rest of the source line and the marked token. A font containing U+2026 can
@@ -399,6 +409,9 @@ Things that were found the hard way. Read the section of the area you change bef
   controller's own white, and a terminal's or a canvas' content went first. `mount.rs` leaves the views of a page that
   is leaving where they are (`Mounter::left`), forgets their ids, and drops them after `didShow`
   (`release_left`).
+- **A page is smaller than its controller's view for a moment**: UIKit gives that view its size at once (a stack that
+  grows as the keyboard goes away), the core gives the page its own at the next layout. The strip between shows the
+  controller's background, so an opaque `backgroundColor` of the page is that view's too (`ScreenHost::set_background`).
 - **The edge swipe back and a horizontal pan inside the page start on the same movement**: the pan's
   `activeOffsetX` can be shorter than UIKit's own slop, so whichever recognizes first wins. `StackDelegate` makes the
   pan wait for the edge recognizer (`gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:`), and `PanGate`
@@ -628,6 +641,16 @@ Things that were found the hard way. Read the section of the area you change bef
   return early on an unchanged value, `setCameraDistance` does not: it invalidates the view on every call. Animated
   values and transitions write a view's whole transform each frame, so `Mounter.setPerspective` sets it only when it
   moves (it was a fifth of the UI thread's time on the gallery's Animations demo).
+- **Android, a style that arrives during a transition**: `Mounter.transition`'s frames write the look they were heading
+  for, so `Mounter.style` ends the running one before it applies any style, one without a transition included: a row
+  moved back while its transition class goes away would end where that transition led and stay there. The next one
+  starts from the running one's last frame (`transitionLooks`), not from the style before it, which the view never
+  reached. `tests/transition-cut.test.tsx` checks the first.
+- **Android, a view moved among its siblings**: `removeView` then `addView` takes it out of the window for a moment. A
+  web view or a surface in it is drawn anew (a blank frame), animations its views run end, and the press on it is
+  canceled, so a box that raises its `zIndex` on `onPressDown` never heard `onPress`. `Mounter.insert` reorders a child
+  its box already has with `Box.restack` (`detachViewFromParent`, `attachViewToParent`); only a view new to the box
+  goes through the window. `tests/restack.test.tsx` checks the page and the press.
 - **Android, transforms animated every frame and accessibility**: View's transform setters report a subtree change to
   accessibility whenever the value moves, so a transform set every frame keeps a screen reader receiving content
   changes (and `uiautomator dump` never finds the window idle) for as long as a spinner turns. The platform's own
@@ -695,7 +718,9 @@ Things that were found the hard way. Read the section of the area you change bef
   (`Box.childDrawsIn`, what the corners' test already asks), and a box records again when a child it left out
   comes to draw there (`Box.recheckPieces`, and `drawsInCulledCorner` for the corners it left unclipped, where it
   used to record again on any change inside), and after any layout under it, since a change there can come from a
-  view whose invalidation reports nothing.
+  view whose invalidation reports nothing. For the same reason moving an empty box draws no frame
+  (`View.setFrame` invalidates its own bounds): `Box.place` invalidates the parent, or a drag preview whose content
+  lies outside its 0 × 0 overlay stood still under the finger.
 - **Android, a canvas's curves on every frame**: Skia's GPU backend fills a curve, and strokes most paths, from a
   coverage mask it rasterizes on the CPU (on the hwuiTask threads) and uploads as a texture, and keeps that mask only
   for the path it was made from: the key is the path's generation (`fAllowPathMaskCaching`; Android ignores the

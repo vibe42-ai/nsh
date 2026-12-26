@@ -250,7 +250,14 @@ class Box extends ViewGroup implements Node, NshView.ShaderFrames {
         f.width = w;
         f.height = h;
         v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+        boolean moved = v.getLeft() != f.left || v.getTop() != f.top;
         v.layout(f.left, f.top, f.right, f.bottom);
+        // An empty view's move invalidates nothing, though its children can draw outside it: no frame was drawn for a
+        // 0 × 0 drag preview until something else changed.
+        if (moved && (w == 0 || h == 0) && v instanceof ViewGroup && ((ViewGroup) v).getChildCount() > 0
+                && v.getParent() instanceof View) {
+            ((View) v.getParent()).invalidate();
+        }
     }
 
     @Override
@@ -637,6 +644,17 @@ class Box extends ViewGroup implements Node, NshView.ShaderFrames {
     /** How many children may draw past their bounds or this box's ({@link #inside}): it clips them when none does. */
     private int spilling;
     private static final android.graphics.RectF BOUNDS = new android.graphics.RectF();
+
+    /**
+     * Moves {@code child}, one of this box's children, before {@code before} (last without one), keeping it in the
+     * window. Taking it out and adding it again, as a view new to the box is, draws a web view or a surface in it anew
+     * (a blank frame), ends what animates in it, and cancels the press on it.
+     */
+    void restack(View child, View before) {
+        detachViewFromParent(child);
+        attachViewToParent(child, before != null ? indexOfChild(before) : -1, child.getLayoutParams());
+        invalidate();
+    }
 
     @Override
     public void onViewAdded(View child) {

@@ -933,6 +933,10 @@ pub enum BackdropMaterial {
     Thick,
     /// The material of system chrome, such as a toolbar.
     Chrome,
+    /// No material: the `backdropFilter` blur alone, by its own radius and
+    /// untinted, as CSS draws it (the other materials blur by a fraction of
+    /// theirs and tint).
+    Plain,
 }
 
 impl BackdropMaterial {
@@ -944,6 +948,7 @@ impl BackdropMaterial {
             BackdropMaterial::Regular => "regular",
             BackdropMaterial::Thick => "thick",
             BackdropMaterial::Chrome => "chrome",
+            BackdropMaterial::Plain => "plain",
         }
     }
 
@@ -955,6 +960,7 @@ impl BackdropMaterial {
             "regular" => BackdropMaterial::Regular,
             "thick" => BackdropMaterial::Thick,
             "chrome" => BackdropMaterial::Chrome,
+            "plain" => BackdropMaterial::Plain,
             _ => return None,
         })
     }

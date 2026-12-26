@@ -449,6 +449,8 @@ prop id:second headerBackgroundOnScroll true
 prop id:second headerBackTitle Back to second
 prop id:second headerBackVisible false
 prop id:second popOnSwipe false
+# `ios.popOnContentSwipe` is off too. nsh-compat does not report it yet, so it is not claimed here; the engine tests
+# cover the value the platform gets.
 prop id:second popOnBack true
 prop id:second animation fade
 prop id:second headerStyle backgroundColor=#00ff00ff color=#ff0000ff tintColor=#0000ffff

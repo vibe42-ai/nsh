@@ -901,6 +901,7 @@ fn backdrop_material_survives_restyling_and_resets() {
     for material in [
         BackdropMaterial::Thin,
         BackdropMaterial::Thick,
+        BackdropMaterial::Plain,
         BackdropMaterial::Chrome,
     ] {
         c.apply(Op::SetProp {

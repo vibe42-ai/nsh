@@ -3,6 +3,7 @@
 // background image (React Native's name too), every filter function,
 // backdrop filters and every blend mode.
 import { Text, View, signal } from "nsh";
+import { Dialog } from "nsh/base";
 
 const BLENDS = [
   "normal",
@@ -27,6 +28,7 @@ const BLENDS = [
 
 function App() {
   const material = signal<"regular" | "chrome" | undefined>("regular");
+  const scrim = signal(false);
   return (
     <View style={{ flex: 1, paddingTop: 64 }}>
       <Text>Effects</Text>
@@ -66,10 +68,21 @@ function App() {
       <View testID="no-material" style={{ height: 4, backdropFilter: "blur(10px)" }} ios={{ backdropMaterial: "ultraThin" }} />
       <View testID="material-thin" style={{ height: 4, backdropFilter: "blur(30px)" }} ios={{ backdropMaterial: "thin" }} />
       <View testID="material-thick" style={{ height: 4, backdropFilter: "blur(30px)" }} ios={{ backdropMaterial: "thick" }} />
+      <View testID="material-plain" style={{ height: 4, backdropFilter: "blur(4px)" }} ios={{ backdropMaterial: "plain" }} />
       <View testID="material-change" ios={{ backdropMaterial: material() }} style={{ height: 20, backdropFilter: "blur(30px)" }}
         onPress={() => material.set(material() === "regular" ? "chrome" : undefined)}>
         <Text>Change material</Text>
       </View>
+      <View testID="scrim-open" style={{ height: 20 }} onPress={() => scrim.set(true)}><Text>Open scrim</Text></View>
+      <Dialog
+        open={scrim()}
+        onOpenChange={({ open }) => scrim.set(open)}
+        backdropTestID="plain-scrim"
+        backdropClass="bg-black/10 backdrop-blur-[4px]"
+        backdropIos={{ backdropMaterial: "plain" }}
+      >
+        <View testID="scrim-close" onPress={() => scrim.set(false)}><Text>Close scrim</Text></View>
+      </Dialog>
       <View testID="glass" style={{ height: 4, backdropFilter: "blur(10px)", glassEffect: "regular" }} />
       <View testID="glass-clear" style={{ height: 4, glassEffect: "clear" }} />
       <View testID="no-glass" style={{ height: 4, glassEffect: "none" }} />

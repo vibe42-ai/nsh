@@ -140,12 +140,20 @@ prop id:material-chrome ios.backdropMaterial chrome
 prop id:no-material ios.backdropMaterial ultraThin
 prop id:material-thin ios.backdropMaterial thin
 prop id:material-thick ios.backdropMaterial thick
+prop id:material-plain ios.backdropMaterial plain
 prop id:material-change ios.backdropMaterial regular
 tap id:material-change
 prop id:material-change ios.backdropMaterial chrome
 tap id:material-change
 prop id:material-change ios.backdropMaterial ultraThin
 style id:material-change backdropFilter blur(30)
+# A dialog's backdrop takes `ios` props too: a plain blur by its radius.
+tap id:scrim-open
+expect Close scrim
+prop id:plain-scrim ios.backdropMaterial plain
+style id:plain-scrim backdropFilter blur(4)
+tap id:scrim-close
+absent Close scrim
 style id:glass backdropFilter blur(10)
 style id:glass glassEffect regular
 style id:glass-clear glassEffect clear
@@ -173,6 +181,7 @@ covers [styles] filter
 covers [styles] backdropFilter
 covers [styles] maskImage
 covers [props] ios.backdropMaterial
+covers [props] Dialog.backdropIos
 covers [styles] glassEffect
 covers [styles] mixBlendMode
 # paint-misc

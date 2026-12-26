@@ -952,11 +952,20 @@ fn activation_competes_with_content_pop(
 
 /// Which of a stack's two swipes back.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BackSwipe {
+pub(crate) enum BackSwipe {
     /// The screen edge's (`interactivePopGestureRecognizer`).
     Edge,
     /// iOS 26's, from anywhere in the page.
     Content,
+}
+
+impl BackSwipe {
+    /// Whether it leaves a page with these options.
+    pub(crate) fn pops(self, config: &ScreenConfig) -> bool {
+        config.gesture_enabled
+            && !config.prevent_back
+            && (self == Self::Edge || config.content_gesture_enabled)
+    }
 }
 
 /// Whether `recognizer` is a stack's `swipe` and `other` a descendant
@@ -1599,8 +1608,19 @@ define_class!(
         fn should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
             let stack = self.ivars().stack;
             let mtm = self.mtm();
+            let content = recognizer
+                .view()
+                .and_then(|view| controller_of(&view))
+                .and_then(|c| c.downcast::<UINavigationController>().ok())
+                .and_then(|nav| content_back_swipe(&nav))
+                .is_some_and(|r| std::ptr::eq::<UIGestureRecognizer>(&*r, recognizer));
+            let swipe = if content {
+                BackSwipe::Content
+            } else {
+                BackSwipe::Edge
+            };
             let allowed = match self.ivars().mounter.get(mtm).try_borrow() {
-                Ok(m) => m.as_ref().is_some_and(|m| m.stack_can_pop(stack)),
+                Ok(m) => m.as_ref().is_some_and(|m| m.stack_can_pop(stack, swipe)),
                 Err(_) => false,
             };
             if allowed
@@ -2943,10 +2963,29 @@ pub(crate) struct ScreenHost {
     right_items: RefCell<Option<ItemsBar>>,
     /// The screen's root view, placed by the core.
     pub(crate) view: Retained<NshView>,
+    /// The page's own background color, behind it as well.
+    background: Cell<Color>,
     pub(crate) config: ScreenConfig,
 }
 
 impl ScreenHost {
+    /// Shows the page's opaque `color` where its content does not reach yet:
+    /// UIKit sizes the controller's view at once (as the keyboard goes away),
+    /// the core the page at its next layout.
+    pub(crate) fn set_background(&self, color: Color) {
+        if self.background.replace(color) == color {
+            return;
+        }
+        if let Some(root) = self.controller.view() {
+            let shown = if color.0 & 0xff == 0xff {
+                ui_color(color)
+            } else {
+                UIColor::systemBackgroundColor()
+            };
+            root.setBackgroundColor(Some(&shown));
+        }
+    }
+
     pub(crate) fn new(mtm: MainThreadMarker, id: NodeId, control: EngineControl) -> Self {
         let controller = ScreenController::new(mtm, id, control);
         let view = NshView::new(mtm);
@@ -2956,6 +2995,7 @@ impl ScreenHost {
         }
         Self {
             controller,
+            background: Cell::new(Color::TRANSPARENT),
             view,
             config: ScreenConfig::default(),
             left_system: RefCell::new(None),

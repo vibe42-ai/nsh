@@ -1084,6 +1084,14 @@ impl CoreTextEngine {
                 set(range, background_key(), node.as_ref());
             }
         }
+        for mark in nsh_platform_apple::core_text::marks_before_another_font(text) {
+            let range = CFRange {
+                location: mark,
+                length: 1,
+            };
+            let kern = CFNumber::new_cgfloat(0.0);
+            set(range, unsafe { kCTKernAttributeName }, kern.as_ref());
+        }
         // Attachments: their placeholders take the attachment's width and
         // its extent around the baseline (`verticalAlign`), and draw
         // nothing.
@@ -1108,6 +1116,16 @@ impl CoreTextEngine {
             );
         }
         CFMutableAttributedString::end_editing(s);
+        if let Some((space, kern)) =
+            nsh_platform_apple::core_text::first_space_before_cjk(text, &string)
+        {
+            let range = CFRange {
+                location: space,
+                length: 1,
+            };
+            let kern = CFNumber::new_cgfloat(kern);
+            set(range, unsafe { kCTKernAttributeName }, kern.as_ref());
+        }
         // Italic text CoreText takes from fallback fonts without an italic
         // face (CJK in the system font) leans like the rest.
         for span in text.spans.iter().filter(|span| span.style.italic) {
@@ -2414,6 +2432,75 @@ mod hit_regressions {
         }
         assert_eq!(width("'kern' 0", 0.0), off);
         assert_eq!(width("normal", 0.0), normal);
+    }
+
+    /// The mark takes the width it has before CJK text, not half of it with
+    /// the other half after the Latin's space.
+    #[test]
+    fn a_mark_before_another_font_keeps_its_width() {
+        let engine = CoreTextEngine::default();
+        let push = |text: &mut AttributedText, s: &str, family: &str| {
+            text.push(
+                s,
+                ResolvedTextStyle {
+                    font_family: Some(FontFamily::new(family)),
+                    font_size: Points(20.0),
+                    ..Default::default()
+                },
+            );
+        };
+        let starts = |parts: &[(&str, &str)]| {
+            let mut text = AttributedText::default();
+            text.locale = Locale::parse("zh-Hans");
+            for (s, family) in parts {
+                push(&mut text, s, family);
+            }
+            let string = engine.attributed_string(&text, &Default::default(), None);
+            // SAFETY: the string is live for the call.
+            let line = unsafe { CTLine::with_attributed_string(&string) };
+            (0..text.text.encode_utf16().count() as CFIndex)
+                // SAFETY: the secondary offset may be null.
+                .map(|i| unsafe { line.offset_for_string_index(i, std::ptr::null_mut()) })
+                .collect::<Vec<_>>()
+        };
+        let x = starts(&[
+            ("行、", "system-ui"),
+            ("codex ", "Helvetica"),
+            ("这", "system-ui"),
+        ]);
+        let (mark, space) = (x[2] - x[1], x[8] - x[7]);
+        assert!(mark > 17.0, "the mark is {mark} wide: {x:?}");
+        assert!(space < 10.0, "the space is {space} wide: {x:?}");
+    }
+
+    /// The first space between Latin and CJK text is as wide as the next.
+    #[test]
+    fn spaces_before_cjk_text_are_as_wide_wherever_they_are() {
+        let engine = CoreTextEngine::default();
+        let mut text = AttributedText::default();
+        text.locale = Locale::parse("zh-Hans");
+        for (s, family) in [
+            ("Chat ", "Helvetica"),
+            ("视图", "system-ui"),
+            (" Chat ", "Helvetica"),
+            ("视图", "system-ui"),
+        ] {
+            text.push(
+                s,
+                ResolvedTextStyle {
+                    font_family: Some(FontFamily::new(family)),
+                    font_size: Points(14.0),
+                    ..Default::default()
+                },
+            );
+        }
+        let string = engine.attributed_string(&text, &Default::default(), None);
+        // SAFETY: the string is live for the call.
+        let line = unsafe { CTLine::with_attributed_string(&string) };
+        // SAFETY: the secondary offset may be null.
+        let x = |i| unsafe { line.offset_for_string_index(i, std::ptr::null_mut()) };
+        let (first, next) = (x(5) - x(4), x(13) - x(12));
+        assert!((first - next).abs() < 0.01, "{first} and {next}");
     }
 
     fn layout(text: &str, ellipsize: Option<EllipsizeMode>) -> (CoreTextEngine, TextLayout) {

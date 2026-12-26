@@ -919,6 +919,14 @@ impl CoreTextEngine {
                 set(range, background_key(), node.as_ref());
             }
         }
+        for mark in nsh_platform_apple::core_text::marks_before_another_font(text) {
+            let range = CFRange {
+                location: mark,
+                length: 1,
+            };
+            let kern = CFNumber::new_cgfloat(0.0);
+            set(range, unsafe { kCTKernAttributeName }, kern.as_ref());
+        }
         // Attachments: their placeholders take the attachment's width and
         // its extent around the baseline (`verticalAlign`), and draw
         // nothing ([`draw`] skips their runs).
@@ -937,6 +945,16 @@ impl CoreTextEngine {
             }
         }
         CFMutableAttributedString::end_editing(s);
+        if let Some((space, kern)) =
+            nsh_platform_apple::core_text::first_space_before_cjk(text, &string)
+        {
+            let range = CFRange {
+                location: space,
+                length: 1,
+            };
+            let kern = CFNumber::new_cgfloat(kern);
+            set(range, unsafe { kCTKernAttributeName }, kern.as_ref());
+        }
         // Italic text CoreText takes from fallback fonts without an italic
         // face (CJK in the system font) leans like the rest.
         for span in text.spans.iter().filter(|span| span.style.italic) {

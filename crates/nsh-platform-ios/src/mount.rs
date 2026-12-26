@@ -3787,6 +3787,9 @@ impl Mounter {
         s.style = style;
         s.styled = true;
         view.setHidden(s.style.hidden);
+        if let Native::Screen(screen) = &s.native {
+            screen.set_background(s.style.background_color);
+        }
         match transition {
             Some(t) => {
                 // Sublayers animate implicitly in the transaction; the
@@ -5729,10 +5732,10 @@ impl Mounter {
         self.control.dispatch_event(id, kind, EventPayload::None);
     }
 
-    /// Whether the user may pop the top screen of stack `id`.
-    pub(crate) fn stack_can_pop(&self, id: NodeId) -> bool {
+    /// Whether `swipe` may pop the top screen of stack `id`.
+    pub(crate) fn stack_can_pop(&self, id: NodeId, swipe: crate::navigation::BackSwipe) -> bool {
         if let Some(split) = self.splits.get(&id) {
-            return self.compact_can_pop(split);
+            return self.compact_can_pop(split, swipe);
         }
         let Some(Slot {
             native: Native::Stack(stack),
@@ -5747,9 +5750,7 @@ impl Mounter {
             .rev()
             .find(|s| !stack.popped.contains(s))
             .and_then(|&s| match self.slot(s).map(|s| &s.native) {
-                Some(Native::Screen(screen)) => {
-                    Some(screen.config.gesture_enabled && !screen.config.prevent_back)
-                }
+                Some(Native::Screen(screen)) => Some(swipe.pops(&screen.config)),
                 _ => None,
             });
         // Never while a push or pop is still animating.
@@ -6257,14 +6258,16 @@ impl Mounter {
         }
     }
 
-    /// Whether the user may go back in `split`'s compact stack: below its
+    /// Whether `swipe` may go back in `split`'s compact stack: below its
     /// top page there is one, no transition runs, and the page allows it.
-    fn compact_can_pop(&self, split: &crate::split::SplitHost) -> bool {
+    fn compact_can_pop(
+        &self,
+        split: &crate::split::SplitHost,
+        swipe: crate::navigation::BackSwipe,
+    ) -> bool {
         let nav = &split.compact.nav;
         let allowed = compact_top(split).and_then(|s| match self.slot(s).map(|s| &s.native) {
-            Some(Native::Screen(screen)) => {
-                Some(screen.config.gesture_enabled && !screen.config.prevent_back)
-            }
+            Some(Native::Screen(screen)) => Some(swipe.pops(&screen.config)),
             _ => None,
         });
         nav.viewControllers().count() > 1

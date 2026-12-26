@@ -40,6 +40,20 @@ for (const name of ["Swipe disabled", "Back disabled", "Visible swipe disabled",
   });
 }
 
+test("a page can leave the drags in it to its content", async () => {
+  const app = await open("./App.tsx");
+  await app.press("text:Edge only");
+  await app.waitFor("text:depth:2");
+  await app.wait(800);
+  await app.drag("id:content", { x: 280, y: 0 });
+  await app.wait(800);
+  expect(app.shows("text:depth:2")).toBe(true);
+  expect(app.shows("text:dismissed:0")).toBe(true);
+  await swipe(app);
+  await app.waitFor("text:depth:1");
+  expect(app.shows("text:dismissed:1")).toBe(true);
+});
+
 test("an edge swipe leaves the root page in place", async () => {
   const app = await open("./App.tsx");
   await swipe(app);

@@ -2244,6 +2244,97 @@ pub unsafe fn last_line_height_deficit(
     }
 }
 
+/// The CJK punctuation marks of `text` (UTF-16 offsets) that take a zero
+/// `kCTKernAttributeName`: the last character of a span, when the next span
+/// is in another font.
+///
+/// The system's CJK fonts narrow a full-width mark next to another by
+/// kerning. Before a character of another font CoreText narrows the mark
+/// too, but gives the half it took back at the end of the run after it:
+/// "claude、codex 这类" with its Latin in the app's font had no space after
+/// the mark and a gap as wide as two before 这. Without kerning there the
+/// mark keeps its width, as before a character of its own font.
+pub fn marks_before_another_font(text: &nsh_core::AttributedText) -> Vec<CFIndex> {
+    let mut ends = text
+        .spans
+        .windows(2)
+        .filter(|pair| {
+            let (a, b) = (&pair[0].style, &pair[1].style);
+            pair[0].end == pair[1].start
+                && a.letter_spacing == nsh_core::Points::ZERO
+                && (a.font_family != b.font_family
+                    || a.font_weight != b.font_weight
+                    || a.font_size != b.font_size
+                    || a.italic != b.italic)
+        })
+        .map(|pair| pair[0].end as usize)
+        .peekable();
+    let mut marks = Vec::new();
+    let mut at = 0;
+    for c in text.text.chars() {
+        let Some(&end) = ends.peek() else { break };
+        at += c.len_utf16();
+        if at >= end {
+            if at == end && matches!(c, '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ff60}') {
+                marks.push(at as CFIndex - 1);
+            }
+            ends.next();
+        }
+    }
+    marks
+}
+
+/// The space before the first CJK character of `text` (its UTF-16 offset)
+/// and the `kCTKernAttributeName` that keeps it as wide as the others, when
+/// CoreText widens it; `string` is the text with its fonts and spacing.
+///
+/// CoreText parts Latin from CJK text itself. Next to a space it does not,
+/// except where a text starts in a font that is not the system's: there it
+/// widens the first such space all the same, so "Chat 视图" had a wider gap
+/// than "打开 Chat 视图". No attribute turns that off, and how much it adds
+/// depends on the font's size, so it is measured.
+pub fn first_space_before_cjk(
+    text: &nsh_core::AttributedText,
+    string: &CFAttributedString,
+) -> Option<(CFIndex, CGFloat)> {
+    let mut at = 0;
+    let mut before = None;
+    let mut chars = text.text.chars();
+    let first = loop {
+        let c = chars.next()?;
+        if is_cjk(c) {
+            break c.len_utf16() as CFIndex;
+        }
+        at += c.len_utf16();
+        before = Some(c);
+    };
+    let next = text
+        .spans
+        .iter()
+        .position(|span| span.start as usize == at)?;
+    let span = &text.spans[next.checked_sub(1)?];
+    if before != Some(' ') || span.style.font_family == text.spans[next].style.font_family {
+        return None;
+    }
+    let space = at as CFIndex - 1;
+    // Where the space ends in the text's first `length` characters.
+    let end = |length: CFIndex| {
+        let range = CFRange {
+            location: 0,
+            length,
+        };
+        // SAFETY: a valid string and a range of it; the secondary offset may
+        // be null.
+        unsafe {
+            let part = CFAttributedString::with_substring(None, Some(string), range)?;
+            let line = CTLine::with_attributed_string(&part);
+            Some(line.offset_for_string_index(space + 1, std::ptr::null_mut()))
+        }
+    };
+    let added = end(space + 1 + first)? - end(space + 1)?;
+    (added > 0.01).then(|| (space, CGFloat::from(span.style.letter_spacing.0) - added))
+}
+
 /// The UTF-16 ranges of `text` to give `kCTLanguageAttributeName` for a
 /// text in `language` (a BCP 47 language subtag).
 ///

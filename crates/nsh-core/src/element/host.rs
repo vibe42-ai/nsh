@@ -1263,6 +1263,14 @@ impl NavPage {
         self.bind_prop(enabled, |v| Prop::Screen(ScreenProp::PopOnSwipe(v)))
     }
 
+    /// The swipe back starts anywhere in the page, not only at the screen's
+    /// edge (iOS 26+, `ios={{ popOnContentSwipe }}`; default true). False
+    /// leaves the drags in the page to its content; the edge follows
+    /// [`Self::pop_on_swipe`] either way.
+    pub fn ios_pop_on_content_swipe(self, enabled: impl IntoReactive<bool>) -> Self {
+        self.bind_prop(enabled, |v| Prop::Screen(ScreenProp::PopOnContentSwipe(v)))
+    }
+
     /// The back buttons and the swipe back pop the screen (default true);
     /// false keeps it, reporting [`Self::on_back_press`] instead. Decided
     /// natively when the system asks, so set it before the user acts.

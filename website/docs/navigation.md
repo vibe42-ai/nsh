@@ -264,6 +264,7 @@ In Rust, each prop below is a method of `nav_page()` in snake case: `.title(..)`
 | `animation` | `"default" \| "slide" \| "fade" \| "shared" \| "none"` | `"default"` | How the page enters and leaves. |
 | `statusBar` | `{ foreground?, hidden?, animated? }` | | iOS and Android: the status bar while the page is on top ([Status bar](../modules/nsh-base.md#status-bar)). |
 | `popOnSwipe` | `boolean` | `true` | The interactive back gesture (iOS swipe back, Android predictive back) pops. The back buttons pop either way. |
+| `ios={{ popOnContentSwipe }}` | `boolean` | `true` | iOS 26 and later: the swipe back starts anywhere in the page. `false` keeps it to the screen's edge, and drags in the page belong to its content. |
 | `popOnBack` | `boolean` | `true` | Every way back pops the page: the back buttons, Android's back, the desktops' back keys, the browser's back button and the swipe. |
 | `onBackPress` | `() => void` | | The user pressed back on the page, whether or not `popOnBack` let it pop. |
 | `onDismiss` | `() => void` | | The user popped the page; its route is already removed. |
@@ -560,7 +561,7 @@ In Rust, an alert can also be taken back without the user, when what it asks abo
 
 ## Dialogs
 
-A dialog (`dialog()` of `nsh_base` in Rust, `Dialog` in TSX) presents content over everything else, in its own native window layer: a presented view controller on iOS, a dialog window on Android, a layer over the whole window on the desktops and the web. Its look is yours. In Rust, the dialog is presented while it is in the view (inside a `when`) and its children fill it: draw the backdrop and the popup as views. In TSX, `class` and `style` style the popup that holds its children, `backdropClass` or `backdropStyle` add a backdrop behind it (`backdropMacos` gives it `macos` props: `{ backdrop: { material: "plain" } }` blurs what is behind it by its `backdrop-blur` radius, untinted), and `open` controls it:
+A dialog (`dialog()` of `nsh_base` in Rust, `Dialog` in TSX) presents content over everything else, in its own native window layer: a presented view controller on iOS, a dialog window on Android, a layer over the whole window on the desktops and the web. Its look is yours. In Rust, the dialog is presented while it is in the view (inside a `when`) and its children fill it: draw the backdrop and the popup as views. In TSX, `class` and `style` style the popup that holds its children, `backdropClass` or `backdropStyle` add a backdrop behind it (`backdropIos` and `backdropMacos` give it `ios` and `macos` props: `{ backdropMaterial: "plain" }` and `{ backdrop: { material: "plain" } }` blur what is behind it by its `backdrop-blur` radius, untinted), and `open` controls it:
 
 ```tsx tabs
 import { signal, Text, View } from "nsh";

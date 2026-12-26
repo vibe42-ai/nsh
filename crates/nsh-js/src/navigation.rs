@@ -256,6 +256,9 @@ export interface DialogProps extends DialogHostProps {
   backdropClass?: string;
   /** Finds the backdrop in tests and `nsh test --trace`. */
   backdropTestID?: string;
+  /** The backdrop's `ios` props: `{ backdropMaterial: "plain" }` blurs what
+   * is behind it by its `backdrop-blur` radius, untinted. */
+  backdropIos?: IOSProps;
   /** The backdrop's `macos` props: `{ backdrop: { material: "plain" } }`
    * blurs what is behind it by its `backdrop-blur` radius, untinted. */
   backdropMacos?: MacOSProps;
@@ -1394,6 +1397,7 @@ unsafe extern "C" fn modal_layer(
                     "backdropClass",
                     "backdropStyle",
                     "backdropTestID",
+                    "backdropIos",
                     "backdropMacos",
                     "onInsets",
                     "onOpen",
@@ -1614,8 +1618,9 @@ unsafe extern "C" fn dialog_role(
 }
 
 /// The backdrop: a view filling the dialog behind the popup, with the
-/// app's `backdropClass`, `backdropStyle` and `backdropMacos` and no look of its own; a
-/// press on it is a close attempt (`"backdropPress"`).
+/// app's `backdropClass`, `backdropStyle`, `backdropIos` and `backdropMacos`
+/// and no look of its own; a press on it is a close attempt
+/// (`"backdropPress"`).
 unsafe extern "C" fn backdrop_part(
     cx: *mut JsContext,
     _this: JsValue,
@@ -1642,6 +1647,10 @@ unsafe extern "C" fn backdrop_part(
         let test_id = reader(cx, props, "backdropTestID");
         let r = dom::bind_prop_with(cx, view, "testID", test_id);
         free(cx, test_id);
+        r?;
+        let ios = reader(cx, props, "backdropIos");
+        let r = dom::bind_prop_with(cx, view, "ios", ios);
+        free(cx, ios);
         r?;
         let macos = reader(cx, props, "backdropMacos");
         let r = dom::bind_prop_with(cx, view, "macos", macos);

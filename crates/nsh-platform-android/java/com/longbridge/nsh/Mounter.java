@@ -1232,6 +1232,25 @@ final class Mounter {
             Dynamic d = statics.get(childId);
             if (d != null) applyDynamic(child, d);
         }
+        // Among its siblings: it stays in the window.
+        if (group instanceof Box && child.getParent() == group) {
+            ((Box) group).restack(child, beforeId >= 0 ? views.get(beforeId) : null);
+        } else {
+            move(group, child, beforeId);
+        }
+        // Cells of a mirrored list flip back.
+        int mirror = parent instanceof ScrollBox && mirrors.get(parentId) == 1 ? 2 : 0;
+        if (mirrors.get(childId) != mirror) {
+            if (mirror == 0) mirrors.delete(childId);
+            else mirrors.put(childId, mirror);
+            Dynamic d = statics.get(childId);
+            applyDynamic(child, d != null ? d : new Dynamic());
+        }
+        if (parent instanceof ScrollBox) markStickyDirty((ScrollBox) parent);
+    }
+
+    /** Puts {@code child}, new or another box's, into {@code group}. */
+    private void move(ViewGroup group, View child, int beforeId) {
         // Moved with the focus inside (the views of a layout-only parent that gets an Android view, #5929):
         // removing it gives the focus to the window's root, and the keys typed next with it. The focus is
         // taken back once the view is in again, a move the app does not hear (`moving`).
@@ -1258,15 +1277,6 @@ final class Mounter {
                 heard.onFocusChange(focus, false);
             }
         }
-        // Cells of a mirrored list flip back.
-        int mirror = parent instanceof ScrollBox && mirrors.get(parentId) == 1 ? 2 : 0;
-        if (mirrors.get(childId) != mirror) {
-            if (mirror == 0) mirrors.delete(childId);
-            else mirrors.put(childId, mirror);
-            Dynamic d = statics.get(childId);
-            applyDynamic(child, d != null ? d : new Dynamic());
-        }
-        if (parent instanceof ScrollBox) markStickyDirty((ScrollBox) parent);
     }
 
     private static void add(ViewGroup group, View child, int index) {
@@ -1656,8 +1666,14 @@ final class Mounter {
         Dynamic old = statics.get(id);
         statics.put(id, d);
         Decor decor = decor(v);
-        // A transition animates from what is on screen now.
-        Snapshot from = fx.transitionProps != 0 && old != null && v.isAttachedToWindow() ? new Snapshot(v, decor, old) : null;
+        // A transition animates from what is on screen now: during another one, what its last frame showed.
+        Dynamic shown = transitionLooks.get(id);
+        Snapshot from = fx.transitionProps != 0 && old != null && v.isAttachedToWindow()
+                ? new Snapshot(v, decor, shown != null ? shown : old) : null;
+        // The one running ends here, also for a style without a transition: its remaining frames would put the look it
+        // was heading for back over this one, and leave it there.
+        ValueAnimator running = transitions.get(id);
+        if (running != null) running.cancel();
         if (decor != null) {
             for (int i = 0; i < 4; i++) {
                 decor.radii[i] = radii[i] * density;
@@ -1716,6 +1732,8 @@ final class Mounter {
     /** The effects last applied to each view. */
     final SparseArray<Effects> effects = new SparseArray<>();
     private final SparseArray<ValueAnimator> transitions = new SparseArray<>();
+    /** What the last frame of each running transition showed. */
+    private final SparseArray<Dynamic> transitionLooks = new SparseArray<>();
     private final SparseArray<ValueAnimator> keyframeAnimators = new SparseArray<>();
     private final SparseArray<Effects.Motion> motions = new SparseArray<>();
 
@@ -1770,8 +1788,6 @@ final class Mounter {
 
     /** Animates the style change of `v` from `from` to the values just set. */
     private void transition(View v, int id, Decor decor, Snapshot from, Dynamic to, Effects fx) {
-        ValueAnimator running = transitions.get(id);
-        if (running != null) running.cancel();
         final int fill = decor != null ? decor.fill : 0;
         final int[] borders = decor != null ? decor.borderColors.clone() : new int[4];
         final float[] radii = decor != null ? decor.radii.clone() : new float[4];
@@ -1829,12 +1845,15 @@ final class Mounter {
             // back).
             if (decor != null) System.arraycopy(decor.borderColors, 0, now.borderColors, 0, 4);
             applyDynamic(v, now);
+            transitionLooks.put(id, now);
             Decor.owner(v).invalidate();
         });
         a.addListener(new AnimatorListenerAdapter() {
             @Override
             public void onAnimationEnd(Animator animation) {
-                if (transitions.get(id) == animation) transitions.remove(id);
+                if (transitions.get(id) != animation) return;
+                transitions.remove(id);
+                transitionLooks.remove(id);
             }
         });
         transitions.put(id, a);
@@ -1856,6 +1875,7 @@ final class Mounter {
     private void stopEffects(int id) {
         ValueAnimator transition = transitions.get(id);
         transitions.remove(id);
+        transitionLooks.remove(id);
         if (transition != null) transition.cancel();
         ValueAnimator keyframes = keyframeAnimators.get(id);
         keyframeAnimators.remove(id);
@@ -1877,6 +1897,7 @@ final class Mounter {
         // Their end listeners remove them from these maps: clear first.
         layoutAnimators.clear();
         transitions.clear();
+        transitionLooks.clear();
         keyframeAnimators.clear();
         heldKeyframes.clear();
         motions.clear();
