@@ -115,6 +115,26 @@
   Reduced motion is decided in the faces (`createMotion`'s `play` reads the environment, Rust's `Motion::play` reads
   `reduce_motion()`; `ignoreReduceMotion` / `play_ignoring_reduce_motion` opt out): a reduced motion is a zero-duration
   `Timing` per channel to where it ends (`keyframe_ends`). `Animated`, `timing` and `keyframes` play as written.
+- **A style's keyframes** (`animationName`): not the graph's but the view's, which the platform plays with no app code
+  per frame. A built-in one is a `KeyframeAnimation` (`ViewStyle::animation`), an app's own frames a `StyleKeyframes`
+  (`ViewStyle::keyframes`; at most one of the two is set): `StyleKeyframe`s by offset with an opacity, a transform
+  (`KeyframeTransform`: a translation in points and in fractions of the view's size, a rotation, scales, in that
+  order) and the curve to the next frame, and their timing, `PlaybackDirection` and `frame_rate`. A built-in one with
+  an `animationDirection` other than `"normal"` becomes the frames it is made of (`From<KeyframeAnimation>`), so only
+  `StyleKeyframes` have directions. Both mean the same everywhere: the opacity is a factor of the view's own, the
+  transform is applied inside the view's own, and before the delay is over and after the last iteration the view
+  shows its own values (CSS's `animation-fill-mode: none`; on Android a built-in one that ends keeps its last frame).
+  A channel takes only the frames that name it
+  (`opacity_track`, `transform_track`), and the view's own value stands at an end without one. JS's objects are read
+  once (`js::animation::style_keyframes`; a frame that cannot be shown drops them all with a warning, as an invalid
+  declaration), and from then on frames are compared by content: a style set again with equal frames, from an object
+  made anew each render, does not restart them.
+  The desktops sample them in `transition::Live` (`KeyframeRun`); iOS adds a `CAKeyframeAnimation` per channel to the
+  layer (`interaction.rs` `start_keyframes`; percentages follow the view's size without a restart), about the view's
+  center whatever `transformOrigin` says, and with an opacity added to the style's, not multiplied into a bound one;
+  Android samples `KeyframeTracks` in the view's `ValueAnimator`; the web makes them `@keyframes` rules
+  (`web.md` "Animation"), where an opacity they show stands in for a bound one. Reduced motion leaves them out on
+  the desktops and the web; on Android they stop with the system's animations, and iOS plays them.
 - **Layout animation**: `LayoutAnimation.configureNext(config)` (or the `easeInEaseOut` / `linear` / `spring` presets) animates
   the next commit's frames, insertions and removals natively. The presets are `LayoutAnimation::EASE_IN_EASE_OUT` /
   `LINEAR` / `SPRING` in Rust (what Rust components pass to `animate_layout`), handed to `nsh`'s `LayoutAnimation` as data; the config's
@@ -147,6 +167,14 @@
   `LayoutTransition::spring` (`duration` and `springDamping` unused), in `configureNext` and `ViewRef.animateLayout`
   alike (`js/animation.rs`); without them `type: "spring"` is `LayoutCurve::FittedSpring { damping_ratio }`, a
   spring fitted to the given duration (React Native's `springDamping`).
+- **A layout animation interrupted by another** (the same region toggled again halfway): the new one starts from the
+  frame the view shows, never from where the old one was going. Its speed there goes on only on the desktops, and
+  only into a physical spring without a delay (`Live::move_frame`, `Momentum`: each edge is its own spring released
+  with the speed it had, so the move may run on before it turns, and lasts until every edge has settled); every other
+  curve is a function of time from rest and starts at rest. Android (`Mounter.frame`: a new `ValueAnimator` from the
+  current rectangle) and the web (`op_f`: a new Web Animation from the computed frame) start at rest with every
+  curve; iOS gives UIKit a spring with no initial velocity, and how it blends with the move under way is UIKit's.
+  What must keep its speed everywhere is a value of the graph.
 - **A view that follows another** (`View::follow(target)`, `core/follow.rs`; `nsh/base`'s `Tabs` indicator): its frame
   along its parent's main axis is the target's, placed by the core after layout, with no layout of its own and no
   JS. Following another element runs its `follow_transition` as a layout animation of its own frame alone (a scope of
@@ -259,7 +287,7 @@ maps to what:
 | gpui-base | NSH |
 |---|---|
 | `transition()` / `Transition` (keyed target value, duration, delay, easing, reversal from the sampled value) | Style transitions (`transition*`, Tailwind `transition-*`), which start from what is on screen; `AnimatedValue::timing` for values |
-| `spring()` / `Spring` (velocity kept across a target change) | `spring` (a new spring or decay without a velocity continues with the value's current velocity) |
+| `spring()` / `Spring` (velocity kept across a target change) | `spring` (a new spring or decay without a velocity continues with the value's current velocity, a `timing`'s included: its curve's slope, `Driver::Timing`) |
 | `Keyframes<T>` / `Keyframe` / `animate_keyframes` | `keyframes` (`AnimatedValue::keyframes`, `Animation::keyframes`, `Animated.keyframes`, motions' tracks) |
 | `Discrete<T>` | A keyframe segment with `Easing::Steps(1, …)` (`JumpEnd` switches at the end of the segment, `JumpStart` at its start) |
 | `Timing` (iterations, `PlaybackDirection`, `SignedDuration` delay) | `KeyframeTiming` (iterations or endless, the four directions, a delay). Negative delays (starting part-way) are not supported |

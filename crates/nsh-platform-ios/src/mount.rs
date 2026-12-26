@@ -1900,6 +1900,18 @@ impl Mounter {
                         frame.size.height.0 as f64,
                     );
                 }
+                // So do keyframes that translate by percentages.
+                if let Some(s) = self.slot(id)
+                    && let Some(keyframes) = &s.style.keyframes
+                    && crate::interaction::keyframes_follow_size(keyframes)
+                {
+                    crate::interaction::refit_keyframes(
+                        &s.native.view().layer(),
+                        keyframes,
+                        s.style.opacity,
+                        CGSize::new(frame.size.width.0 as f64, frame.size.height.0 as f64),
+                    );
+                }
                 // The origin of the transform depends on the size.
                 if let Some(s) = self.slot(id)
                     && s.style.transform_origin != nsh_core::TransformOrigin::CENTER
@@ -3701,7 +3713,9 @@ impl Mounter {
             .as_ref()
             .map(|e| e.filters.clone())
             .unwrap_or_default();
-        let keyframes_changed = s.style.animation != style.animation;
+        let keyframes_changed =
+            s.style.animation != style.animation || s.style.keyframes != style.keyframes;
+        let opacity_changed = s.style.opacity != style.opacity;
         let blend_changed = s.style.blend_mode != style.blend_mode;
         let cursor_changed = s.style.cursor != style.cursor;
         // Transitions apply to changes of a view already on screen, not to
@@ -3743,9 +3757,17 @@ impl Mounter {
             }
         }
         let Some(s) = self.slot_mut(id) else { return };
+        let size = view.bounds().size;
         if keyframes_changed {
-            let height = view.bounds().size.height;
-            crate::interaction::keyframes(&layer, s.style.animation.as_ref(), height);
+            crate::interaction::keyframes(&layer, s.style.animation.as_ref(), size.height);
+        }
+        if let Some(keyframes) = &s.style.keyframes {
+            let opacity = s.style.opacity;
+            if keyframes_changed {
+                crate::interaction::start_keyframes(&layer, keyframes, opacity, size);
+            } else if opacity_changed {
+                crate::interaction::refit_keyframes(&layer, keyframes, opacity, size);
+            }
         }
         if blend_changed {
             crate::interaction::blend(&layer, s.style.blend_mode);
@@ -7591,6 +7613,7 @@ fn backdrop_color(slot: &Slot, viewport: CGSize, animator: &Animator) -> (Option
             .as_ref()
             .is_some_and(|e| !e.mask_images.is_empty())
         || slot.style.animation.is_some()
+        || slot.style.keyframes.is_some()
         || view.isHidden()
         || view.alpha() != 1.0
     {

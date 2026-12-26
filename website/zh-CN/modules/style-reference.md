@@ -402,15 +402,16 @@ view()
 
 ### 关键帧动画
 
-内置的关键帧动画，以原生方式运行（对应 Tailwind 的 `animate-*`）。
+以原生方式运行的关键帧动画：内置的几种（对应 Tailwind 的 `animate-*`），或[你自己的帧](../docs/animation.md#自定义帧)。
 
 | 键 | 类型 | Rust | 说明 |
 |---|---|---|---|
-| `animationName` | `"none" \| "spin" \| "ping" \| "pulse" \| "bounce"` | `.animate_spin()`、`.animate_ping()`、`.animate_pulse()`、`.animate_bounce()`、`.animate_none()` | 动画名称。 |
+| `animationName` | `"none" \| "spin" \| "ping" \| "pulse" \| "bounce" \| AnimationKeyframes` | `.animate_spin()`、`.animate_ping()`、`.animate_pulse()`、`.animate_bounce()`、`.animate_none()`、`.keyframes(StyleKeyframes::new(..))` | 动画：内置的一种，或由帧组成的对象（`{ from: { opacity: 1 }, to: { opacity: 0.2 } }`），帧可设置 `opacity`、`transform` 和 `animationTimingFunction`。 |
 | `animationDuration` | `number \| "${number}ms" \| "${number}s"` | `.animation(KeyframeAnimation { … })` | 单次时长。 |
 | `animationDelay` | `number \| "${number}ms" \| "${number}s"` | `.animation(KeyframeAnimation { … })` | 首次开始前的延迟。 |
 | `animationTimingFunction` | `"linear" \| "ease" \| "ease-in" \| "ease-out" \| "ease-in-out" \| "cubic-bezier(...)"` | `.animation(KeyframeAnimation { … })` | 缓动曲线。 |
 | `animationIterationCount` | `number \| "infinite"` | `.animation(KeyframeAnimation { … })` | 重复次数。 |
+| `animationDirection` | `"normal" \| "reverse" \| "alternate" \| "alternate-reverse"` | `StyleKeyframes::direction(..)` | 各次迭代的播放方向。 |
 | `animationFrameRate` | `number` | `.animation(KeyframeAnimation { … })` | 它需要的最高帧率，单位 Hz（默认为屏幕的最高帧率）；macOS 和 iOS 会据此降低屏幕帧率。 |
 
 由数值、手势或弹簧驱动的动画请使用 [`nsh` 的动画 API](./nsh.md#animation)。

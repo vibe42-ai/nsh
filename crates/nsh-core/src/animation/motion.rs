@@ -104,7 +104,7 @@ impl PlaybackDirection {
     }
 
     /// Whether iteration `index` (from 0) plays backwards.
-    fn reversed(self, index: u32) -> bool {
+    pub(crate) fn reversed(self, index: u32) -> bool {
         match self {
             PlaybackDirection::Normal => false,
             PlaybackDirection::Reverse => true,

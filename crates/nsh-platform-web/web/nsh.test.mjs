@@ -11385,6 +11385,50 @@ test("measureBatch falls back to canvas without a document and updates font only
   assert.deepEqual(fontSets, ["400 16px sans-serif", "700 16px sans-serif"]);
 });
 
+test("an app's keyframes are a rule as long as a class plays them", () => {
+  const savedDocument = globalThis.document, savedSheet = globalThis.CSSStyleSheet;
+  const savedSheets = CLASSES.sheets, savedSweepAt = CLASSES.sweepAt;
+  class Sheet {
+    constructor() { this.cssRules = []; }
+    insertRule(text, i) {
+      this.cssRules.splice(i, 0, { text, style: {}, parentStyleSheet: this });
+      return i;
+    }
+    deleteRule(i) { this.cssRules.splice(i, 1); }
+    replaceSync() {}
+  }
+  globalThis.CSSStyleSheet = Sheet;
+  globalThis.document = { adoptedStyleSheets: [], head: { append() {} }, getElementsByTagName: () => [] };
+  CLASSES.sheets = {};
+  const { player } = fakePlayer();
+  Object.assign(player, { classPrefix: "nsh-p11-", changedStacks: new Set(), removals: [], endLayoutAnimation() {} });
+  const rules = () => (CLASSES.sheets["nsh-keyframes"]?.cssRules ?? []).map((rule) => rule.text);
+  const fade = ["nsh-kfade", "0%{opacity:1;}100%{opacity:0;}"], turn = ["nsh-kturn", "100%{transform:rotate(1rad);}"];
+  try {
+    // Two classes that play the same frames share the rule.
+    player.apply([["css", "nsh-0000fade", "animation-name:nsh-kfade;", ...fade], ["css", "i9", "animation-name:nsh-kfade;", ...fade]]);
+    const [rule] = CLASSES.sheets["nsh-keyframes"].cssRules;
+    assert.deepEqual(rules(), [`@keyframes nsh-kfade{${fade[1]}}`]);
+    // A view's own rule changes: what it plays on stays the same rule.
+    player.apply([["css", "i9", "animation-name:nsh-kfade,nsh-kturn;", ...fade, ...turn]]);
+    assert.equal(rules().length, 2);
+    assert.equal(CLASSES.sheets["nsh-keyframes"].cssRules[0], rule);
+    player.apply([["css", "i9", "color:red;"]]);
+    assert.deepEqual(rules(), [`@keyframes nsh-kfade{${fade[1]}}`]);
+    // The last class that plays them is swept.
+    CLASSES.sweepAt = 1;
+    player.apply([["uncss", "nsh-0000fade", "i9"]]);
+    player.apply([]);
+    assert.deepEqual(rules(), []);
+    assert.ok(!CLASSES.plays.has("nsh-0000fade") && !CLASSES.keyframes.has("nsh-kfade"));
+  } finally {
+    CLASSES.sheets = savedSheets;
+    CLASSES.sweepAt = savedSweepAt;
+    globalThis.document = savedDocument;
+    globalThis.CSSStyleSheet = savedSheet;
+  }
+});
+
 test("released style classes leave the sheets bounded as views come and go", () => {
   const savedDocument = globalThis.document, savedSheet = globalThis.CSSStyleSheet;
   const savedSheets = CLASSES.sheets, savedSweepAt = CLASSES.sweepAt;

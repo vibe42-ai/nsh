@@ -250,8 +250,8 @@ pub use crate::{
     PasteBehavior, PasteEvent, PastedFile, PinchEvent, PinchPhase, PointerEvents, PointerType,
     PressEvent, ResizeMode, ReturnKeyType, RevealOptions, ScreenAnimation, ScrollAlignment,
     ScrollEdge, SheetDetent, SnapAlignment, StatusBarConfig, StatusBarSetting, StatusBarStyle,
-    SubmitBehavior, TextShadow, TouchEvent, TransformKind, TransformOrigin, Viewability,
-    WheelDelta, WheelEvent, WindowsViewProps,
+    StyleKeyframe, StyleKeyframes, SubmitBehavior, TextShadow, TouchEvent, TransformKind,
+    TransformOrigin, Viewability, WheelDelta, WheelEvent, WindowsViewProps,
     animation::{
         Curve, EaseMode, Easing, Extrapolate, Keyframe, KeyframeTiming, MotionChannel, MotionKind,
         MotionPreset, MotionSpec, Output as AnimationOutput, PlaybackDirection, StaggerFrom,

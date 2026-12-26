@@ -26,6 +26,7 @@ use crate::{
     color::{Hsla, Rgba, transparent_black},
     effects::{
         ColorStop, Filter, Gradient, GradientKind, GradientSize, KeyframeAnimation, Keyframes,
+        StyleKeyframes,
     },
     geometry::{
         AbsoluteLength, DefiniteLength, Length, Percentage, Points, REM_SIZE, Radians, Rems, deg,
@@ -490,6 +491,8 @@ pub(crate) enum Declaration {
     /// duration, delay, easing, iterations (`None`: forever) and the
     /// highest frame rate it needs (`None`: the screen's highest).
     Animation(u8, Bits, Bits, [Bits; 4], Option<u32>, Option<Bits>),
+    /// A keyframe animation of the app's own frames.
+    Keyframes(Arc<StyleKeyframes>),
     /// `repeat(n, minmax(0, 1fr))` tracks.
     Tracks(StyleKey, u16),
     /// `span n / span n`.
@@ -745,6 +748,9 @@ impl Declaration {
                     frame_rate: frame_rate.map(|b| b.0),
                 }),
             ),
+            // Frames that show nothing animate nothing.
+            Declaration::Keyframes(k) if k.frames().is_empty() => part(out, Part::Animate(None)),
+            Declaration::Keyframes(k) => part(out, Part::Frames(k.clone())),
             Declaration::Tracks(key, n) => out.push(Decl::Set(
                 *key,
                 PropertyValue::grid_template(crate::grid::equal_tracks(*n)),
@@ -3434,6 +3440,16 @@ pub trait Styled: Sized {
         self
     }
 
+    /// A keyframe animation of your own frames (TS: `animationName` with
+    /// an object of frames), run natively: a dot that breathes is
+    /// `.keyframes(StyleKeyframes::new([StyleKeyframe::at(1.0).opacity(0.2)])
+    /// .duration(800.0).alternate())`. Equal keyframes set again go on.
+    fn keyframes(mut self, keyframes: StyleKeyframes) -> Self {
+        self.style()
+            .push(Declaration::Keyframes(Arc::new(keyframes)));
+        self
+    }
+
     /// No keyframe animation.
     fn animate_none(mut self) -> Self {
         self.style().push(Declaration::Animate(None));
@@ -5276,6 +5292,37 @@ mod tests {
                 .animation(KeyframeAnimation::new(Keyframes::Spin).duration(800.0)),
             "animate-none",
             &timed("spin", 800.0, "linear"),
+        );
+    }
+
+    #[test]
+    fn keyframes_of_an_app_are_the_name_keys() {
+        use crate::{StyleKeyframe, StyleValue, animation::PlaybackDirection};
+        let frames = || StyleKeyframes::new([StyleKeyframe::at(1.0).opacity(0.2)]);
+        let named = |style: &mut Style| {
+            let frames = PropertyValue::StyleKeyframes(frames().frames().clone());
+            style.apply_value(StyleKey::AnimationName, &frames).unwrap();
+            style
+                .set_key(StyleKey::AnimationDuration, StyleValue::Number(800.0))
+                .unwrap();
+            style
+                .set_key(StyleKey::AnimationDirection, StyleValue::Str("alternate"))
+                .unwrap();
+        };
+        let breathe = frames()
+            .duration(800.0)
+            .direction(PlaybackDirection::Alternate);
+        same_with(s().keyframes(breathe.clone()), "animate-none", &named);
+        // One animation at a time: the later declaration's.
+        same_with(
+            s().animate_ping().keyframes(breathe.clone()),
+            "animate-none",
+            &named,
+        );
+        same(s().keyframes(breathe).animate_ping(), "animate-ping");
+        same(
+            s().animate_ping().keyframes(StyleKeyframes::new([])),
+            "animate-none",
         );
     }
 

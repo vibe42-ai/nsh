@@ -597,6 +597,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
   "CATransaction",
   "CAGradientLayer",
   "CAMediaTimingFunction",
+  "CAValueFunction",
   "CABase",
 ] }
 dispatch2 = "0.3.1"

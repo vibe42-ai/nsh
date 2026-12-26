@@ -43,8 +43,10 @@ final class Effects {
     float transitionDuration, transitionDelay;
     boolean transitionSpring;
     final float[] transitionEasing = new float[4];
-    /** Keyframes: 0 none, 1 spin, 2 ping, 3 pulse, 4 bounce. */
+    /** Keyframes: 0 none, 1 spin, 2 ping, 3 pulse, 4 bounce, 5 the app's own ({@code tracks}). */
     int keyframes;
+    static final int OWN_KEYFRAMES = 5;
+    KeyframeTracks tracks;
     /** The highest rate the keyframes need, in Hz (`animationFrameRate`); 0: the screen's. */
     float animationFrameRate;
     float animationDuration, animationDelay;
@@ -162,6 +164,7 @@ final class Effects {
         for (int i = 0; i < 4; i++) e.animationEasing[i] = b.getFloat();
         e.iterations = b.getInt();
         e.animationFrameRate = b.getFloat();
+        if (e.keyframes == OWN_KEYFRAMES) e.tracks = new KeyframeTracks(b);
         e.glass = b.getInt();
         e.hasGlassTint = b.getInt() != 0;
         e.glassTint = b.getInt();
@@ -318,15 +321,32 @@ final class Effects {
         v.setPointerIcon(PointerIcon.getSystemIcon(v.getContext(), type));
     }
 
-    /** Offsets a keyframe animation adds to a view's static transform. */
+    /** Whether `o` runs the same keyframe animation: it goes on. */
+    boolean sameKeyframes(Effects o) {
+        if (keyframes != o.keyframes || animationDuration != o.animationDuration) return false;
+        return tracks == null || tracks.same(o.tracks) && animationDelay == o.animationDelay
+                && iterations == o.iterations && animationFrameRate == o.animationFrameRate;
+    }
+
+    /** Offsets a keyframe animation adds to a view's static transform (px, degrees). */
     static final class Motion {
-        float rotate, scale = 1, alpha = 1, ty;
+        float rotate, scaleX = 1, scaleY = 1, alpha = 1, tx, ty;
+
+        /** What {@link KeyframeTracks#at} gave, for a {@code width} by {@code height} px view. */
+        void show(float[] values, float width, float height, float density) {
+            alpha = values[0];
+            tx = values[1] * density + values[3] * width;
+            ty = values[2] * density + values[4] * height;
+            rotate = values[5];
+            scaleX = values[6];
+            scaleY = values[7];
+        }
     }
 
     /** The offsets of keyframes `kind` at `fraction` of an iteration, for a `height` px view. */
     static void keyframes(int kind, float fraction, float height, float[] easing, Motion out) {
         out.rotate = 0;
-        out.scale = 1;
+        out.scaleX = out.scaleY = 1;
         out.alpha = 1;
         out.ty = 0;
         switch (kind) {
@@ -334,7 +354,7 @@ final class Effects {
             case 2: {
                 float t = Math.min(1, fraction / 0.75f);
                 float e = new PathInterpolator(easing[0], easing[1], easing[2], easing[3]).getInterpolation(t);
-                out.scale = 1 + e;
+                out.scaleX = out.scaleY = 1 + e;
                 out.alpha = 1 - e;
                 break;
             }

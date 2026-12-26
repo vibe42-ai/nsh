@@ -269,7 +269,7 @@ impl ViewState {
             };
         }
         if let Some(extra) = extra {
-            m = crate::transition::apply_extra(extra, m, h);
+            m = crate::transition::apply_extra(extra, m, self.frame.size);
         }
         Some(m.translate_3d(-ox, -oy, -oz))
     }

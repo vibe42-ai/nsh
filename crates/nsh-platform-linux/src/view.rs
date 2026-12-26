@@ -451,7 +451,7 @@ impl ViewState {
         if oz != 0.0 {
             m = m.translate_3d(&graphene::Point3D::new(0.0, 0.0, oz));
         }
-        m = crate::transition::apply_extra(extra, m, h);
+        m = crate::transition::apply_extra(extra, m, self.frame.size);
         if oz != 0.0 {
             m = m.translate_3d(&graphene::Point3D::new(0.0, 0.0, -oz));
         }
@@ -511,7 +511,7 @@ impl ViewState {
             };
         }
         if let Some(extra) = extra {
-            m = crate::transition::apply_extra(extra, m, h);
+            m = crate::transition::apply_extra(extra, m, self.frame.size);
         }
         if oz != 0.0 {
             m = m.translate_3d(&graphene::Point3D::new(0.0, 0.0, -oz));

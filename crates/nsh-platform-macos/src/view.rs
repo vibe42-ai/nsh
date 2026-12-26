@@ -416,7 +416,7 @@ impl ViewState {
         let (w, h) = (self.frame.size.width.0, self.frame.size.height.0);
         let mut m = t.matrix(|i| anim.and_then(|a| a.transform.get(i).copied().flatten()));
         if let Some(extra) = extra {
-            m = crate::transition::apply_extra(extra, m, h);
+            m = crate::transition::apply_extra(extra, m, self.frame.size);
         }
         let o = style.transform_origin;
         let at = |len: nsh_core::geometry::DefiniteLength, side: f32| {

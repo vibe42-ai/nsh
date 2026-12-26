@@ -386,14 +386,61 @@ view().h_4().w_40().rounded(px(4.0)).bg(ZINC.shade(200)).animate_pulse()
 
 | Style | Rust | Type | Description |
 |---|---|---|---|
-| `animationName` | `.animate_spin()`, `.animate_ping()`, `.animate_pulse()`, `.animate_bounce()`, `.animate_none()`, or `.animation(KeyframeAnimation::new(Keyframes::Spin))` | `"none" \| "spin" \| "ping" \| "pulse" \| "bounce"` | The animation. |
+| `animationName` | `.animate_spin()`, `.animate_ping()`, `.animate_pulse()`, `.animate_bounce()`, `.animate_none()`, or `.animation(KeyframeAnimation::new(Keyframes::Spin))`; `.keyframes(StyleKeyframes::new(..))` | `"none" \| "spin" \| "ping" \| "pulse" \| "bounce" \| AnimationKeyframes` | The animation: a built-in one, or [your own frames](#your-own-frames). |
 | `animationDuration` | `KeyframeAnimation::duration(ms)` | `number \| "1s" \| …` | One iteration. |
 | `animationDelay` | `KeyframeAnimation::delay(ms)` | `number \| "200ms" \| …` | Before it starts. |
 | `animationTimingFunction` | `KeyframeAnimation::easing([x1, y1, x2, y2])` | as `transitionTimingFunction`, without `spring()` | The curve. |
 | `animationIterationCount` | `KeyframeAnimation::iterations(n)` | `number \| "infinite"` | Default `"infinite"`. |
+| `animationDirection` | `StyleKeyframes::direction(d)`, `.alternate()` | `"normal" \| "reverse" \| "alternate" \| "alternate-reverse"` | Which way the iterations play: `"alternate"` goes back the way it came every other time. Default `"normal"`. |
 | `animationFrameRate` | `KeyframeAnimation::frame_rate(hz)` | `number` | The highest frame rate it needs, in Hz ([Frame rate](#frame-rate)). Default: the screen's highest. |
 
+`StyleKeyframes` has the same methods as `KeyframeAnimation` for the timing.
+
 Tailwind: `animate-spin`, `animate-ping`, `animate-pulse`, `animate-bounce`, `animate-none`.
+
+### Your own frames
+
+Give `animationName` an object of frames, as in CSS's `@keyframes`, and the platform plays them with none of your code running: a status dot that breathes, a badge that nudges, a skeleton's sheen. In Rust they are `StyleKeyframes`.
+
+```tsx tabs
+const breathe = { from: { opacity: 1 }, to: { opacity: 0.2 } };
+
+<View
+  style={{
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#1a7f37",
+    animationName: breathe,
+    animationDuration: 800,
+    animationTimingFunction: "ease-in-out",
+    animationDirection: "alternate",
+  }}
+/>;
+```
+
+```rust tabs
+view()
+    .size(px(8.0))
+    .rounded(px(4.0))
+    .bg(rgb(0x1a7f37))
+    .keyframes(
+        StyleKeyframes::new([
+            StyleKeyframe::at(0.0).opacity(1.0),
+            StyleKeyframe::at(1.0).opacity(0.2),
+        ])
+        .duration(800.0)
+        .easing([0.42, 0.0, 0.58, 1.0])
+        .alternate(),
+    )
+```
+
+- Frames are named `from`, `to`, or by percentage (`"50%"`, or `"25%, 75%"` for both). Without `from` or `to` the view's own values stand there. Alone, the animation takes a second per iteration at a constant pace, forever.
+- A frame sets `opacity`, `transform` and `animationTimingFunction`, the curve to the next frame. The opacity is a factor of the view's own, and the transform is applied inside the view's own.
+- A `transform` translates (points, or percentages of the view's size), then rotates, then scales, in this order: `"translateY(-50%) scale(1.1)"`, or a list of steps. It has no 3D steps, no skew and no animated values.
+- Before `animationDelay` is over and after the last iteration, the view shows its own values.
+- Equal frames are the same animation: a component that renders again with a new object of the same frames does not restart it. Different frames start over.
+- For a value you start, stop or drive yourself, or one that several views share, use [keyframes](#keyframes) of an animated value. On the web, a view whose frames set an opacity does not show an animated value bound to its `opacity` meanwhile: bind it on a view around it.
 
 ## Animated values
 
@@ -497,7 +544,7 @@ The value is kept alive by the views bound to it and by the component that made 
 | `spring(to, { stiffness?, damping?, mass?, velocity?, frameRate? })` | `spring(to, Spring { .. })` | Springs to `to` (defaults: stiffness 170, damping 26, mass 1). Stiffness and mass above 0 and a finite damping move the value; otherwise it jumps to `to`. Negative damping counts as 0: the value keeps oscillating. |
 | `decay({ velocity?, deceleration?, clamp?, bounce?, frameRate? })` | `decay(velocity, deceleration)`, `decay_within(velocity, deceleration, (min, max), bounce)` | Coasts from `velocity` (units per second) and slows down (deceleration 0.998 per ms by default). With a clamp of `[min, max]` it stops at a bound, or bounces back from it keeping `bounce` (0..1) of its speed. |
 
-Each animation gives an answer you can await, whether it finished: `true` when it played to the end, `false` when something stopped it (`stop()`, `set()`, or a new animation on the same value). It is a `Promise<{ finished: boolean }>` in TSX and an `AnimationEnd` in Rust, which a task awaits for the `bool`. Starting a new animation on a moving value interrupts the old one smoothly: a spring or decay without a velocity continues with the value's current velocity.
+Each animation gives an answer you can await, whether it finished: `true` when it played to the end, `false` when something stopped it (`stop()`, `set()`, or a new animation on the same value). It is a `Promise<{ finished: boolean }>` in TSX and an `AnimationEnd` in Rust, which a task awaits for the `bool`. Starting a new animation on a moving value interrupts the old one smoothly: a spring or decay without a velocity continues with the value's current velocity, also out of a `timing`.
 
 ```tsx tabs
 // Spring settings: lower damping overshoots more, higher stiffness is faster.
@@ -919,6 +966,8 @@ region.animate_layout(LayoutTransition::spring(Spring::from_stiffness(800.0).dam
 ```
 
 For a physical spring, `configureNext` accounts for its settling time automatically when scheduling `onEnd`.
+
+A layout animation that interrupts another (a panel toggled again halfway) starts from the frame the views show. On the desktops a physical spring without a delay also keeps the speed they move at, so the panel slows down and turns instead of stopping short; other curves start at rest, as they do on Android and the web, and iOS blends them as UIKit does.
 
 ## Shared elements
 

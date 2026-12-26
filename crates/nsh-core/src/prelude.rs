@@ -203,6 +203,8 @@ pub use crate::element::{
     StatusBarStyle,
     StepPosition,
     Stop,
+    StyleKeyframe,
+    StyleKeyframes,
     Styled,
     SubmitBehavior,
     Svg,

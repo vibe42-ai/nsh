@@ -11,11 +11,12 @@ use taffy::{
 };
 
 use crate::{
+    animation::PlaybackDirection,
     css,
     effects::{
         BackdropMaterial, BlendMode, BoxShadow, ClipInset, Cursor, Effects, Filter, GlassEffect,
-        Gradient, KeyframeAnimation, Keyframes, MacOsBackdrop, Outline, Transition,
-        TransitionProps,
+        Gradient, KeyframeAnimation, Keyframes, MacOsBackdrop, Outline, StyleKeyframe,
+        StyleKeyframes, Transition, TransitionProps,
     },
     element::PropEnum,
     geometry::{
@@ -1069,6 +1070,9 @@ pub struct ViewStyle {
     pub transition: Option<Transition>,
     /// `animation*`: a keyframe animation runs.
     pub animation: Option<KeyframeAnimation>,
+    /// `animation*` with keyframes of the app's own, in `animation`'s place:
+    /// at most one of the two is set.
+    pub keyframes: Option<Arc<StyleKeyframes>>,
     /// In a terminal, the layout gave the view one row of its
     /// accessibility label in place of its content (an icon button whose
     /// icon a terminal leaves out): the platform draws the label there, and
@@ -1658,6 +1662,7 @@ impl ViewStyle {
         cursor: Cursor::Auto,
         transition: None,
         animation: None,
+        keyframes: None,
         shows_label: false,
         label_arrow_only: false,
     };
@@ -1934,6 +1939,8 @@ pub(crate) struct Pending {
     animation_easing: Option<[f32; 4]>,
     /// `animationIterationCount` (`None` inside: forever).
     animation_iterations: Option<Option<u32>>,
+    /// `animationDirection`.
+    animation_direction: Option<PlaybackDirection>,
     /// `animationFrameRate` (`None` inside: the screen's highest).
     animation_frame_rate: Option<Option<f32>>,
     /// The `env()` terms of the padding and margin, added by the core to
@@ -2019,6 +2026,29 @@ impl Pending {
             animation.frame_rate = hz;
         }
         animation
+    }
+
+    /// `keyframes` with the `animation*` values set.
+    fn keyframes(&self, mut keyframes: StyleKeyframes) -> StyleKeyframes {
+        if let Some(ms) = self.animation_duration {
+            keyframes = keyframes.duration(ms);
+        }
+        if let Some(ms) = self.animation_delay {
+            keyframes = keyframes.delay(ms);
+        }
+        if let Some(easing) = self.animation_easing {
+            keyframes = keyframes.easing(easing);
+        }
+        if let Some(count) = self.animation_iterations {
+            keyframes = keyframes.iterations(count);
+        }
+        if let Some(direction) = self.animation_direction {
+            keyframes = keyframes.direction(direction);
+        }
+        if let Some(hz) = self.animation_frame_rate {
+            keyframes = keyframes.frame_rate(hz);
+        }
+        keyframes
     }
 }
 
@@ -2527,11 +2557,12 @@ style_keys! {
     TransitionDuration = "transitionDuration": View "number | `${number}ms` | `${number}s`" "Milliseconds as a number, or `\"150ms\"` / `\"0.2s\"`.",
     TransitionDelay = "transitionDelay": View "number | `${number}ms` | `${number}s`",
     TransitionTimingFunction = "transitionTimingFunction": View "\"linear\" | \"ease\" | \"ease-in\" | \"ease-out\" | \"ease-in-out\" | `cubic-bezier(${string})` | `spring(${string})`" "CSS's keywords and `cubic-bezier(x1, y1, x2, y2)` (a `y` outside 0..1 overshoots), or NSH's `spring(stiffness, damping)` / `spring(stiffness, damping, mass)`: a spring's physics (a mass of 1 by default) that times itself, lasting until it settles, so `transitionDuration` is not used.",
-    AnimationName = "animationName": View "\"none\" | \"spin\" | \"ping\" | \"pulse\" | \"bounce\"" "A built-in keyframe animation, run natively.",
+    AnimationName = "animationName": View "\"none\" | \"spin\" | \"ping\" | \"pulse\" | \"bounce\" | AnimationKeyframes" "A keyframe animation, run natively: a built-in one, or an object of your own frames (`{ from: { opacity: 1 }, to: { opacity: 0.2 } }`). Set again with equal frames (an object made anew each render), it runs on. Alone it takes a second per iteration at a constant pace, forever.",
     AnimationDuration = "animationDuration": View "number | `${number}ms` | `${number}s`",
     AnimationDelay = "animationDelay": View "number | `${number}ms` | `${number}s`",
     AnimationTimingFunction = "animationTimingFunction": View "\"linear\" | \"ease\" | \"ease-in\" | \"ease-out\" | \"ease-in-out\" | `cubic-bezier(${string})`",
     AnimationIterationCount = "animationIterationCount": View "number | \"infinite\"",
+    AnimationDirection = "animationDirection": View "\"normal\" | \"reverse\" | \"alternate\" | \"alternate-reverse\"" "Which way the keyframe animation's iterations play: `\"alternate\"` goes back the way it came every other time.",
     AnimationFrameRate = "animationFrameRate": View "number" "The highest frame rate the keyframe animation needs, in Hz (a slow spinner: 30); unset, the screen's highest. Platforms that can lower their frame rate honor it.",
     TextDecorationStyle = "textDecorationStyle": Text "\"solid\" | \"double\" | \"dotted\" | \"dashed\" | \"wavy\"",
     TextDecorationThickness = "textDecorationThickness": Text "number | \"auto\" | \"from-font\"",
@@ -2785,8 +2816,13 @@ pub enum PropertyValue {
     Easing([OrderedFloat<f32>; 4]),
     /// `transitionTimingFunction`'s `spring(stiffness, damping, mass)`.
     Spring(crate::element::Spring),
-    /// `animationName`.
+    /// `animationName`: a built-in animation, or none.
     Keyframes(Option<Keyframes>),
+    /// `animationName`: the app's own frames, by offset
+    /// ([`StyleKeyframes::new`] sorts them).
+    StyleKeyframes(Arc<[StyleKeyframe]>),
+    /// `animationDirection`.
+    PlaybackDirection(PlaybackDirection),
     /// `animationIterationCount` (`None`: forever).
     Iterations(Option<u32>),
     /// `fill`, `stroke` (`None`: unset, inherited).
@@ -2912,6 +2948,8 @@ impl std::hash::Hash for PropertyValue {
                 .map(OrderedFloat)
                 .hash(state),
             V::Keyframes(k) => k.as_ref().map(discriminant).hash(state),
+            V::StyleKeyframes(frames) => frames.len().hash(state),
+            V::PlaybackDirection(d) => discriminant(d).hash(state),
             V::Iterations(n) | V::NumberOfLines(n) => n.hash(state),
             V::Paint(p) => {
                 p.as_ref().map(discriminant).hash(state);
@@ -3624,7 +3662,7 @@ fn duration(v: StyleValue<'_>) -> Result<f32, StyleError> {
 }
 
 /// A CSS timing function as cubic Bézier control points.
-fn timing_function(v: StyleValue<'_>) -> Result<[f32; 4], StyleError> {
+pub(crate) fn timing_function(v: StyleValue<'_>) -> Result<[f32; 4], StyleError> {
     let Some(s) = keyword(v)? else {
         return Ok(Transition::EASE);
     };
@@ -4349,6 +4387,10 @@ impl StyleKey {
                 StyleValue::Str("infinite") | StyleValue::Null => None,
                 v => Some(number(v, 1.0)?.max(0.0) as u32),
             }),
+            K::AnimationDirection => PropertyValue::PlaybackDirection(match keyword(value)? {
+                None => PlaybackDirection::Normal,
+                Some(s) => PlaybackDirection::parse(s).ok_or(StyleError::InvalidValue)?,
+            }),
             K::AnimationFrameRate => {
                 PropertyValue::OptNumber(frame_rate(opt_number(value)?).map(of))
             }
@@ -4612,6 +4654,28 @@ impl Style {
                 e.filters = filters;
             }
         });
+    }
+
+    /// The view runs built-in `animation`, its iterations playing in the
+    /// direction beside it (`None`: no animation).
+    fn set_animation(&mut self, animation: Option<(KeyframeAnimation, PlaybackDirection)>) {
+        (self.view.animation, self.view.keyframes) = match animation {
+            None => (None, None),
+            Some((animation, PlaybackDirection::Normal)) => (Some(animation), None),
+            // A built-in animation only plays forwards: its frames play in
+            // any direction.
+            Some((animation, direction)) => {
+                let keyframes = StyleKeyframes::from(animation).direction(direction);
+                (None, Some(Arc::new(keyframes)))
+            }
+        };
+    }
+
+    /// Changes the timing of the app's own keyframes the view runs, if any.
+    fn retime_keyframes(&mut self, retime: impl FnOnce(StyleKeyframes) -> StyleKeyframes) {
+        if let Some(keyframes) = &mut self.view.keyframes {
+            *keyframes = Arc::new(retime(StyleKeyframes::clone(keyframes)));
+        }
     }
 
     fn transition_mut(&mut self) -> &mut Transition {
@@ -5179,26 +5243,42 @@ impl Style {
             (K::AnimationName, V::Keyframes(keyframes)) => {
                 // An animation already running (a class's) keeps its
                 // values; a new one takes those set before its name.
-                let pending = &self.pending;
-                self.view.animation = keyframes.map(|keyframes| {
-                    let base = self
-                        .view
-                        .animation
-                        .unwrap_or_else(|| pending.animation(KeyframeAnimation::new(keyframes)));
-                    KeyframeAnimation { keyframes, ..base }
+                let running = (&self.view.keyframes, self.view.animation);
+                let animation = keyframes.map(|keyframes| match running {
+                    (Some(running), _) => (running.preset(keyframes), running.playback_direction()),
+                    (None, Some(base)) => (
+                        KeyframeAnimation { keyframes, ..base },
+                        PlaybackDirection::Normal,
+                    ),
+                    (None, None) => (
+                        self.pending.animation(KeyframeAnimation::new(keyframes)),
+                        self.pending.animation_direction.unwrap_or_default(),
+                    ),
                 });
+                self.set_animation(animation);
+            }
+            (K::AnimationName, V::StyleKeyframes(frames)) => {
+                let keyframes = match (&self.view.keyframes, self.view.animation) {
+                    (Some(running), _) => running.with_frames(frames.clone()),
+                    (None, Some(base)) => StyleKeyframes::from(base).with_frames(frames.clone()),
+                    (None, None) => self.pending.keyframes(StyleKeyframes::of(frames.clone())),
+                };
+                self.view.animation = None;
+                self.view.keyframes = (!frames.is_empty()).then(|| Arc::new(keyframes));
             }
             (K::AnimationDuration, V::Ms(ms)) => {
                 self.pending.animation_duration = Some(ms.0);
                 if let Some(a) = self.view.animation.as_mut() {
                     a.duration = ms.0;
                 }
+                self.retime_keyframes(|k| k.duration(ms.0));
             }
             (K::AnimationDelay, V::Ms(ms)) => {
                 self.pending.animation_delay = Some(ms.0);
                 if let Some(a) = self.view.animation.as_mut() {
                     a.delay = ms.0;
                 }
+                self.retime_keyframes(|k| k.delay(ms.0));
             }
             (K::AnimationTimingFunction, V::Easing(e)) => {
                 let easing = e.map(|n| n.0);
@@ -5206,11 +5286,21 @@ impl Style {
                 if let Some(a) = self.view.animation.as_mut() {
                     a.easing = easing;
                 }
+                self.retime_keyframes(|k| k.easing(easing));
             }
             (K::AnimationIterationCount, V::Iterations(count)) => {
                 self.pending.animation_iterations = Some(*count);
                 if let Some(a) = self.view.animation.as_mut() {
                     a.iterations = *count;
+                }
+                self.retime_keyframes(|k| k.iterations(*count));
+            }
+            (K::AnimationDirection, V::PlaybackDirection(direction)) => {
+                self.pending.animation_direction = Some(*direction);
+                if let Some(animation) = self.view.animation {
+                    self.set_animation(Some((animation, *direction)));
+                } else {
+                    self.retime_keyframes(|k| k.direction(*direction));
                 }
             }
             (K::AnimationFrameRate, V::OptNumber(hz)) => {
@@ -5219,6 +5309,7 @@ impl Style {
                 if let Some(a) = self.view.animation.as_mut() {
                     a.frame_rate = hz;
                 }
+                self.retime_keyframes(|k| k.frame_rate(hz));
             }
             (K::TextDecorationStyle, V::DecorationStyle(v)) => self.text.decoration_style = *v,
             (K::FontSmoothing, V::FontSmoothing(v)) => self.text.font_smoothing = *v,
@@ -6478,6 +6569,61 @@ mod tests {
         s.set("animationDuration", Number(300.0)).unwrap();
         s.set("animationName", Str("spin")).unwrap();
         assert_eq!(s.view.animation.unwrap().duration, 300.0);
+    }
+
+    #[test]
+    fn frames_and_a_direction_play_as_the_keys_say() {
+        use StyleValue::{Null, Number, Str};
+        let frames = [
+            StyleKeyframe::at(0.0).opacity(1.0),
+            StyleKeyframe::at(1.0).opacity(0.2),
+        ];
+        let name = |s: &mut Style, frames: &[StyleKeyframe]| {
+            s.apply_value(
+                StyleKey::AnimationName,
+                &PropertyValue::StyleKeyframes(frames.into()),
+            )
+            .unwrap();
+        };
+        // The timing before and after the frames.
+        let mut s = Style::default();
+        s.set("animationDuration", Number(800.0)).unwrap();
+        s.set("animationDirection", Str("alternate")).unwrap();
+        name(&mut s, &frames);
+        s.set("animationTimingFunction", Str("ease-in-out"))
+            .unwrap();
+        s.set("animationIterationCount", Number(3.0)).unwrap();
+        s.set("animationFrameRate", Number(30.0)).unwrap();
+        let breathe = StyleKeyframes::new(frames)
+            .duration(800.0)
+            .easing([0.42, 0.0, 0.58, 1.0])
+            .iterations(3)
+            .alternate()
+            .frame_rate(30.0);
+        assert_eq!(s.view.keyframes.as_deref(), Some(&breathe));
+        assert_eq!(s.view.animation, None);
+        // One animation at a time, in the timing that was set.
+        s.set("animationDirection", Null).unwrap();
+        s.set("animationName", Str("pulse")).unwrap();
+        assert_eq!(s.view.keyframes, None);
+        let pulse = s.view.animation.unwrap();
+        assert_eq!((pulse.duration, pulse.iterations), (800.0, Some(3)));
+        name(&mut s, &frames);
+        assert_eq!(
+            s.view.keyframes.as_deref(),
+            Some(&breathe.clone().direction(PlaybackDirection::Normal))
+        );
+        name(&mut s, &[]);
+        assert_eq!((s.view.animation, s.view.keyframes.is_none()), (None, true));
+        // A built-in animation goes back and forth as its frames.
+        s.set("animationName", Str("spin")).unwrap();
+        s.set("animationDirection", Str("reverse")).unwrap();
+        let spin = s.pending.animation(KeyframeAnimation::new(Keyframes::Spin));
+        assert_eq!(
+            s.view.keyframes.as_deref(),
+            Some(&StyleKeyframes::from(spin).direction(PlaybackDirection::Reverse))
+        );
+        assert!(s.set("animationDirection", Str("backwards")).is_err());
     }
 
     #[test]
