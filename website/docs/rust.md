@@ -673,6 +673,9 @@ The tokens, with their default light and dark values (shadcn's `neutral`):
 | `radius` | `radius` | `0.625rem` (10 pt) | | The corner radius |
 | `font-sans` | `font_sans` | the system font | | The app's font: every text that sets no family of its own |
 | `font-mono` | `font_mono` | the system monospace font | | The monospaced font: `font-mono`, code in `TextView` |
+| `font-cjk` | `font("font-cjk")` | none | | The font of the Chinese and Japanese characters of text in the system font, `font-sans` or `font-mono` ([Fonts](./fonts.md#a-default-font-for-the-app)) |
+| `cjk-size-adjust` | `number("cjk-size-adjust")` | none (1) | | The factor their size is the text's by |
+| `cjk-size-adjust-min` | `number("cjk-size-adjust-min")` | none | | The size below which `cjk-size-adjust` leaves them as large as the text |
 
 ## Several crates
 

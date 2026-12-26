@@ -116,7 +116,7 @@ Rust 组件（`nsh/base` 的以及应用自己 crate 中的组件）在 TSX 中�
 | `pointer-fine:`、`pointer-coarse:` | 主要指针是鼠标或触控板（桌面、桌面浏览器、终端）/ 手指 | `.when(is_desktop(), \|v\| ..)` |
 | `rtl:`、`ltr:` | [布局方向](./layout.md#从右到左) | 视图的 `.direction(LayoutDirection::..)` |
 | `motion-safe:`、`motion-reduce:` | 用户的“减弱动态效果”设置 | `reduce_motion()` |
-| `transparency-reduce:` | 用户的“降低透明度”设置（NSH 自有；对应 CSS 的 `prefers-reduced-transparency`） | `reduce_transparency()` |
+| `transparency-reduce:` | 用户的“降低透明度”设置（NSH 自有；对应 CSS 的 `prefers-reduced-transparency`，目前只有基于 Chromium 的浏览器支持） | `reduce_transparency()` |
 
 变体可以组合：`dark:active:bg-zinc-700`、`md:landscape:flex-row`。在 Rust 中，`.active(..)` 样式里的 `AdaptiveColor` 就相当于 `dark:active:`。
 
@@ -245,7 +245,7 @@ Tailwind 主题影响你的类名。类型化方法保持 Tailwind 的默认刻�
 
 ## 主题 token
 
-应用的主题（`nsh.json` 中的 `"theme"`）保存它的设计令牌：shadcn/ui 的颜色（`background`、`foreground`、`primary`、`muted-foreground`、`border`、`ring`、`chart-1`、`sidebar` 等）、`radius`、字体 `font-sans` 和 `font-mono`，以及应用自己添加的令牌。类名像 Tailwind 引用 CSS `@theme` 变量那样引用它们，Rust 组件用 `nsh_base` 的 `theme()` 读取，TSX 用 `nsh` 的 `token()` 读取，所以 TSX 页面和 Rust 组件使用同一套主题：
+应用的主题（`nsh.json` 中的 `"theme"`）保存它的设计令牌：shadcn/ui 的颜色（`background`、`foreground`、`primary`、`muted-foreground`、`border`、`ring`、`chart-1`、`sidebar` 等）、`radius`、字体 `font-sans` 和 `font-mono`、中文和日文文字的字体与字号（`font-cjk`、`cjk-size-adjust`、`cjk-size-adjust-min`），以及应用自己添加的令牌。类名像 Tailwind 引用 CSS `@theme` 变量那样引用它们，Rust 组件用 `nsh_base` 的 `theme()` 读取，TSX 用 `nsh` 的 `token()` 读取，所以 TSX 页面和 Rust 组件使用同一套主题：
 
 ```tsx tabs
 <View class="rounded-(--radius) border border-border bg-card p-4">
@@ -287,12 +287,12 @@ token 的名称就是主题文件中 CSS 变量去掉 `--` 后的名称：`muted
 | `(--name)`，Tailwind 4 的变量简写 | 主题颜色或数值；数值是以点为单位的长度，给 `scale`、`scale-x`、`scale-y` 时是倍数 | `bg-(--primary)`、`rounded-(--radius)`、`p-(--gap-card)`、`active:scale-(--press-scale)` |
 | `(color:--name)`、`(length:--name)`、`(number:--name)`、`(family-name:--name)` | 同上，在一个类可以接受多种值时标明类型 | `text-(color:--up)`、`text-(length:--text-title)`、`ring-(length:--ring-width)`、`font-(family-name:--font-mono)` |
 | 任意值中的 `var(--name)`，也可跟在类型提示之后或用于长度 `calc()` 中，即 Tailwind 4 简写的完整写法 | 与 `(--name)` 相同；受限长度 `calc()` 支持两项长度的 `+` / `-`，或对长度连续乘/除无单位系数 | `rounded-[var(--radius)]`、`rounded-[calc(var(--radius)*0.8)]`、`text-[length:calc(var(--text-title)*14/13)]`、`bg-[var(--primary)]`、`ring-[length:var(--ring-width)]` |
-| `font-sans`、`font-mono` | 主题设置的字体 | `font-mono` |
+| `font-sans`、`font-mono` | 主题设置的字体（`font-cjk` 不是类名：这些文字中的中文和日文字符使用它） | `font-mono` |
 | `rounded-<step>`、`text-<step>` | 主题设置的数值 `radius-<step>` 作为圆角、`text-<step>` 作为字号、`text-<step>--line-height` 作为行高，即 Tailwind 4 的 `--radius-*`、`--text-*` 和 `--text-*--line-height` | `rounded-md`（`radius-md`）、`rounded`（`radius-sm`）、`text-sm`（`text-sm`、`text-sm--line-height`）、`text-sm/6`（`text-sm`） |
 
 - **应用自己的令牌。** 主题文件中的每个名称都是 token，就像 CSS `@theme` 中的每个变量：`"up": "#16a34a"` 生成 `bg-up`、`text-up` 和 `bg-up/30`；`"radius-card": "14px"` 生成 `rounded-(--radius-card)`；`"font-display": "Pacifico"` 生成 `font-(family-name:--font-display)`。长度的单位是点；`(number:--name)` 传入不带单位的数值。
 - **圆角和字号档位。** `rounded-*` 和 `text-*` 的命名档位取主题中同名的数值，就像 Tailwind 4 把 `rounded-md` 定义为 `var(--radius-md)`、把 `text-sm` 定义为 `var(--text-sm)`：主题里有 `"radius-md": "calc(var(--radius) - 2px)"` 时，`rounded-md`、`rounded-t-md` 等各个角都随 `radius` 变化；`rounded` 和不带值的各边是 `sm`。`text-sm` 用 `text-sm` 作为字号、`text-sm--line-height` 作为行高，`text-sm/6` 和 `leading-*` 可以替换这个行高。带长度单位的行高就是这个长度（`"text-sm--line-height": "20px"`、`"1.25rem"`）；不带单位的是字号的倍数，与 CSS 相同（`"1.4286"`、`"calc(1.25 / 0.875)"`，即 Tailwind 自己的写法），长度除以长度的 `calc()` 也是倍数；`var()` 与它引用的 token 相同。JSON 里写数字也是不带单位：`"text-sm--line-height": 20` 是字号的 20 倍，而不是 20pt；要固定行高请写 `"20px"`。没有 `text-sm--line-height` 时，行高是该档位的行高（字号的倍数）。主题没有设置的档位使用 `"tailwind"` 中的值或 Tailwind 的默认值，可用的档位就是这两套刻度里的档位（圆角 `xs` 到 `4xl`，字号 `xs` 到 `9xl`，以及应用自己添加的）。类型化方法（`.rounded_md()`、`.text_sm()`）保持 Tailwind 的默认刻度。
-- **字体。** `font-sans` 是应用的字体：没有设置自己字体族的文字都用它绘制，就像网页使用 Tailwind 的 `--font-sans`。`font-mono` 是 `font-mono` 类和 `TextView` 中代码的字体。未设置时两者都是系统字体。
+- **字体。** `font-sans` 是应用的字体：没有设置自己字体族的文字都用它绘制，就像网页使用 Tailwind 的 `--font-sans`。`font-mono` 是 `font-mono` 类和 `TextView` 中代码的字体。未设置时两者都是系统字体。`font-cjk` 是这两种字体或系统字体的文字中中文和日文字符的字体，`cjk-size-adjust` 缩放它们，`cjk-size-adjust-min` 让小字不再继续缩小（[字体](./fonts.md#应用的默认字体)）；未设置时它们与周围的文字一样绘制。
 - **代码配色。** 在某个分区（`theme`、`light` 或 `dark`）里写 `syntax` 分组，可以设置 `TextView` 代码块、`Editor` 和 `DiffView` 中代码的颜色，键名和值的格式与 GPUI Kit 的语法高亮主题相同：`comment`、`keyword`、`string`、`number`、`title`（函数名和类名）、`attribute`（属性、参数、字段、键）、`type`（类型和其他内置名称、标签）和 `operator`（单词形式的运算符，如 `as`、`typeof`，未设置时跟随 `keyword`；`=` 等符号保持原色），每个值是 `{ "color": "#d73a49", "font_style": "italic" | "normal", "font_weight": 600 }`，各字段都可省略。`color` 像其他主题颜色一样每种外观各有一个值；`font_style` 和 `font_weight` 两种外观共用一个值，两个分区都写时取 `dark` 的，与所有数值令牌相同。主题没写的键或字段保留内置的颜色和样式，所以不设置的应用外观不变；diff 中删除的行仍是红色。这些值也是令牌：`syntax-keyword` 是颜色（`text-syntax-keyword`、`token("syntax-keyword")`），`syntax-keyword-italic`（1 或 0）和 `syntax-keyword-font-weight` 是样式。
 
   ```json

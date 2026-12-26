@@ -288,3 +288,153 @@ fn a_measure_watch_in_a_window_hears_the_width_of_its_content_as_laid_out() {
         assert_eq!(WINDOW_ROOT.get(), width);
     }
 }
+
+thread_local! {
+    static HEARD: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn hear(name: &'static str, handled: bool) {
+    on_back_press(move || {
+        HEARD.with_borrow_mut(|heard| heard.push(name));
+        handled
+    });
+}
+
+#[component]
+fn BackWindows() -> impl IntoElement {
+    hear("app", true);
+    view()
+        .child(window().id("main").content(|| {
+            hear("main", false);
+            view()
+        }))
+        .child(window().id("tools").content(|| {
+            hear("tools", false);
+            view()
+        }))
+}
+
+/// A window of the app's own names itself in its back press: the
+/// listeners added in it and the app root's hear it, newest first; one
+/// naming no window (Android's button) reaches all.
+#[test]
+fn back_listeners_hear_the_back_of_their_window() {
+    let mut c = core();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::MacOs,
+        ..Default::default()
+    });
+    c.mount_root(&Root::of::<BackWindows>());
+    let mut windows = Vec::new();
+    for _ in 0..3 {
+        let Some(batch) = c.commit() else { continue };
+        for item in &batch.items {
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+                && let DesktopCommand::OpenWindow(open) = &**command
+            {
+                windows.push((open.options.id.clone(), *id));
+            }
+        }
+    }
+    let window = |name: &str| {
+        let node = windows
+            .iter()
+            .find(|(id, _)| id == name)
+            .map(|&(_, node)| node)
+            .unwrap();
+        EventPayload::Value(crate::PayloadValue::Number(f64::from(node)))
+    };
+    for (payload, heard) in [
+        (window("tools"), vec!["tools", "app"]),
+        (window("main"), vec!["main", "app"]),
+        (EventPayload::None, vec!["tools", "main", "app"]),
+    ] {
+        HEARD.with_borrow_mut(Vec::clear);
+        assert!(c.component_event(ROOT_ID, EventKind::BackPress, &payload));
+        assert_eq!(HEARD.with_borrow(Clone::clone), heard);
+    }
+}
+
+#[component]
+fn UnhandledBack() -> impl IntoElement {
+    hear("app", false);
+    view().child(window().id("tools").content(|| {
+        hear("tools", false);
+        view()
+    }))
+}
+
+/// A back press no listener takes goes back natively in the window it
+/// named: `Command::Back` comes on that window's root (on the root for
+/// one naming none), as the platform has no other way to know it.
+#[test]
+fn an_unhandled_back_goes_back_in_the_window_it_named() {
+    let mut c = core();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::MacOs,
+        ..Default::default()
+    });
+    c.mount_root(&Root::of::<UnhandledBack>());
+    let mut tools = None;
+    for _ in 0..3 {
+        let Some(batch) = c.commit() else { continue };
+        for item in &batch.items {
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+                && matches!(**command, DesktopCommand::OpenWindow(_))
+            {
+                tools = Some(*id);
+            }
+        }
+    }
+    let tools = tools.expect("the window opens");
+    let mut backs = |payload: EventPayload| {
+        assert!(c.component_event(ROOT_ID, EventKind::BackPress, &payload));
+        let mut on = Vec::new();
+        while let Some(batch) = c.commit() {
+            for item in &batch.items {
+                if let MountItem::Command {
+                    id,
+                    command: Command::Back,
+                } = item
+                {
+                    on.push(*id);
+                }
+            }
+        }
+        on
+    };
+    let named = EventPayload::Value(crate::PayloadValue::Number(f64::from(tools)));
+    assert_eq!(backs(named), [tools]);
+    assert_eq!(backs(EventPayload::None), [ROOT_ID]);
+}
+
+/// A back press naming a window released since (JS's fallback, when the
+/// press crossed the window's close) goes back nowhere and is no invalid
+/// op.
+#[test]
+fn a_back_naming_a_released_window_does_nothing() {
+    let mut c = core();
+    while c.commit().is_some() {}
+    let back = Op::Command {
+        id: 4_000_000,
+        command: Command::Back,
+    };
+    assert_eq!(c.apply(back), Ok(()));
+    assert!(c.commit().is_none_or(|batch| {
+        !batch.items.iter().any(|i| {
+            matches!(
+                i,
+                MountItem::Command {
+                    command: Command::Back,
+                    ..
+                }
+            )
+        })
+    }));
+}

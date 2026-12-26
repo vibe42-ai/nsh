@@ -687,6 +687,163 @@ fn unhandled_back_presses_go_back_natively_on((engine, rx): (Engine, Receiver<Mo
     );
 }
 
+const WINDOW_BACK: &str = r#"import { mount, signal, Text } from "nsh";
+import { Window } from "nsh/desktop";
+import { BackHandler } from "nsh/mobile";
+
+const heard = signal<string[]>([]);
+const hear = (name: string, handled: boolean) =>
+  BackHandler.on("press", () => {
+    heard.update((h) => [...h, name]);
+    return handled;
+  });
+hear("app", true);
+
+function Listener(props: { name: string }) {
+  hear(props.name, false);
+  return <Text>{props.name}</Text>;
+}
+
+mount(() => (
+  <Window id="main">
+    <Listener name="main" />
+    <Text>{`heard ${heard().join(" ") || "none"}`}</Text>
+    <Window id="tools">
+      <Listener name="tools" />
+    </Window>
+  </Window>
+));
+"#;
+
+/// A window of the app's own names itself in its back press: the
+/// listeners added in it and those added outside every window hear it,
+/// newest first; one naming no window (Android's button) reaches all.
+#[test]
+fn js_back_listeners_hear_the_back_of_their_window() {
+    use nsh_core::{PayloadValue, desktop::DesktopCommand};
+
+    let environment = Environment {
+        os: nsh_engine::Os::MacOs,
+        ..Environment::default()
+    };
+    let (engine, rx) = start_in(WINDOW_BACK, environment);
+    let mut windows = Vec::new();
+    let batches = until(&rx, |batch| {
+        for item in &batch.items {
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+                && let DesktopCommand::OpenWindow(open) = &**command
+            {
+                windows.push((open.options.id.clone(), *id));
+            }
+        }
+        shows(batch, "heard none")
+    });
+    assert!(batches.iter().any(|b| shows(b, "heard none")));
+    let window = |name: &str| {
+        let node = windows
+            .iter()
+            .find(|(id, _)| id == name)
+            .map(|&(_, node)| node)
+            .expect(name);
+        EventPayload::Value(PayloadValue::Number(f64::from(node)))
+    };
+    let control = engine.control();
+    for (payload, heard) in [
+        (window("tools"), "heard tools app"),
+        (window("main"), "heard tools app main app"),
+        (
+            EventPayload::None,
+            "heard tools app main app tools main app",
+        ),
+    ] {
+        control.dispatch_event(ROOT_ID, EventKind::BackPress, payload);
+        let batches = until(&rx, |b| shows(b, heard));
+        assert!(
+            batches.iter().any(|b| shows(b, heard)),
+            "{heard}: {batches:?}"
+        );
+    }
+}
+
+const WINDOW_BACK_UNHANDLED: &str = r#"import { mount, signal, Text } from "nsh";
+import { Window } from "nsh/desktop";
+import { BackHandler } from "nsh/mobile";
+
+const presses = signal(0);
+
+function Listener() {
+  BackHandler.on("press", () => {
+    presses.update((p) => p + 1);
+    return false;
+  });
+  return <Text>{`presses ${presses()}`}</Text>;
+}
+
+mount(() => (
+  <Window id="tools">
+    <Listener />
+  </Window>
+));
+"#;
+
+/// A back press JS's listeners leave goes back natively in the window it
+/// named: `Command::Back` comes on that window's root, on the root for one
+/// naming none.
+#[test]
+fn js_unhandled_back_goes_back_in_the_window_it_named() {
+    use nsh_core::{PayloadValue, desktop::DesktopCommand};
+
+    let environment = Environment {
+        os: nsh_engine::Os::MacOs,
+        ..Environment::default()
+    };
+    let (engine, rx) = start_in(WINDOW_BACK_UNHANDLED, environment);
+    let mut tools = None;
+    let batches = until(&rx, |batch| {
+        for item in &batch.items {
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+                && matches!(**command, DesktopCommand::OpenWindow(_))
+            {
+                tools = Some(*id);
+            }
+        }
+        shows(batch, "presses 0")
+    });
+    assert!(batches.iter().any(|b| shows(b, "presses 0")));
+    let tools = tools.expect("the window opens");
+    let backs = |batches: &[MountBatch]| {
+        batches
+            .iter()
+            .flat_map(|b| &b.items)
+            .filter_map(|i| match i {
+                MountItem::Command {
+                    id,
+                    command: Command::Back,
+                } => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let control = engine.control();
+    for (payload, on) in [
+        (
+            EventPayload::Value(PayloadValue::Number(f64::from(tools))),
+            tools,
+        ),
+        (EventPayload::None, ROOT_ID),
+    ] {
+        control.dispatch_event(ROOT_ID, EventKind::BackPress, payload);
+        let batches = until(&rx, |b| !backs(std::slice::from_ref(b)).is_empty());
+        assert_eq!(backs(&batches), [on]);
+    }
+}
+
 #[test]
 fn js_back_progress_listeners_follow_the_back_gesture() {
     let (engine, rx) = start(BACK_PROGRESS);

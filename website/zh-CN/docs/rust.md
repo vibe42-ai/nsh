@@ -597,6 +597,9 @@ fn the_module_formats_money() {
 | `radius` | `radius` | `0.625rem`（10 点） | | 圆角 |
 | `font-sans` | `font_sans` | 系统字体 | | 应用的字体：没有设置自己字体族的文字都使用它 |
 | `font-mono` | `font_mono` | 系统等宽字体 | | 等宽字体：`font-mono`、`TextView` 中的代码 |
+| `font-cjk` | `font("font-cjk")` | 无 | | 系统字体、`font-sans` 或 `font-mono` 文字中中文和日文字符的字体（[字体](./fonts.md#应用的默认字体)） |
+| `cjk-size-adjust` | `number("cjk-size-adjust")` | 无（1） | | 它们的字号相对文字字号的倍数 |
+| `cjk-size-adjust-min` | `number("cjk-size-adjust-min")` | 无 | | 文字字号小于它时，`cjk-size-adjust` 不再缩小它们，与文字同大 |
 
 ## 多个 crate
 

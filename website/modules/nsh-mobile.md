@@ -318,7 +318,7 @@ See also [Forms and keyboard](../docs/forms-and-keyboard.md).
 
 ## BackHandler
 
-On Android; on iOS its listeners are kept and never called, and `exitApp()` returns at once.
+On Android, and for the desktops' back keys (see [The Android back button](../docs/navigation.md#the-android-back-button)): a listener added inside a `<Window>` hears that window's, one added outside every window every window's. On iOS its listeners are kept and never called, and `exitApp()` returns at once.
 
 ```ts
 const BackHandler: {

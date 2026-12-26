@@ -321,6 +321,9 @@ pub(crate) struct AppWindow {
     pending: Option<bool>,
     /// `focus()` came while it waited for its first frame.
     focus_on_show: bool,
+    /// A policy closed it ([`policy_close`]) and it was not shown since: it
+    /// waits for the app to remove its root.
+    closed: bool,
     header: Header,
     /// The window buttons at the start and the end, while the title bar is
     /// hidden.
@@ -461,6 +464,13 @@ pub(crate) fn main_content_overlay(surface: &Surface) -> Option<gtk::Overlay> {
 /// The window the surface is in.
 fn main_window(surface: &Surface) -> Option<gtk::Window> {
     surface.root.root().and_downcast::<gtk::Window>()
+}
+
+/// Whether window `id` is on the screen and no policy closed it: a back
+/// queued before it closed or hid finds it gone.
+pub(crate) fn shows(surface: &Surface, id: NodeId) -> bool {
+    let closed = surface.windows.borrow().get(&id).is_some_and(|w| w.closed);
+    !closed && gtk_window(surface, id).is_some_and(|w| w.is_visible())
 }
 
 /// The `gtk::Window` of window `id` (its root node).
@@ -650,6 +660,7 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
             reported: already_laid_out.then_some(content),
             pending: Some(already_laid_out),
             focus_on_show: false,
+            closed: false,
             header: Header::System,
             controls: None,
             decoration_watch: None,
@@ -881,23 +892,20 @@ pub(crate) fn window_closes_on_escape(surface: &Surface, window: &gtk::Window) -
 }
 
 /// A key nothing in window `id` of the app's own used: going back among
-/// its modals and stacks first (Escape, Alt+Left), then `closeOnEscape`.
-/// Whether it was taken.
+/// its modals, the app's listeners and its stacks first (Escape,
+/// Alt+Left), then `closeOnEscape`. Whether it was taken.
 fn window_key(surface: &Rc<Surface>, id: NodeId, key: gdk::Key, state: gdk::ModifierType) -> bool {
-    if crate::navigation::key_pressed_in(surface, id, key, state) {
-        return true;
-    }
-    let plain = !state.intersects(
-        gdk::ModifierType::CONTROL_MASK
-            | gdk::ModifierType::ALT_MASK
-            | gdk::ModifierType::SHIFT_MASK
-            | gdk::ModifierType::SUPER_MASK,
-    );
-    let escape = key == gdk::Key::Escape && plain && closes_on_escape(surface, id);
-    if escape {
+    crate::navigation::key_pressed_in(surface, id, key, state)
+}
+
+/// A back (Escape, Alt+Left, the mouse's back button) nothing in window
+/// `id` took: with `closeOnEscape` it closes. Whether it did.
+pub(crate) fn escape(surface: &Surface, id: NodeId) -> bool {
+    let close = closes_on_escape(surface, id);
+    if close {
         policy_close(surface, id, WindowCloseCause::Escape);
     }
-    escape
+    close
 }
 
 /// `win.fullscreen`, which the app's F11 accelerator names
@@ -1053,6 +1061,7 @@ fn show_first(surface: &Rc<Surface>, id: NodeId) {
 fn show(surface: &Rc<Surface>, id: NodeId) {
     let Some((window, activates)) = surface.windows.borrow_mut().get_mut(&id).map(|w| {
         w.pending = None;
+        w.closed = false;
         w.active_once = false;
         let activates =
             std::mem::take(&mut w.focus_on_show) || w.attributes.activate != Some(false);
@@ -1780,6 +1789,7 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
                     w.focus_on_show = true;
                     return;
                 }
+                w.closed = false;
                 SHOWN.set(SHOWN.get() + 1);
                 w.shown = SHOWN.get();
             }
@@ -1952,8 +1962,17 @@ fn close_press(surface: &Surface, id: NodeId, reason: CloseReason) {
 }
 
 /// Closes window `id` by a policy: it hides, the app hears why and removes
-/// its root; the windows it owns close with it.
+/// its root; the windows it owns close with it. Once: a window closed
+/// already is left as it is until it shows again.
 fn policy_close(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
+    let first = surface
+        .windows
+        .borrow_mut()
+        .get_mut(&id)
+        .is_some_and(|w| !std::mem::replace(&mut w.closed, true));
+    if !first {
+        return;
+    }
     hide(surface, id);
     report(surface, id, WindowEvent::Closed { cause });
     parent_closed(surface, id);

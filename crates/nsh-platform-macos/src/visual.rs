@@ -213,8 +213,8 @@ define_class!(
     /// keeps its `CAFilter` named `gaussianBlur` alone, at the view's radius,
     /// and the material's other layers are hidden ([`strip_material`]). The
     /// filters are checked by class and `respondsToSelector:` before any
-    /// message; where no backdrop layer has such a filter nothing is edited
-    /// and the view draws its material as AppKit made it.
+    /// message; where no backdrop layer has such a filter the view draws
+    /// nothing, no blur rather than the tinted material it stands in for.
     #[unsafe(super(NSVisualEffectView, NSView))]
     #[thread_kind = MainThreadOnly]
     #[ivars = Cell<f32>]
@@ -363,16 +363,14 @@ impl GlassBackdrop {
 }
 
 /// Leaves of a material's layers nothing but the blur of `radius`: the
-/// backdrop layers' Gaussian blur alone, the fill and tints hidden. Only
-/// where a backdrop layer has a `gaussianBlur` [`blur_filters`]: otherwise
-/// nothing changes, and the material stays as AppKit made it.
+/// backdrop layers' Gaussian blur alone, the fill and tints hidden. A
+/// backdrop layer without a `gaussianBlur` [`blur_filters`] keeps is hidden
+/// too: where none has one, nothing is drawn.
 fn strip_material(layer: &CALayer, radius: f32) {
     let mut blurs = Vec::new();
     find_blurs(layer, &mut blurs);
-    if blurs.is_empty() {
-        return;
-    }
     let value = NSNumber::new_f32(radius);
+    let mut shown = Vec::with_capacity(blurs.len());
     for (backdrop, kept) in blurs {
         // SAFETY: `CAFilter`s named `gaussianBlur` ([`blur_filters`]), back on
         // their layer, then their radius by the key path Core Animation
@@ -385,8 +383,9 @@ fn strip_material(layer: &CALayer, radius: f32) {
                 forKeyPath: ns_string!("filters.gaussianBlur.inputRadius")
             ];
         }
+        shown.push(backdrop);
     }
-    hide_fills(layer);
+    hide_material(layer, &shown);
 }
 
 /// Whether `layer` is one of Core Animation's backdrop layers.
@@ -441,19 +440,21 @@ fn blur_filters(layer: &CALayer) -> Vec<Retained<AnyObject>> {
 }
 
 /// Hides the layers under `layer` that draw the material's fill and tints:
-/// every leaf but the backdrop layers.
-fn hide_fills(layer: &CALayer) {
+/// every leaf and backdrop layer but the backdrop layers in `shown`, left
+/// with their blur alone (those AppKit hid show again).
+fn hide_material(layer: &CALayer, shown: &[Retained<CALayer>]) {
     // SAFETY: reading the sublayers on the main thread.
     let Some(subs) = (unsafe { layer.sublayers() }) else {
         return;
     };
     for sub in subs.iter() {
         if is_backdrop_layer(&sub) {
+            sub.setHidden(!shown.iter().any(|b| std::ptr::eq(&**b, &*sub)));
             continue;
         }
         // SAFETY: as above.
         if unsafe { sub.sublayers() }.is_some_and(|l| l.count() > 0) {
-            hide_fills(&sub);
+            hide_material(&sub, shown);
         } else {
             sub.setHidden(true);
         }

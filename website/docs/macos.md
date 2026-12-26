@@ -421,7 +421,7 @@ Shortcuts resume once the composition ends.
 Shortcuts work with any keyboard layout (on a Cyrillic or Greek one, Cmd+C is the key that types C on a US layout).
 A return that commits an input method's composition (Chinese, Japanese, ...) never submits. `onKeyPress` reports
 what React Native reports: the typed text, `"Enter"`, `"Backspace"`, and `"Escape"`; it is observational and does not
-prevent `closeOnEscape` dismissal (bind `Escape` via [`keymap`](../modules/nsh.md#keymap) to intercept it first).
+prevent `closeOnEscape` dismissal (bind `Escape` via [`keymap`](../modules/nsh.md#keymap) to intercept it first; a window's `closeOnEscape` also closes it on Option+Left, Cmd+[ and the mouse's back button, which a [`BackHandler`](../modules/nsh-mobile.md#backhandler) listener added in the window keeps by returning `true`).
 
 Not supported, or different:
 

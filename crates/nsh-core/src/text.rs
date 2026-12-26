@@ -745,6 +745,80 @@ fn is_emoji_presentation(c: &str) -> bool {
         })
 }
 
+/// The `“` and `‘` open at a point of a text, oldest first.
+#[derive(Default)]
+struct OpenQuotes {
+    /// Whether `‘`, where, whether in a CJK run.
+    stack: Vec<(bool, usize, bool)>,
+    /// How many `“` and how many `‘` are in `stack`: a closing quote with
+    /// none of its kind open closes nothing without a search.
+    double: usize,
+    single: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The open quotes [`OpenQuotes::close`] has looked at.
+    static QUOTES_SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl OpenQuotes {
+    fn count(&mut self, single: bool) -> &mut usize {
+        if single {
+            &mut self.single
+        } else {
+            &mut self.double
+        }
+    }
+
+    fn open(&mut self, single: bool, at: usize, cjk: bool) {
+        self.stack.push((single, at, cjk));
+        *self.count(single) += 1;
+    }
+
+    /// Whether the cluster `at..end` of `s`, starting with `c`, closes an
+    /// open quote (a `”` its `“`, a `’` its `‘`, not an apostrophe between
+    /// two letters): then whether that quote is in a CJK run. The quotes it
+    /// closes, and those opened inside them, are no longer open, so each
+    /// open quote is looked at once.
+    fn close(&mut self, s: &str, at: usize, end: usize, c: char) -> Option<bool> {
+        let single = match c {
+            '\u{201D}' => false,
+            '\u{2019}' => {
+                let letter = |c: Option<char>| {
+                    c.is_some_and(|c| c.is_alphabetic() && !script::is_chinese_or_japanese(c))
+                };
+                if letter(s[..at].chars().next_back()) && letter(s[end..].chars().next()) {
+                    return None;
+                }
+                true
+            }
+            _ => return None,
+        };
+        if *self.count(single) == 0 {
+            return None;
+        }
+        let i = self.stack.iter().rposition(|q| {
+            #[cfg(test)]
+            QUOTES_SEARCHED.with(|n| n.set(n.get() + 1));
+            q.0 == single
+        })?;
+        let cjk = self.stack.get(i)?.2;
+        let closed = self.stack.len().saturating_sub(i);
+        let singles = self.stack.drain(i..).filter(|q| q.0).count();
+        self.single = self.single.saturating_sub(singles);
+        self.double = self.double.saturating_sub(closed.saturating_sub(singles));
+        Some(cjk)
+    }
+
+    /// The open quotes from `start` on are in the CJK run starting there.
+    fn in_cjk_from(&mut self, start: usize) {
+        for q in self.stack.iter_mut().rev().take_while(|q| q.1 >= start) {
+            q.2 = true;
+        }
+    }
+}
+
 /// The length of `s` in UTF-16 units.
 fn utf16_len(s: &str) -> u32 {
     if s.is_ascii() {
@@ -1404,8 +1478,12 @@ impl AttributedText {
     /// CJK symbols an emoji selector makes emoji stay out of it. The
     /// quotes, dashes and ellipses a CJK font draws in its own forms
     /// ([`script::is_cjk_form_punctuation`]) go with the Chinese or Japanese
-    /// text next to them on either side, as CoreText's language ranges tag
-    /// them; between Latin letters (an apostrophe) they stay Latin.
+    /// text next to them on either side, so that a quotation of Chinese
+    /// text, and Chinese punctuation after Latin words, are set in the CJK
+    /// font; between Latin letters (an apostrophe) they stay Latin. A
+    /// closing `”` or `’` goes with the `“` or `‘` it closes, so the two
+    /// quotes of a pair take one font and size: `“config.json”` in Chinese
+    /// text is quoted in the CJK font on both sides.
     fn push_scripts(&mut self, s: &str, style: ResolvedTextStyle, cjk: Option<&CjkFont>) {
         let Some(cjk) = cjk.filter(|_| !s.is_ascii()) else {
             self.push_run(s, style);
@@ -1415,19 +1493,40 @@ impl AttributedText {
         // `punct`: where the punctuation ending a Latin run starts, which
         // joins the Chinese or Japanese text after it.
         let (mut run, mut at, mut in_cjk, mut punct) = (0, 0, false, None);
+        let mut quotes = OpenQuotes::default();
         while at < s.len() {
             let end = crate::text_edit::next_cluster(s, at);
             let first = s[at..].chars().next();
-            // `〽️`, `㊗️`: emoji with their selector, drawn by the emoji font.
-            if first.is_some_and(script::is_chinese_or_japanese)
-                && !is_emoji_presentation(&s[at..end])
-            {
+            let closed = first.and_then(|c| quotes.close(s, at, end, c));
+            if let Some(quote_cjk) = closed {
+                if quote_cjk && !in_cjk {
+                    let start = punct.take().unwrap_or(at);
+                    self.push_run(&s[run..start], style);
+                    (run, in_cjk) = (start, true);
+                    quotes.in_cjk_from(start);
+                } else if !quote_cjk && in_cjk {
+                    self.push_run(&s[run..at], set);
+                    (run, in_cjk) = (at, false);
+                } else if !quote_cjk {
+                    punct = None;
+                }
+            } else if first.is_some_and(|c| {
+                // `〽️`, `㊗️`: emoji with their selector, drawn by the emoji
+                // font. A lone character is none: no Chinese or Japanese
+                // character has emoji presentation.
+                script::is_chinese_or_japanese(c)
+                    && (end - at == c.len_utf8() || !is_emoji_presentation(&s[at..end]))
+            }) {
                 if !in_cjk {
                     let start = punct.take().unwrap_or(at);
                     self.push_run(&s[run..start], style);
                     (run, in_cjk) = (start, true);
+                    quotes.in_cjk_from(start);
                 }
             } else if first.is_some_and(script::is_cjk_form_punctuation) {
+                if let Some(c @ ('\u{201C}' | '\u{2018}')) = first {
+                    quotes.open(c == '\u{2018}', at, in_cjk);
+                }
                 if !in_cjk {
                     punct.get_or_insert(at);
                 }
@@ -3451,6 +3550,120 @@ mod tests {
             .map(|s| (s.start..s.end, s.style.font_size.0))
             .collect();
         assert_eq!(runs, [(0..4, 14.0), (4..5, 7.0)]);
+    }
+
+    /// The two quotes of a pair take one font and size, the opening one's;
+    /// an apostrophe between Latin letters closes nothing.
+    #[test]
+    fn a_closing_quote_goes_with_its_opening_one() {
+        let cjk = CjkFont {
+            family: None,
+            size_adjust: 0.5,
+            size_adjust_min: 0.0,
+        };
+        let runs = |s: &str| {
+            let mut t = AttributedText::default();
+            t.push_with_cjk(s, ResolvedTextStyle::default(), Some(&cjk));
+            t.spans
+                .iter()
+                .map(|s| (s.start..s.end, s.style.font_size.0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            runs("无法打开\u{201C}config.json\u{201D}"),
+            [(0..5, 7.0), (5..16, 14.0), (16..17, 7.0)]
+        );
+        assert_eq!(
+            runs("\u{201C}config\u{201D}中文"),
+            [(0..8, 14.0), (8..10, 7.0)]
+        );
+        assert_eq!(
+            runs("\u{201C}ok 中文\u{201D} ok"),
+            [(0..4, 14.0), (4..6, 7.0), (6..10, 14.0)]
+        );
+        assert_eq!(
+            runs("打开\u{2018}don\u{2019}t\u{2019}"),
+            [(0..3, 7.0), (3..8, 14.0), (8..9, 7.0)]
+        );
+        assert_eq!(runs("中文don\u{2019}t"), [(0..2, 7.0), (2..7, 14.0)]);
+        assert_eq!(
+            runs("他说\u{201C}she said \u{2018}好\u{2019}\u{201D}"),
+            [(0..3, 7.0), (3..12, 14.0), (12..16, 7.0)]
+        );
+    }
+
+    /// Quotes that pair badly keep the rule: a closing quote with none of
+    /// its kind open is punctuation like any other, one closing a quote
+    /// closes the quotes opened inside it too, and a `’` after a word
+    /// (`students’`) or before digits (`’90s`) inside a `‘` closes it, so
+    /// that one quote takes the other font.
+    #[test]
+    fn quotes_that_pair_badly() {
+        let cjk = CjkFont {
+            family: None,
+            size_adjust: 0.5,
+            size_adjust_min: 0.0,
+        };
+        let runs = |s: &str| {
+            let mut t = AttributedText::default();
+            t.push_with_cjk(s, ResolvedTextStyle::default(), Some(&cjk));
+            t.spans
+                .iter()
+                .map(|s| (s.start..s.end, s.style.font_size.0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(runs("中文\u{201D}abc"), [(0..3, 7.0), (3..6, 14.0)]);
+        assert_eq!(
+            runs("中\u{201C}a \u{2018}b\u{201D} c\u{2019}"),
+            [(0..2, 7.0), (2..6, 14.0), (6..7, 7.0), (7..10, 14.0)]
+        );
+        assert_eq!(
+            runs("打开\u{2018}the students\u{2019} books\u{2019}"),
+            [(0..3, 7.0), (3..15, 14.0), (15..16, 7.0), (16..23, 14.0)]
+        );
+        assert_eq!(
+            runs("打开\u{2018}the \u{2019}90s\u{2019}"),
+            [(0..3, 7.0), (3..7, 14.0), (7..8, 7.0), (8..12, 14.0)]
+        );
+    }
+
+    /// A closing quote with none of its kind open looks at no open quote,
+    /// and one that closes looks at each open quote once: pairing is linear
+    /// in the text, however many quotes stay open.
+    #[test]
+    fn pairing_quotes_looks_at_each_open_quote_once() {
+        let cjk = CjkFont {
+            family: None,
+            size_adjust: 0.5,
+            size_adjust_min: 0.0,
+        };
+        let n = 2000;
+        let texts = [
+            format!("中{}{}", "\u{2018}".repeat(n), "\u{201D}".repeat(n)),
+            format!("中\u{201C}{}{}", "\u{2018}".repeat(n), "\u{201D}".repeat(n)),
+            format!("中{}", "\u{2018}a\u{201D}".repeat(n)),
+        ];
+        for text in texts {
+            QUOTES_SEARCHED.with(|c| c.set(0));
+            let mut t = AttributedText::default();
+            t.push_with_cjk(&text, ResolvedTextStyle::default(), Some(&cjk));
+            let searched = QUOTES_SEARCHED.with(std::cell::Cell::get);
+            assert!(searched <= n + 1, "{searched} open quotes looked at");
+        }
+    }
+
+    /// Single characters skip the emoji check of Chinese and Japanese text,
+    /// which holds as long as none of them has emoji presentation.
+    #[test]
+    fn no_chinese_or_japanese_character_is_an_emoji_alone() {
+        let mut buf = [0; 4];
+        let emoji: Vec<char> = (0..=char::MAX as u32)
+            .filter_map(char::from_u32)
+            .filter(|&c| {
+                script::is_chinese_or_japanese(c) && is_emoji_presentation(c.encode_utf8(&mut buf))
+            })
+            .collect();
+        assert_eq!(emoji, Vec::<char>::new());
     }
 
     #[test]

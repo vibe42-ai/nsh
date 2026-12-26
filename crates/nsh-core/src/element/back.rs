@@ -1,6 +1,7 @@
-//! The Android back button for views ([`super::on_back_press`]; TS:
-//! `BackHandler.on("press", ...)`) and the back gesture's progress
-//! ([`super::on_back_progress`]; TS: `BackHandler.on("progress", ...)`).
+//! The Android back button and the desktops' back keys for views
+//! ([`super::on_back_press`]; TS: `BackHandler.on("press", ...)`) and the
+//! back gesture's progress ([`super::on_back_progress`]; TS:
+//! `BackHandler.on("progress", ...)`).
 //!
 //! The newest modal takes the button first, natively. Without one, the
 //! root's `BackPress` event comes when the app listens: the views'
@@ -9,6 +10,12 @@
 //! the innermost stack pops (or asks, with `popOnBack` false), else the app
 //! exits. The root listens while a listener of either side exists, so with
 //! none the platform goes back on the spot, as `Command::Back` would.
+//!
+//! A window of the app's own names itself in the event (its root node, a
+//! number): its back goes to the listeners added in it and to those added
+//! outside every window, as a key binding's scope is, and its
+//! `Command::Back` is sent on its root; the main window's and Android's,
+//! which name none, go to every listener.
 //!
 //! The root's `BackProgress` event comes while the app listens to it, for
 //! gestures that no modal takes: every listener hears every step, the
@@ -19,8 +26,17 @@ use std::{cell::RefCell, rc::Rc};
 
 use crate::BackProgressEvent;
 
-/// A back listener: whether it handled the press.
-pub(crate) type BackListener = Rc<dyn Fn() -> bool>;
+/// A back listener.
+#[derive(Clone)]
+pub(crate) struct BackListener {
+    /// Whether it handled the press.
+    pub(crate) handler: Rc<dyn Fn() -> bool>,
+    /// The dialog root of the window of the app's own whose tree added it;
+    /// `None` outside one (the window is then where its owner's component
+    /// shows: the app root's listeners are every window's).
+    pub(crate) window: Option<super::ElementRef>,
+    pub(crate) owner: super::Owner,
+}
 
 /// A listener of the back gesture's steps.
 pub(crate) type BackProgressListener = Rc<dyn Fn(&BackProgressEvent)>;

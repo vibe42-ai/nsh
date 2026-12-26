@@ -1195,25 +1195,30 @@ impl Nav {
     /// asks to close; without a modal the app's `onBackPress` hears it
     /// first when it listens (it sends `Command::Back` when no listener
     /// takes it), else the innermost stack pops. Whether something took it.
-    fn go_back(&mut self, surface: &Rc<Surface>) -> bool {
-        if self.newest_in(surface, ROOT_ID).is_none()
+    ///
+    /// In window `window` (the main one or one of the app's own): a window
+    /// of the app's own names itself to the app's listeners, which hear it
+    /// when added in it or outside every window (`Command::Back` then comes
+    /// on its root).
+    fn go_back_in(&mut self, surface: &Rc<Surface>, window: NodeId) -> bool {
+        if self.newest_in(surface, window).is_none()
             && surface.root.state().events.contains(EventKind::BackPress)
         {
-            surface.event(ROOT_ID, EventKind::BackPress, EventPayload::None);
+            let payload = if window == ROOT_ID {
+                EventPayload::None
+            } else {
+                EventPayload::Value(PayloadValue::Number(f64::from(window)))
+            };
+            surface.event(ROOT_ID, EventKind::BackPress, payload);
             return true;
         }
-        self.default_back(surface)
-    }
-
-    /// Going back as without the app's listeners (`Command::Back`): a
-    /// stack inside the newest modal pops, else the modal asks to close,
-    /// else the innermost stack pops. Whether something took it.
-    fn default_back(&mut self, surface: &Rc<Surface>) -> bool {
-        self.back_in(surface, ROOT_ID)
+        self.back_in(surface, window)
     }
 
     /// Going back in window `window` (the main one or one of the app's
-    /// own): its newest modal and its stacks only.
+    /// own) as without the app's listeners (`Command::Back`): a stack
+    /// inside the newest modal pops, else the modal asks to close, else the
+    /// innermost stack pops. Whether something took it.
     fn back_in(&mut self, surface: &Rc<Surface>, window: NodeId) -> bool {
         let newest = self.newest_in(surface, window);
         // A window of the app's own: only the stacks inside it.
@@ -1428,24 +1433,32 @@ pub(crate) fn in_focus_scope(surface: &Surface, view: &NshView) -> bool {
     scope.is_none_or(|scope| view == scope || view.is_ancestor(scope))
 }
 
-/// Goes back (the newest modal, the innermost stack or the app's
-/// `onBackPress`): whether something took it.
+/// Goes back in the main window (the newest modal, the app's
+/// `onBackPress` or the innermost stack): whether something took it.
 pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
-    match surface.nav.try_borrow_mut() {
-        Ok(mut nav) => nav.go_back(surface),
-        Err(_) => false,
-    }
+    go_back_in(surface, ROOT_ID)
 }
 
-/// `Command::Back`: goes back as without the app's listeners, once the
-/// batch being applied is in.
-pub(crate) fn default_back(surface: &Rc<Surface>) {
+/// `Command::Back` on `id` (the root of the window whose back the app's
+/// listeners heard): goes back there as without them, once the batch being
+/// applied is in; when nothing there does, a window with `closeOnEscape`
+/// closes.
+pub(crate) fn default_back(surface: &Rc<Surface>, id: NodeId) {
     let surface = Rc::downgrade(surface);
     glib::idle_add_local_once(move || {
-        if let Some(surface) = surface.upgrade()
-            && let Ok(mut nav) = surface.nav.try_borrow_mut()
-        {
-            nav.default_back(&surface);
+        let Some(surface) = surface.upgrade() else {
+            return;
+        };
+        // A window closed or hidden since.
+        if crate::window::root_view(&surface, id).is_none() || !crate::window::shows(&surface, id) {
+            return;
+        }
+        let went = match surface.nav.try_borrow_mut() {
+            Ok(mut nav) => nav.back_in(&surface, id),
+            Err(_) => return,
+        };
+        if !went {
+            crate::window::escape(&surface, id);
         }
     });
 }
@@ -1537,17 +1550,15 @@ fn focus_in_modal(surface: &Surface, window: NodeId, root: &gtk::Root) -> bool {
     })
 }
 
-/// Goes back in window `window` (the main one, with the app's
-/// `onBackPress`, or one of the app's own: its newest modal, else its
-/// innermost stack): whether something took it.
+/// Goes back in window `window` (the main one or one of the app's own: its
+/// newest modal, else the app's `onBackPress`, else its innermost stack,
+/// else its `closeOnEscape`): whether something took it.
 pub(crate) fn go_back_in(surface: &Rc<Surface>, window: NodeId) -> bool {
-    if window == ROOT_ID {
-        return go_back(surface);
-    }
-    match surface.nav.try_borrow_mut() {
-        Ok(mut nav) => nav.back_in(surface, window),
-        Err(_) => false,
-    }
+    let went = match surface.nav.try_borrow_mut() {
+        Ok(mut nav) => nav.go_back_in(surface, window),
+        Err(_) => return false,
+    };
+    went || crate::window::escape(surface, window)
 }
 
 /// A screen was pushed (`added`) or popped in `stack`.

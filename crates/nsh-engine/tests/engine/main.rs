@@ -85,6 +85,7 @@ mod storage;
 mod system;
 mod test_ui;
 mod theme;
+mod toast;
 mod ui_scale;
 mod url_scheme;
 mod websocket;

@@ -189,7 +189,7 @@ text("Bold Inter").font_family(INTER.family).font_weight(FontWeight::BOLD)
 
 完整的回退列表都会保留，与 `fontFamily` 一致（[回退列表](#回退列表)）；列表只包含通用无衬线/衬线字体族（`system-ui`、`sans-serif`、`serif`）时使用系统字体。字体也可以设置在容器上，内部的文字会继承它。
 
-CJK 字体画出的汉字常常比同字号的拉丁字体大。`font-cjk` 给系统字体、`font-sans` 或 `font-mono` 文字中的中文和日文字符（汉字、假名、注音及其标点，以及紧挨着它们的弯引号、破折号和省略号）单独指定字体，`cjk-size-adjust` 缩放它们，与 CSS 在 CJK `@font-face` 上设置 `size-adjust` 的效果一样：`"font-cjk": "'PingFang SC', 'Noto Sans CJK SC', sans-serif"`、`"cjk-size-adjust": "0.94"` 和 `"cjk-size-adjust-min": "11px"` 让它们按 `max(字号 × 0.94, min(字号, 11))` 绘制，旁边的拉丁文字保持原字号。韩文和自己设置了字体族的文字保持原字体与字号。只有文字元素参与：输入框的文字、占位文字以及 `Canvas` 绘制的文字保持各自的字体与字号。
+CJK 字体画出的汉字常常比同字号的拉丁字体大。`font-cjk` 给系统字体、`font-sans` 或 `font-mono` 文字中的中文和日文字符（汉字、假名、注音及其标点，以及紧挨着它们的弯引号、破折号和省略号；后引号跟随与它配对的前引号，所以中文里的 `“config.json”` 两侧引号都用 CJK 字体）单独指定字体，`cjk-size-adjust` 缩放它们，与 CSS 在 CJK `@font-face` 上设置 `size-adjust` 的效果一样：`"font-cjk": "'PingFang SC', 'Noto Sans CJK SC', sans-serif"`、`"cjk-size-adjust": "0.94"` 和 `"cjk-size-adjust-min": "11px"` 让它们按 `max(字号 × 0.94, min(字号, 11))` 绘制，旁边的拉丁文字保持原字号。韩文和自己设置了字体族的文字保持原字体与字号。只有文字元素参与：输入框的文字、占位文字以及 `Canvas` 绘制的文字保持各自的字体与字号。
 
 ```tsx tabs
 import { mount, View } from "nsh";

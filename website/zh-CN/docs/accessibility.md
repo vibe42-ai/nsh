@@ -364,7 +364,7 @@ view()
 |---|---|
 | `screenReaderEnabled()` | 是否有读屏在运行（响应式）：VoiceOver、TalkBack，以及 Windows 上设置了系统读屏标志的读屏（讲述人、NVDA、JAWS）。 |
 | `reduceMotion()` | 用户是否要求减少动态效果（响应式）。 |
-| `reduceTransparency()` | 用户是否要求降低透明度（响应式）：macOS 与 iOS 的“降低透明度”，Windows 关闭“透明效果”，Web 的 `prefers-reduced-transparency`。Android 没有对应的系统设置，与 Linux、终端一样恒为 `false`。 |
+| `reduceTransparency()` | 用户是否要求降低透明度（响应式）：macOS 与 iOS 的“降低透明度”，Windows 关闭“透明效果”，Web 的 `prefers-reduced-transparency`（目前只有基于 Chromium 的浏览器支持，其他浏览器中为 `false`）。Android 没有对应的系统设置，与 Linux、终端一样恒为 `false`。 |
 | `announce(message)` | 屏幕阅读器朗读 `message`。 |
 | `setAccessibilityFocus(ref)` | 把屏幕阅读器的焦点移到某个视图。 |
 

@@ -9983,14 +9983,19 @@ impl<M: TextEngine> Core<M> {
                 true
             }
             EventKind::BackPress if id == crate::ROOT_ID => {
-                // The main window's top overlay listening to it takes it
-                // first.
-                if self.overlay_cancel(crate::ROOT_ID, true) {
+                // A window of the app's own names itself; the main window
+                // and Android name none.
+                let window = match payload {
+                    EventPayload::Value(crate::PayloadValue::Number(window)) => *window as NodeId,
+                    _ => crate::ROOT_ID,
+                };
+                // That window's top overlay listening to it takes it first.
+                if self.overlay_cancel(window, true) {
                     return true;
                 }
                 let listeners = self.components.executor.back.borrow().newest_first();
                 for listener in listeners {
-                    if self.back_pressed(&listener) {
+                    if self.hears_back_of(&listener, window) && self.back_pressed(&listener) {
                         return true;
                     }
                 }
@@ -9999,8 +10004,9 @@ impl<M: TextEngine> Core<M> {
                 if self.components.js_back {
                     return false;
                 }
+                // The platform goes back in the window the press named.
                 let _ = self.apply_op(Op::Command {
-                    id: crate::ROOT_ID,
+                    id: window,
                     command: Command::Back,
                 });
                 true
@@ -10368,9 +10374,23 @@ impl<M: TextEngine> Core<M> {
         }
     }
 
+    /// Whether `listener` hears the back of `window`: every listener hears
+    /// the main window's; a window of the app's own's goes to the listeners
+    /// added in it and to the app root's, as a key binding's scope.
+    fn hears_back_of(&self, listener: &crate::element::BackListener, window: NodeId) -> bool {
+        if window == crate::ROOT_ID {
+            return true;
+        }
+        let added_in = match listener.window {
+            Some(element) => element.node(),
+            None => self.host_and_window_of_owner(listener.owner).1,
+        };
+        added_in.is_some_and(|w| w == crate::ROOT_ID || w == window)
+    }
+
     /// Runs a back listener: whether it handled the press.
     fn back_pressed(&mut self, listener: &crate::element::BackListener) -> bool {
-        let result = caught(|| listener());
+        let result = caught(|| (listener.handler)());
         self.apply_actions();
         result.unwrap_or_else(|message| {
             log::error!(target: "js", "a back press listener failed: {message}");

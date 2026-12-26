@@ -167,7 +167,7 @@ let Some(doc) = open_window(
 | 种类 | 用途 | 默认值 |
 |---|---|---|
 | `"normal"`（默认） | 文档窗口、第一个窗口 | 在任务栏中，会激活，可调整大小。 |
-| `"dialog"` | 设置、关于、确认 | 属于打开它的窗口并居中于其上；没有最小化和最大化；Escape 关闭；不在任务栏中。`modal: true` 让父窗口在它打开期间不接受输入。 |
+| `"dialog"` | 设置、关于、确认 | 属于打开它的窗口并居中于其上；没有最小化和最大化；Escape 等返回键会关闭它（`closeOnEscape`）；不在任务栏中。`modal: true` 让父窗口在它打开期间不接受输入。 |
 | `"panel"` | 检查器、调色板、工具窗口 | 浮在父窗口之上；没有最小化和最大化；不在任务栏中；不激活应用。 |
 | `"popup"` | 启动器、托盘弹出框、命令面板 | 没有边框；不可调整大小；Escape 和失去焦点会关闭它；浮在所有工作区之上；不在任务栏中。 |
 | `"overlay"` | HUD、字幕、标注、桌宠 | 透明，指针穿透（`pointerEvents: "none"`），从不获得焦点，位于 Dock 和任务栏之上，出现在所有工作区，没有阴影。需要 `windows` 权限的 `overlay`。 |
@@ -206,7 +206,7 @@ let Some(doc) = open_window(
 | | `focusable` | 它接受键盘焦点。 |
 | | `activate` | 它打开或显示时激活应用并获得焦点。在 macOS 上，弹出窗口像 Spotlight 一样只获得焦点，不激活应用。 |
 | 关闭 | `closeOnPress` | 按下关闭按钮或关闭快捷键时立即关闭（`true`，默认）；`false`：应用收到 `closePress`，由应用决定何时关闭（[关闭](#关闭)）。 |
-| | `closeOnEscape`、`closeOnBlur` | 按 Escape 或失去焦点时关闭。 |
+| | `closeOnEscape`、`closeOnBlur` | 没有被处理的返回键（Escape、Option/Alt+←、Cmd+[、鼠标后退键）或失去焦点时关闭。 |
 | 层级 | `level` | `"normal"`、`"floating"`（在普通窗口之上）、`"aboveDock"`（在 Dock 和任务栏之上）、`"desktopIcon"`（macOS 上位于所有空间的桌面图标层级，Windows 上移到 z 序底部）或 `"screenSaver"`（在 macOS 弹出菜单之上）。 |
 | | `taskbar` | 它在任务栏上有按钮（Windows）。 |
 | | `workspaces` | `"current"` 或 `"all"`：它出现在哪些工作区（macOS 的空间）。在 macOS 上，只有不激活应用的窗口（所有 `"popup"`，以及 `activate: false` 的 `"panel"` 或 `"overlay"`，二者默认如此）才会显示在其他应用的全屏空间里；`"normal"` 窗口和 `"dialog"` 只留在桌面的空间。 |
@@ -363,7 +363,7 @@ function Editor() {
 }
 ```
 
-`closeOnEscape` 和 `closeOnBlur` 以同样的方式关闭窗口，`reason` 为 `"escape"` 或 `"blur"`；父窗口关闭时，窗口随之关闭（`"parentClose"`）。
+`closeOnEscape` 和 `closeOnBlur` 以同样的方式关闭窗口，`reason` 为 `"escape"` 或 `"blur"`；父窗口关闭时，窗口随之关闭（`"parentClose"`）。和对话框的 `closeOnEscape` 一样，窗口的 `closeOnEscape` 对所有返回键生效：Escape、Option/Alt+←、Cmd+[ 和鼠标后退键，前提是窗口里没有谁处理这个按键（最新的对话框、[`BackHandler`](./nsh-mobile.md#backhandler) 监听器、窗口里的栈）。在窗口里添加的监听器返回 `true` 就能让窗口对这些按键都保持打开；用 [`keymap`](./nsh.md#keymap) 绑定 `"escape"` 或 `"alt+left"` 则会在窗口收到之前先拿走这个按键。
 
 ### 应用宿主与第一个窗口
 

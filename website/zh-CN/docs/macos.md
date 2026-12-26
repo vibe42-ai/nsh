@@ -328,7 +328,7 @@ VoiceOver 和 UI 自动化工具将 `Table` 和 `Grid` 读取为 `AXTable`，将
 实现 `NSTextInputClient` 的自定义原生输入控件也遵循这一规则；组字结束后，快捷键恢复正常。
 
 快捷键在任何键盘布局下都可用（在西里尔或希腊字母布局下，Cmd+C 是美式布局中输入 C 的那个键）。确认输入法组字（中文、日文等）的
-Return 不会提交。`onKeyPress` 报告的内容与 React Native 一致：输入的文本、`"Enter"`、`"Backspace"` 以及 `"Escape"`；该回调仅用于通知，不会阻止 `closeOnEscape` 关闭窗口（如需先拦截 Escape，请使用 [`keymap`](../modules/nsh.md#keymap)）。
+Return 不会提交。`onKeyPress` 报告的内容与 React Native 一致：输入的文本、`"Enter"`、`"Backspace"` 以及 `"Escape"`；该回调仅用于通知，不会阻止 `closeOnEscape` 关闭窗口（如需先拦截 Escape，请使用 [`keymap`](../modules/nsh.md#keymap)；窗口的 `closeOnEscape` 在 Option+←、Cmd+[ 和鼠标后退键上同样会关闭窗口，在窗口里添加的 [`BackHandler`](../modules/nsh-mobile.md#backhandler) 监听器返回 `true` 即可拦下）。
 
 不支持或有所不同：
 

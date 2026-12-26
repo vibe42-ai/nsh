@@ -285,7 +285,7 @@ fn Note() -> impl IntoElement {
 
 ## BackHandler
 
-在 Android 上可用；在 iOS 上，它的监听器会被保留但不会被调用，`exitApp()` 立即返回。
+在 Android 上可用，也接收桌面的返回键（见 [Android 返回键](../docs/navigation.md#android-返回键)）：在 `<Window>` 里添加的监听器接收这个窗口的返回键，在所有窗口之外添加的监听器接收每个窗口的。在 iOS 上，它的监听器会被保留但不会被调用，`exitApp()` 立即返回。
 
 ```ts
 const BackHandler: {
