@@ -2739,7 +2739,7 @@ fn app_font_config(files: &[PathBuf]) -> Result<FontConfig, String> {
         // SAFETY: the config is ours alone until it is shared below, and
         // the nul-terminated path outlives this synchronous call.
         if unsafe { fontconfig::FcConfigAppFontAddFile(config.0, path.as_ptr()) } == 0 {
-            return Err(format!("Fontconfig could not read {}", file.display()));
+            return Err("Fontconfig could not read an app font".to_owned());
         }
     }
     let mut shared = APP_FONT_CONFIG.lock().unwrap_or_else(|e| e.into_inner());

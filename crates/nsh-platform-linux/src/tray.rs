@@ -520,7 +520,11 @@ impl Symbolic {
         match written {
             Ok(()) => Some(icon),
             Err(e) => {
-                log::warn!("nsh: cannot write the tray's symbolic icon: {e}");
+                log::warn!(
+                    "nsh: cannot write the tray's symbolic icon: {:?} (errno {:?})",
+                    e.kind(),
+                    e.raw_os_error()
+                );
                 None
             }
         }

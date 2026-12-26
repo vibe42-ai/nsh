@@ -202,8 +202,8 @@ fn prepare() -> Result<(), String> {
 
 /// [`prepare`] for a page of a view already made, which has no error to give.
 fn prepare_load() {
-    if let Err(err) = prepare() {
-        log::warn!("WebKitGTK could not be prepared for a page: {err}");
+    if prepare().is_err() {
+        log::warn!("WebKitGTK could not be prepared for a page");
     }
 }
 

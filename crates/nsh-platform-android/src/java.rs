@@ -290,19 +290,28 @@ pub(crate) fn init(vm: JavaVM) -> jni::errors::Result<()> {
     Ok(())
 }
 
+/// A JNI failure's category or status code, without exception or argument text.
+pub(crate) fn jni_error_kind(err: &jni::errors::Error) -> String {
+    match err {
+        jni::errors::Error::JavaException => "java exception".to_owned(),
+        jni::errors::Error::JniCall(code) => code.to_string(),
+        _ => "jni call failed".to_owned(),
+    }
+}
+
 /// Runs `f` with the JNI env of the current thread (attaching it for good:
 /// the engine thread calls into Java all the time), inside a local frame so
 /// local references never pile up on long-lived native threads.
 pub(crate) fn with_env<R: Default>(f: impl FnOnce(&mut JNIEnv<'_>) -> jni::errors::Result<R>) -> R {
     try_with_env(f).unwrap_or_else(|err| {
-        log::error!("JNI call failed: {err}");
+        log::error!("JNI call failed: {}", jni_error_kind(&err));
         R::default()
     })
 }
 
 /// Runs `f` with the current thread's JNI env (attaching the thread to the
 /// VM for good), inside a local frame: its result, or why it failed. A
-/// Java exception is described to the log and cleared, so later calls work.
+/// Java exception is cleared without logging its message or stack.
 pub(crate) fn try_with_env<R>(
     f: impl FnOnce(&mut JNIEnv<'_>) -> jni::errors::Result<R>,
 ) -> jni::errors::Result<R> {
@@ -312,7 +321,6 @@ pub(crate) fn try_with_env<R>(
     // Whatever `f` returned: a call that failed and was mapped to `Ok` by
     // the caller still leaves its exception pending on this thread.
     if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_describe();
         let _ = env.exception_clear();
     }
     result

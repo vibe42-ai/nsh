@@ -823,7 +823,7 @@ fn certificate_failed(
         if !accepted {
             shared.excepted.borrow_mut().take();
             shared.request.borrow_mut().take();
-            let message = format!("the server's certificate for {url} does not verify");
+            let message = "the server's certificate does not verify".into();
             shared.emit(EventKind::Error, || webview::certificate_refused(message));
             return true;
         }
@@ -1391,7 +1391,10 @@ fn session(app_id: &str) -> Result<NetworkSession, String> {
     shared_session(app_id, || {
         let (data, cache) = folders(app_id);
         if let Err(err) = std::fs::create_dir_all(&data) {
-            log::warn!("web view: cannot create {}: {err}", data.display());
+            log::warn!(
+                "web view: cannot create the data directory: {:?}",
+                err.kind()
+            );
         }
         let session = NetworkSession::new(data.to_str(), cache.to_str())?;
         // Cookies outlive the app, as other website data does.

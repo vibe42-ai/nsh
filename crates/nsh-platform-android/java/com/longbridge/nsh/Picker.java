@@ -88,7 +88,7 @@ final class Picker {
         if (request.export != null) {
             java.io.File file = new java.io.File(request.export);
             if (!file.isFile()) {
-                answerNothing(request, "no file at " + request.export);
+                answerNothing(request, "export source is not a file");
                 return;
             }
             intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -294,19 +294,27 @@ final class Picker {
                 for (int n; (n = in.read(buffer)) != -1; ) out.write(buffer, 0, n);
                 written.add(from.getAbsolutePath());
             } catch (Exception e) {
-                Log.w(TAG, "cannot write the document", e);
-                error = "cannot write the document: " + e.getMessage();
+                error = "cannot write the document: " + fileErrorKind(e);
+                Log.w(TAG, error + " (" + e.getClass().getSimpleName() + ")");
             }
             if (error != null) {
                 written.clear();
                 try {
                     android.provider.DocumentsContract.deleteDocument(resolver, to);
                 } catch (Exception e) {
-                    Log.w(TAG, "cannot take the document back", e);
+                    Log.w(TAG, "cannot take the document back: " + fileErrorKind(e));
                 }
             }
         }
         if (request != null) answerPaths(request, written, error);
+    }
+
+    /** A copy failure's category, never its message (which can carry a document URI or path). */
+    private static String fileErrorKind(Exception e) {
+        if (e instanceof SecurityException) return "permission denied";
+        if (e instanceof java.io.FileNotFoundException) return "file not found";
+        if (e instanceof java.io.IOException) return "io error";
+        return "unexpected error";
     }
 
     /** A stream that replaces what is in the document (one the user chose to overwrite may be longer). */
@@ -318,7 +326,7 @@ final class Picker {
             // A provider that knows only plain writing.
             out = resolver.openOutputStream(to, "w");
         }
-        if (out == null) throw new java.io.IOException("no stream for " + to);
+        if (out == null) throw new java.io.IOException("no output stream for document");
         return out;
     }
 
@@ -345,8 +353,8 @@ final class Picker {
             answerPaths(request, paths, null);
         } catch (Exception e) {
             if (directory != null) deleteCopy(directory);
-            Log.w(TAG, "cannot copy picked paths", e);
-            answerPaths(request, new ArrayList<>(), "cannot copy picked paths: " + e.getMessage());
+            Log.w(TAG, "cannot copy picked paths: " + fileErrorKind(e));
+            answerPaths(request, new ArrayList<>(), "cannot copy picked paths: " + fileErrorKind(e));
         }
     }
 
@@ -380,7 +388,7 @@ final class Picker {
     private static void deleteCopy(java.io.File file) {
         java.io.File[] children = file.listFiles();
         if (children != null) for (java.io.File child : children) deleteCopy(child);
-        if (!file.delete()) Log.w(TAG, "cannot remove failed picker copy: " + file);
+        if (!file.delete()) Log.w(TAG, "cannot remove failed picker copy");
     }
 
     /** One picked image, read as it is. */
@@ -489,7 +497,7 @@ final class Picker {
         String name = displayName(resolver, uri);
         String type = resolver.getType(uri);
         android.content.res.AssetFileDescriptor source = resolver.openAssetFileDescriptor(uri, "r");
-        if (source == null) throw new java.io.FileNotFoundException("no file for " + uri);
+        if (source == null) throw new java.io.FileNotFoundException("no asset descriptor");
         return new Opened(name, type != null ? type.toLowerCase(java.util.Locale.ROOT) : "", source);
     }
 
@@ -500,7 +508,7 @@ final class Picker {
             try {
                 files.add(open(resolver, uri));
             } catch (Exception e) {
-                Log.w(TAG, "cannot open a picked file", e);
+                Log.w(TAG, "cannot open a picked file: " + fileErrorKind(e));
             }
         }
         return files;

@@ -18,7 +18,7 @@ use nsh_engine::Bundle;
 
 use crate::{
     host::{Host, host},
-    java::try_with_env,
+    java::{jni_error_kind, try_with_env},
 };
 
 type Launch =
@@ -82,7 +82,7 @@ pub fn replace_app(
         .map(|_| ())
     });
     if let Err(err) = asked {
-        log::error!("cannot replace the app: {err}");
+        log::error!("cannot replace the app: {}", jni_error_kind(&err));
         // SAFETY: Java did not get the replacement.
         drop(unsafe { Box::from_raw(replacement as *mut Replacement) });
     }
@@ -107,7 +107,10 @@ pub(crate) fn launch(env: &mut JNIEnv<'_>, app: &Arc<Host>, shipped: &Bundle) ->
     match use_assets(env, app, Some(&assets)) {
         Ok(()) => Some(bundle),
         Err(err) => {
-            log::error!("cannot set the package's assets, running the app's own: {err}");
+            log::error!(
+                "cannot set the package's assets, running the app's own: {}",
+                jni_error_kind(&err)
+            );
             None
         }
     }
@@ -151,7 +154,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_replaceNow(
     } = *replacement;
     app.stop_app();
     if let Err(err) = use_assets(&mut env, app, asset_dir.as_ref()) {
-        log::error!("cannot set the app's assets: {err}");
+        log::error!("cannot set the app's assets: {}", jni_error_kind(&err));
     }
     on_start();
     app.load(bundle);

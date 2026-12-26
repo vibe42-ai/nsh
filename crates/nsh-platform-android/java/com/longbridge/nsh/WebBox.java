@@ -311,7 +311,7 @@ final class WebBox extends WidgetBox {
             if (!sameDocument(url, page)) return;
             certificateRefused = true;
             mounter.eventMap(id, Native.ERROR, new String[] {"message", "code", "url"},
-                    new Object[] {"the server's certificate for " + url + " does not verify",
+                    new Object[] {"the server's certificate does not verify",
                             "ERR_NSH_WEBVIEW_CERTIFICATE", url});
         }
 

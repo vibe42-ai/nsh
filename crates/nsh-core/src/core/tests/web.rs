@@ -788,6 +788,20 @@ fn allow_certificate_errors_reaches_the_web_view() {
     let (origins, denied) = excepted(&["https://localhost:8443"]);
     assert!(origins.covering(page, page).is_some());
     assert!(denied.is_empty(), "{denied:?}");
+    for invalid in [
+        "https://example.org/?marker=private-input",
+        "http://private-input.example.org",
+        "https://private-input.example.org",
+    ] {
+        let (origins, denied) = excepted(&["https://localhost:8443", invalid]);
+        assert!(origins.is_empty());
+        assert!(
+            denied
+                .iter()
+                .any(|m| m.starts_with("`allowCertificateErrors`"))
+        );
+        assert!(denied.iter().all(|m| !m.contains("private-input")));
+    }
     let (origins, denied) = excepted(&["https://localhost:8443", "https://example.com"]);
     assert!(origins.is_empty());
     assert!(

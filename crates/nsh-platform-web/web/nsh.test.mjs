@@ -11408,6 +11408,21 @@ test("an app's keyframes are a rule as long as a class plays them", () => {
   const rules = () => (CLASSES.sheets["nsh-keyframes"]?.cssRules ?? []).map((rule) => rule.text);
   const fade = ["nsh-kfade", "0%{opacity:1;}100%{opacity:0;}"], turn = ["nsh-kturn", "100%{transform:rotate(1rad);}"];
   try {
+    const warn = console.warn, insert = Sheet.prototype.insertRule;
+    const warnings = [];
+    try {
+      console.warn = (...args) => warnings.push(args);
+      Sheet.prototype.insertRule = function(text, i) {
+        if (text.startsWith("@keyframes")) throw new SyntaxError(`invalid: ${text}`);
+        return insert.call(this, text, i);
+      };
+      player.apply([["css", "i9", "animation-name:nsh-kbad;", "nsh-kbad", "private-input"]]);
+      assert.deepEqual(warnings, [["[nsh] could not insert the keyframes rule"]]);
+      assert.deepEqual(rules(), []);
+    } finally {
+      Sheet.prototype.insertRule = insert;
+      console.warn = warn;
+    }
     // Two classes that play the same frames share the rule.
     player.apply([["css", "nsh-0000fade", "animation-name:nsh-kfade;", ...fade], ["css", "i9", "animation-name:nsh-kfade;", ...fade]]);
     const [rule] = CLASSES.sheets["nsh-keyframes"].cssRules;

@@ -680,7 +680,7 @@ public class NshView extends FrameLayout {
                     main);
         } catch (IllegalArgumentException | OutOfMemoryError e) {
             // The window has no surface now, or there is no room for one.
-            android.util.Log.w("nsh", "no picture of the app that is replaced: " + e);
+            android.util.Log.w("nsh", "no picture of the app that is replaced: " + e.getClass().getSimpleName());
             then.run();
         }
     }

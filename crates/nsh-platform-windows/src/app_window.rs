@@ -613,7 +613,9 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
             composed,
         ) {
             Ok(hwnd) => hwnd,
-            Err(err) => return log::error!("window: cannot create a window: {err}"),
+            Err(err) => {
+                return log::error!("window: cannot create a window: {:#010x}", err.code().0);
+            }
         },
     };
     let composition = if let Some(kept) = &adopted {
@@ -622,7 +624,10 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         match crate::compose::Composition::new(hwnd) {
             Ok(c) => Some(c),
             Err(err) => {
-                log::warn!("window: no composition, the window is opaque: {err}");
+                log::warn!(
+                    "window: no composition, the window is opaque: {:#010x}",
+                    err.code().0
+                );
                 None
             }
         }

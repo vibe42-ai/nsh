@@ -241,8 +241,8 @@ impl<M: TextEngine> Core<M> {
             Prop::Native(NativeProp::AllowCertificateErrors(Some(origins))) => {
                 match crate::access::LoopbackOrigins::parse(&origins) {
                     Ok(_) => Prop::Native(NativeProp::AllowCertificateErrors(Some(origins))),
-                    Err(e) => {
-                        self.deny(format!("`allowCertificateErrors`: {e}"));
+                    Err(reason) => {
+                        self.deny(format!("`allowCertificateErrors`: {reason}"));
                         Prop::Native(NativeProp::AllowCertificateErrors(None))
                     }
                 }

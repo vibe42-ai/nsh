@@ -62,7 +62,7 @@ pub(crate) fn touched(surface: &Surface) {
     }
     match listen(surface, root) {
         Ok(pane) => *keyboard.pane.borrow_mut() = Some((root, pane)),
-        Err(e) => log::debug!("no touch keyboard events: {e}"),
+        Err(e) => log::debug!("no touch keyboard events: {:#010x}", e.code().0),
     }
 }
 

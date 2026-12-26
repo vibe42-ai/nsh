@@ -996,8 +996,8 @@ function playKeyframes(name, frames) {
       try {
         const at = sheet.insertRule(`@keyframes ${key}{${text}}`, sheet.cssRules.length);
         entry = { sheet, rule: sheet.cssRules[at], users: 0 };
-      } catch (err) {
-        console.warn("[nsh] keyframes not accepted:", text, err);
+      } catch {
+        console.warn("[nsh] could not insert the keyframes rule");
         continue;
       }
       CLASSES.keyframes.set(key, entry);

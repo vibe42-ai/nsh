@@ -1227,7 +1227,7 @@ impl WebOrigin {
     /// nothing else: no user info, no path but `/`, no query or fragment,
     /// an ASCII host (IDNA hosts are written in punycode) and no wildcard.
     pub fn parse(origin: &str) -> Result<Self, String> {
-        let refused = |why: &str| Err(format!("`{origin}` is not an origin: {why}"));
+        let refused = |why: &str| Err(format!("invalid origin: {why}"));
         let Some((scheme, rest)) = origin.split_once("://") else {
             return refused("it is not `http://host` or `https://host`");
         };
@@ -1359,12 +1359,10 @@ impl LoopbackOrigins {
         let read = |origin: &str| {
             let read = WebOrigin::parse(origin)?;
             if read.scheme != "https" {
-                return Err(format!("`{origin}` is not https: it has no certificate"));
+                return Err("certificate exceptions require https".into());
             }
             if !is_loopback(&read.host) {
-                return Err(format!(
-                    "`{origin}` is not on this device: only `localhost`, `127.0.0.0/8` and `[::1]` are"
-                ));
+                return Err("certificate exceptions require a loopback host".into());
             }
             Ok(read)
         };

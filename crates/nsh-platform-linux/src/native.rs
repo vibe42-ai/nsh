@@ -412,8 +412,8 @@ pub(crate) fn props(surface: &Rc<Surface>, view: &NshView, props: &NativeProps) 
                         *slot = Some(web);
                     }
                 }
-                Err(err) => {
-                    log::error!(target: "js", "web view: {err}");
+                Err(_) => {
+                    log::error!(target: "js", "web view: WebKitGTK initialization failed");
                     let host = web_placeholder(view);
                     surface.native.hosts.borrow_mut().insert(view.id(), host);
                     surface.event(
@@ -422,7 +422,10 @@ pub(crate) fn props(surface: &Rc<Surface>, view: &NshView, props: &NativeProps) 
                         EventPayload::Map(vec![
                             (
                                 "message",
-                                PayloadValue::Str(format!("WebView is not available: {err}")),
+                                PayloadValue::Str(
+                                    "WebView is not available: WebKitGTK initialization failed"
+                                        .into(),
+                                ),
                             ),
                             (
                                 "code",

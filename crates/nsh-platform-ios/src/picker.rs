@@ -269,11 +269,11 @@ impl DocumentDelegate {
     }
 
     /// Answers for a picker that could not be shown.
-    fn refuse(&self, error: &str) {
+    fn refuse(&self) {
         let state = self.ivars();
-        log::warn!("{error}");
+        log::warn!("{}", NOT_SHOWN);
         if state.paths {
-            answer_paths(&state.control, state.id, Vec::new(), Some(error));
+            answer_paths(&state.control, state.id, Vec::new(), Some(NOT_SHOWN));
         } else {
             answer(&state.control, state.id, Vec::new());
         }
@@ -420,11 +420,7 @@ unsafe fn present_documents(
         delegate
     };
     SHOWN_DOCUMENTS.with_borrow_mut(|shown| shown.push(delegate.clone()));
-    crate::presenting::present_settled(
-        view.retain(),
-        picker,
-        Box::new(move || delegate.refuse(NOT_SHOWN)),
-    );
+    crate::presenting::present_settled(view.retain(), picker, Box::new(move || delegate.refuse()));
 }
 
 /// Shows the document picker over `view`'s window for file request `id`, for
@@ -437,8 +433,12 @@ pub(crate) fn export_path(
     control: &EngineControl,
 ) {
     if !path.is_file() {
-        let error = format!("`{}` is no file", path.display());
-        return answer_paths(control, id, Vec::new(), Some(&error));
+        return answer_paths(
+            control,
+            id,
+            Vec::new(),
+            Some("the export source is not a file"),
+        );
     }
     let Some(picker_class) = class(c"UIDocumentPickerViewController") else {
         return answer_paths(control, id, Vec::new(), Some(NOT_SHOWN));
