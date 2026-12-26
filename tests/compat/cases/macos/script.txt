@@ -247,8 +247,16 @@ tap id:interactive-on
 style id:material-surface glassEffect regular interactive
 tap id:interactive-off
 style id:material-surface glassEffect regular
+# A dialog's backdrop takes `macos` props too: a plain blur by its radius.
+tap id:scrim-open
+expect Close scrim
+prop id:plain-scrim macos.backdrop material=plain
+style id:plain-scrim backdropFilter blur(4)
+tap id:scrim-close
+absent Close scrim
 covers [props] macos
 covers [props] macos.backdrop
+covers [props] Dialog.backdropMacos
 covers [styles] glassTintColor
 # application-refused
 tap id:case-application-refused

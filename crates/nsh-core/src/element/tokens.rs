@@ -1,7 +1,9 @@
 //! Design tokens: colors with a light and a dark value, numbers and font
 //! families, by name (`muted-foreground`, `radius`, `font-sans`). The core
 //! gives no name a meaning but `font-sans`, the app's default font (as
-//! Tailwind's `--font-sans` is a page's), and has none of its own: a UI set
+//! Tailwind's `--font-sans` is a page's), `font-mono`, and the font and size
+//! of Chinese and Japanese characters (`font-cjk`, `cjk-size-adjust`), and
+//! has none of its own: a UI set
 //! brings them (`nsh-base`'s theme, through
 //! [`super::Registry::tokens_from`]), an app sets its own, an embedding app
 //! its own over those ([`crate::Core::set_host_tokens`]).
@@ -24,6 +26,22 @@ pub const FONT_SANS: &str = "font-sans";
 
 /// The monospaced font family's token: Tailwind's `--font-mono`.
 pub const FONT_MONO: &str = "font-mono";
+
+/// The token of the font family Chinese and Japanese characters are drawn
+/// in, in their own runs, where text is set in the system's font or the
+/// tokens' `font-sans` or `font-mono`; a text in a family of its own keeps
+/// it (Hangul always does). The family a CJK `@font-face` with a
+/// `size-adjust` gives a page.
+pub const FONT_CJK: &str = "font-cjk";
+
+/// The token of the factor of the font size of the characters `font-cjk`
+/// sets apart (a number, `0.94`): CSS's `size-adjust`. They are set at
+/// `max(size × factor, min(size, cjk-size-adjust-min))`.
+pub const CJK_SIZE_ADJUST: &str = "cjk-size-adjust";
+
+/// The token of the font size `cjk-size-adjust` takes no smaller text
+/// below (a length, `11px`); none by default.
+pub const CJK_SIZE_ADJUST_MIN: &str = "cjk-size-adjust-min";
 
 /// Design tokens by name: colors with a value per appearance, numbers and
 /// font families. The default has none.

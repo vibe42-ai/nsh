@@ -1,6 +1,9 @@
 use std::{ptr::NonNull, sync::OnceLock};
 
-use nsh_core::{FamilyName, ResolvedTextStyle, TextAlign};
+use nsh_core::{
+    FamilyName, ResolvedTextStyle, TextAlign,
+    script::{is_cjk, is_cjk_form_punctuation},
+};
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFIndex, CFMutableAttributedString, CFRange, CFRetained,
     CFString, CFType, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize,
@@ -1954,42 +1957,6 @@ pub fn language_ranges(text: &str, language: &str) -> Vec<std::ops::Range<usize>
         }
     }
     ranges
-}
-
-/// Characters of the scripts whose glyphs or line breaking follow the
-/// language: Han, kana, Hangul and Bopomofo, with the CJK punctuation,
-/// fullwidth forms and the ideographic variation selectors.
-fn is_cjk(c: char) -> bool {
-    matches!(c as u32,
-        0x1100..=0x11FF // Hangul Jamo
-        | 0x2150..=0x218F // number forms (Ⅳ, ⅓): from the CJK fallback font
-        | 0x2460..=0x24FF // enclosed alphanumerics (①)
-        | 0x2500..=0x259F // box drawing and blocks
-        | 0x2E80..=0x2FDF // CJK radicals, Kangxi radicals
-        | 0x2FF0..=0x303F // ideographic description, CJK symbols and punctuation
-        | 0x3040..=0x33FF // kana, Bopomofo, Hangul compatibility, Kanbun, strokes, enclosed, compatibility
-        | 0x3400..=0x4DBF // Han extension A
-        | 0x4E00..=0x9FFF // Han
-        | 0xA960..=0xA97F // Hangul Jamo extended A
-        | 0xAC00..=0xD7FF // Hangul syllables, Jamo extended B
-        | 0xF900..=0xFAFF // Han compatibility
-        | 0xFE10..=0xFE1F // vertical forms
-        | 0xFE30..=0xFE4F // CJK compatibility forms
-        | 0xFF00..=0xFFEF // halfwidth and fullwidth forms
-        | 0x1AFF0..=0x1AFFF // kana extended B
-        | 0x1B000..=0x1B16F // kana supplement and extended
-        | 0x1F200..=0x1F2FF // enclosed ideographic supplement
-        | 0x20000..=0x3FFFF // Han supplementary planes
-        | 0xE0100..=0xE01EF // ideographic variation selectors
-    )
-}
-
-/// Punctuation whose glyph a CJK font draws differently from a Latin one:
-/// quotes, dashes, the ellipsis and the middle dot.
-fn is_cjk_form_punctuation(c: char) -> bool {
-    matches!(c as u32,
-        0x00B7 | 0x2014..=0x2016 | 0x2018..=0x201F | 0x2025..=0x2027 | 0x2030 | 0x2032..=0x2033 | 0x203B
-    )
 }
 
 /// Combining marks, variation selectors and joiners: they shape with the

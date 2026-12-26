@@ -34,6 +34,7 @@ use objc2::{
     DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Allocated, Retained},
     runtime::{AnyClass, AnyObject},
+    sel,
 };
 use objc2_app_kit::{
     NSColor, NSResponder, NSUserInterfaceItemIdentification as _, NSView,
@@ -208,8 +209,12 @@ define_class!(
     ///
     /// AppKit gives no way to say that, so it edits the layers the material
     /// is made of, each time AppKit may have made them again, through
-    /// public `CALayer` API (`filters`, key-value coding). Where they are
-    /// not what this expects the view stays the plain material.
+    /// public `CALayer` API (`filters`, key-value coding): a backdrop layer
+    /// keeps its `CAFilter` named `gaussianBlur` alone, at the view's radius,
+    /// and the material's other layers are hidden ([`strip_material`]). The
+    /// filters are checked by class and `respondsToSelector:` before any
+    /// message; where no backdrop layer has such a filter nothing is edited
+    /// and the view draws its material as AppKit made it.
     #[unsafe(super(NSVisualEffectView, NSView))]
     #[thread_kind = MainThreadOnly]
     #[ivars = Cell<f32>]
@@ -358,48 +363,97 @@ impl GlassBackdrop {
 }
 
 /// Leaves of a material's layers nothing but the blur of `radius`: the
-/// backdrop layer's Gaussian blur alone, its fill and tints hidden.
+/// backdrop layers' Gaussian blur alone, the fill and tints hidden. Only
+/// where a backdrop layer has a `gaussianBlur` [`blur_filters`]: otherwise
+/// nothing changes, and the material stays as AppKit made it.
 fn strip_material(layer: &CALayer, radius: f32) {
-    // SAFETY: reading the sublayers on the main thread, which is all this does.
+    let mut blurs = Vec::new();
+    find_blurs(layer, &mut blurs);
+    if blurs.is_empty() {
+        return;
+    }
+    let value = NSNumber::new_f32(radius);
+    for (backdrop, kept) in blurs {
+        // SAFETY: `CAFilter`s named `gaussianBlur` ([`blur_filters`]), back on
+        // their layer, then their radius by the key path Core Animation
+        // documents for named filters; a `CAFilter` takes its inputs by key.
+        unsafe {
+            backdrop.setFilters(Some(&NSArray::from_retained_slice(&kept)));
+            let _: () = msg_send![
+                &*backdrop,
+                setValue: &*value,
+                forKeyPath: ns_string!("filters.gaussianBlur.inputRadius")
+            ];
+        }
+    }
+    hide_fills(layer);
+}
+
+/// Whether `layer` is one of Core Animation's backdrop layers.
+fn is_backdrop_layer(layer: &CALayer) -> bool {
+    layer
+        .class()
+        .name()
+        .to_str()
+        .is_ok_and(|n| n.contains("Backdrop"))
+}
+
+/// The backdrop layers under `layer` with their [`blur_filters`].
+fn find_blurs(layer: &CALayer, out: &mut Vec<(Retained<CALayer>, Vec<Retained<AnyObject>>)>) {
+    // SAFETY: reading the sublayers on the main thread.
     let Some(subs) = (unsafe { layer.sublayers() }) else {
         return;
     };
     for sub in subs.iter() {
-        let backdrop = sub
-            .class()
-            .name()
-            .to_str()
-            .is_ok_and(|n| n.contains("Backdrop"));
-        if backdrop {
-            let gaussian = ns_string!("gaussianBlur");
-            // A backdrop layer's `filters` are `CAFilter`s, which have a name.
-            let kept: Vec<Retained<AnyObject>> = sub
-                .filters()
-                .map(|f| f.to_vec())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|f| {
-                    // SAFETY: `CAFilter`'s `name`, an `NSString`.
-                    let name: Option<Retained<NSString>> = unsafe { msg_send![&**f, name] };
-                    name.is_some_and(|n| &*n == gaussian)
-                })
-                .collect();
-            if kept.is_empty() {
-                continue;
+        if is_backdrop_layer(&sub) {
+            let kept = blur_filters(&sub);
+            if !kept.is_empty() {
+                out.push((sub, kept));
             }
-            // SAFETY: those filters, back on their layer, then their radius
-            // by the key path Core Animation documents for named filters.
-            unsafe {
-                sub.setFilters(Some(&NSArray::from_retained_slice(&kept)));
-                let value = NSNumber::new_f32(radius);
-                let _: () = msg_send![
-                    &*sub,
-                    setValue: &*value,
-                    forKeyPath: ns_string!("filters.gaussianBlur.inputRadius")
-                ];
-            }
-        } else if unsafe { sub.sublayers() }.is_some_and(|l| l.count() > 0) {
-            strip_material(&sub, radius);
+        } else {
+            find_blurs(&sub, out);
+        }
+    }
+}
+
+/// The filters of a backdrop layer that are `CAFilter`s named
+/// `gaussianBlur`; none when any filter is something else this does not
+/// know to have a name, which is never sent a message.
+fn blur_filters(layer: &CALayer) -> Vec<Retained<AnyObject>> {
+    let filters = layer.filters().map(|f| f.to_vec()).unwrap_or_default();
+    let ca_filter = AnyClass::get(c"CAFilter");
+    let mut kept = Vec::new();
+    for filter in filters {
+        let class = filter.class();
+        let is_ca_filter = ca_filter.is_some_and(|ca| {
+            std::iter::successors(Some(class), |c| c.superclass()).any(|c| std::ptr::eq(c, ca))
+        });
+        if !is_ca_filter || !class.responds_to(sel!(name)) {
+            return Vec::new();
+        }
+        // SAFETY: a `CAFilter`'s `name`, an `NSString`, which it responds to.
+        let name: Option<Retained<NSString>> = unsafe { msg_send![&*filter, name] };
+        if name.is_some_and(|n| &*n == ns_string!("gaussianBlur")) {
+            kept.push(filter);
+        }
+    }
+    kept
+}
+
+/// Hides the layers under `layer` that draw the material's fill and tints:
+/// every leaf but the backdrop layers.
+fn hide_fills(layer: &CALayer) {
+    // SAFETY: reading the sublayers on the main thread.
+    let Some(subs) = (unsafe { layer.sublayers() }) else {
+        return;
+    };
+    for sub in subs.iter() {
+        if is_backdrop_layer(&sub) {
+            continue;
+        }
+        // SAFETY: as above.
+        if unsafe { sub.sublayers() }.is_some_and(|l| l.count() > 0) {
+            hide_fills(&sub);
         } else {
             sub.setHidden(true);
         }
@@ -436,8 +490,9 @@ pub(crate) fn has_backdrop(style: &ViewStyle) -> bool {
 
 /// What draws a view's backdrop: `macos={{ backdrop }}` wins (an
 /// `NSVisualEffectView` of that material, blending and state, with or
-/// without a blur filter), then glass where AppKit has it (macOS 26), then
-/// the `backdropFilter` blur (a [`PlainBlur`] when a mask is over it).
+/// without a blur filter; the `plain` material is the blur's own
+/// [`PlainBlur`]), then glass where AppKit has it (macOS 26), then the
+/// `backdropFilter` blur (a [`PlainBlur`] when a mask is over it).
 ///
 /// `glass_available` says whether this Mac has `NSGlassEffectView`: the
 /// class is looked up at run time, so an older macOS keeps the blur, as
@@ -448,8 +503,12 @@ fn backdrop_kind(
     masked: bool,
     glass_available: bool,
 ) -> Option<BackdropKind> {
-    if style.macos_backdrop.is_some() {
-        return Some(BackdropKind::Material);
+    match style.macos_backdrop {
+        Some(b) if b.material == MacOsBackdropMaterial::Plain => {
+            return (radius > 0.0).then_some(BackdropKind::Plain);
+        }
+        Some(_) => return Some(BackdropKind::Material),
+        None => {}
     }
     if style.glass_effect != GlassEffect::None && glass_available {
         return Some(BackdropKind::Glass);
@@ -483,6 +542,8 @@ fn visual_effect_material(material: MacOsBackdropMaterial) -> NSVisualEffectMate
             NSVisualEffectMaterial::UnderWindowBackground
         }
         MacOsBackdropMaterial::UnderPageBackground => NSVisualEffectMaterial::UnderPageBackground,
+        // The view a `PlainBlur` strips (`backdrop_kind` routes it there).
+        MacOsBackdropMaterial::Plain => NSVisualEffectMaterial::Popover,
     }
 }
 
@@ -2587,6 +2648,18 @@ mod tests {
         assert_eq!(
             backdrop_kind(&glass, 12.0, true, true),
             Some(BackdropKind::Material)
+        );
+        backdrop.material = MacOsBackdropMaterial::Plain;
+        glass.macos_backdrop = Some(backdrop);
+        assert_eq!(
+            backdrop_kind(&glass, 4.0, false, true),
+            Some(BackdropKind::Plain),
+            "plain: the blur at its own radius, unmasked too"
+        );
+        assert_eq!(
+            backdrop_kind(&glass, 0.0, false, true),
+            None,
+            "plain draws nothing without a blur"
         );
 
         let mut tinted = ViewStyle {

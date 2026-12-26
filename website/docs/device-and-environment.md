@@ -27,7 +27,7 @@ In Rust the accessors are functions of `nsh_core::prelude`; in TSX they come fro
 | `lifecycle()` | `lifecycle()` (`nsh`) | Whether the app is in use: `active`, `inactive` (visible without the focus) or `background` ([In the background](#in-the-background)). |
 | `wake_count()` | `wakeCount()` (`nsh`) | How many times the system woke from sleep while the app ran ([After a sleep](#after-a-sleep)). |
 | `network()` | `network()` (`nsh`) | How the device reaches the network: online or not, Wi-Fi, cellular or wired, expensive or constrained, and on iOS whether the app may use cellular data ([The network](#the-network)). |
-| `reduce_motion()`, `screen_reader()` | `reduceMotion()`, `screenReaderEnabled()` (`nsh`) | See [Accessibility](./accessibility.md). |
+| `reduce_motion()`, `reduce_transparency()`, `screen_reader()` | `reduceMotion()`, `reduceTransparency()`, `screenReaderEnabled()` (`nsh`) | See [Accessibility](./accessibility.md). |
 
 ```tsx tabs
 import { mount, Text, View, safeArea } from "nsh";
@@ -610,27 +610,29 @@ On [Linux](./linux.md), `platform.os` is `"linux"`, the idiom `"desktop"` and `p
 and minor version (`"6.12"`): distributions number their releases in ways that cannot be compared. There, the safe
 area and the keyboard height are 0, `colorScheme()` follows the desktop's setting (the XDG settings portal) live,
 `fontScale()` the desktop's text scaling and `pixelRatio()` the display's scale, fractional ones included.
+`reduceTransparency()` is always `false`.
 
 On [macOS](./macos.md) (the AppKit backend), `platform.os` is `"macos"`, the idiom `"desktop"` and
 `platform.version` the macOS version. The safe area and the keyboard height are 0, `colorScheme()` follows the
-system's appearance live, `fontScale()` is 1 unless the app sets its own ([Text size](#text-size)) and `pixelRatio()`
-the display's backing scale.
+system's appearance live, `fontScale()` is 1 unless the app sets its own ([Text size](#text-size)), `pixelRatio()`
+the display's backing scale and `reduceTransparency()` the Reduce transparency setting, live.
 
 On [Windows](./windows.md), `platform.os` is `"windows"`, the idiom `"desktop"` and `platform.version` `"10.0"`, on
 Windows 11 too (Windows kept the version number). The safe area and the keyboard height are 0, `colorScheme()` follows
 Settings > Personalization > Colors live, `fontScale()` the Text size setting (1 to 2.25), `reduceMotion()` the
-animation effects setting, `pixelRatio()` the monitor's scale, and `Intl` formats in the user's regional format.
+animation effects setting, `reduceTransparency()` the transparency effects setting (off is `true`) live, `pixelRatio()`
+the monitor's scale, and `Intl` formats in the user's regional format.
 
 In a browser ([the web runtime](./web.md)), `platform.os` is `"web"` and `platform.version` `"0.0"`. The idiom is
 `"desktop"` with a mouse and a window at least 600 points wide, `"pad"` on a tablet and `"phone"` on a phone, decided
 when the app starts. The locale, `localeSettings()` (the browser's preferred languages, its regional preferences for
 its language and its time zone), `lifecycle()` (`"background"` in a hidden tab, `"inactive"` without the
-focus), `reduceMotion()`, `fontScale()` (the browser's text size), `pixelRatio()`, the safe area and the keyboard height
-come from the browser and follow it live.
+focus), `reduceMotion()`, `reduceTransparency()` (`prefers-reduced-transparency`), `fontScale()` (the browser's text
+size), `pixelRatio()`, the safe area and the keyboard height come from the browser and follow it live.
 
 In a terminal ([the terminal backend](./tui.md)), `platform.idiom` is `"terminal"`, `platform.desktop` is `true` and
 `platform.os` is the machine's own system. `colorScheme()` follows the terminal's background, `reduceMotion()` is
-`true`, and the keyboard height is 0. The root's bottom safe area is one row while it hosts a
+`true`, `reduceTransparency()` `false`, and the keyboard height is 0. The root's bottom safe area is one row while it hosts a
 `ToastStack` and the terminal has at least two rows. All other insets are 0.
 
 ## The app's data directory

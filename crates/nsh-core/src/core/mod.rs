@@ -2471,6 +2471,10 @@ pub struct Core<M: TextEngine> {
     /// `font-sans` (`None`: the system's), as a page's is Tailwind's
     /// `--font-sans`.
     default_font: Option<crate::style::FontFamily>,
+    /// The tokens' font and size for Chinese and Japanese characters, with
+    /// their `font-mono`: it applies to text in that, the default font or
+    /// the system's ([`Core::cjk_font`]).
+    cjk_font: Option<(crate::text::CjkFont, Option<crate::style::FontFamily>)>,
     /// What the root takes: the default text style.
     base_inherited: Rc<Inherited>,
     /// The last view setting something of what its children inherit that a

@@ -209,6 +209,7 @@ impl<M: TextEngine> Core<M> {
             ui_scale: 1.0,
             ui_scaled: Default::default(),
             default_font: None,
+            cjk_font: None,
             base_inherited,
             shared_passes: None,
             inheriting: Vec::new(),
@@ -378,12 +379,25 @@ impl<M: TextEngine> Core<M> {
     }
 
     /// Sets the font text is drawn with unless it sets its own (the
-    /// tokens' `font-sans`): text is laid out again.
-    pub(crate) fn set_default_font(&mut self, family: Option<crate::style::FontFamily>) {
-        if family == self.default_font {
+    /// tokens' `font-sans`) and the tokens' font for Chinese and Japanese
+    /// characters with the `font-mono` it applies to besides the default
+    /// font: what they change is laid out again, once. Inputs draw no CJK
+    /// runs, so the CJK font alone leaves them.
+    pub(crate) fn set_text_fonts(
+        &mut self,
+        default: Option<crate::style::FontFamily>,
+        cjk: Option<(crate::text::CjkFont, Option<crate::style::FontFamily>)>,
+    ) {
+        let default_changed = default != self.default_font;
+        if !default_changed && cjk == self.cjk_font {
             return;
         }
-        self.default_font = family;
+        self.cjk_font = cjk;
+        if !default_changed {
+            self.relayout_blocks(false);
+            return;
+        }
+        self.default_font = default;
         self.base_inherited = Rc::new(Inherited {
             style: self.base_text_style(),
             ..Inherited::default()
@@ -395,10 +409,15 @@ impl<M: TextEngine> Core<M> {
 
     /// Lays every text and input out again.
     pub(super) fn relayout_text(&mut self) {
+        self.relayout_blocks(true);
+    }
+
+    /// Lays every text, and every input when `inputs`, out again.
+    fn relayout_blocks(&mut self, inputs: bool) {
         let blocks: Vec<(Key, Kind)> = self
             .nodes
             .iter()
-            .filter(|(_, n)| matches!(n.kind, Kind::Text | Kind::Input) && !n.inline)
+            .filter(|(_, n)| !n.inline && (n.kind == Kind::Text || inputs && n.kind == Kind::Input))
             .map(|(k, n)| (k as Key, n.kind))
             .collect();
         for (key, kind) in blocks {

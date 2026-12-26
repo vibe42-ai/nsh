@@ -996,8 +996,8 @@ fn page() -> Environment {
 
 /// What the page knows about the user and the device, as JSON: `idiom`
 /// (`"phone"`, `"pad"`, `"desktop"`), `locale` (a BCP 47 tag), `rtl`,
-/// `reduceMotion`, `accentColor` (`{ light, dark }` hex colors, `null`
-/// without one), `fontScale`, `uiScale` (the page's interface zoom over
+/// `reduceMotion`, `reduceTransparency`, `accentColor` (`{ light, dark }`
+/// hex colors, `null` without one), `fontScale`, `uiScale` (the page's interface zoom over
 /// the app: `Core::set_ui_scale`), `pixelRatio`, `safeArea` (`[top, right,
 /// bottom, left]`), `keyboard` (the height the on-screen keyboard
 /// covers), `appleKeyboard` (the browser runs on an Apple platform: its
@@ -1084,6 +1084,7 @@ pub unsafe extern "C" fn nsh_environment(ptr: *const u8, len: usize) -> f64 {
     env.rtl = flag("rtl").unwrap_or(env.rtl);
     env.apple_keyboard = flag("appleKeyboard").unwrap_or(env.apple_keyboard);
     env.reduce_motion = flag("reduceMotion").unwrap_or(env.reduce_motion);
+    env.reduce_transparency = flag("reduceTransparency").unwrap_or(env.reduce_transparency);
     if let Some(accent) = value.get("accentColor") {
         let shade = |scheme: &str| {
             accent
@@ -1143,6 +1144,7 @@ pub unsafe extern "C" fn nsh_environment(ptr: *const u8, len: usize) -> f64 {
         e.rtl = env.rtl;
         e.apple_keyboard = env.apple_keyboard;
         e.reduce_motion = env.reduce_motion;
+        e.reduce_transparency = env.reduce_transparency;
         e.accent_color = env.accent_color;
         e.font_scale = env.font_scale;
         e.ui_scale = env.ui_scale;

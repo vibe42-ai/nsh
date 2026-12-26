@@ -1,4 +1,5 @@
 import { type MacOsBackdrop, Text, View, signal } from "nsh";
+import { Dialog } from "nsh/base";
 
 export default function MaterialComposition() {
   const backdrop = signal<MacOsBackdrop | undefined>({
@@ -9,6 +10,7 @@ export default function MaterialComposition() {
   const tint = signal<string | undefined>("#ff000080");
   const interactive = signal(false);
   const wide = signal(false);
+  const scrim = signal(false);
   return (
     <View style={{ paddingTop: 64 }}>
       <Text>Material composition</Text>
@@ -33,6 +35,16 @@ export default function MaterialComposition() {
       <View testID="tint-clear" onPress={() => tint.set(undefined)}><Text>Clear tint</Text></View>
       <View testID="interactive-on" onPress={() => interactive.set(true)}><Text>Interactive on</Text></View>
       <View testID="interactive-off" onPress={() => interactive.set(false)}><Text>Interactive off</Text></View>
+      <View testID="scrim-open" onPress={() => scrim.set(true)}><Text>Open scrim</Text></View>
+      <Dialog
+        open={scrim()}
+        onOpenChange={({ open }) => scrim.set(open)}
+        backdropTestID="plain-scrim"
+        backdropClass="bg-black/10 backdrop-blur-[4px]"
+        backdropMacos={{ backdrop: { material: "plain" } }}
+      >
+        <View testID="scrim-close" onPress={() => scrim.set(false)}><Text>Close scrim</Text></View>
+      </Dialog>
     </View>
   );
 }

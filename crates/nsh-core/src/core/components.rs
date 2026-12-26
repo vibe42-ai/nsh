@@ -2381,7 +2381,12 @@ impl<M: TextEngine> Core<M> {
             .tokens
             .font(crate::element::FONT_SANS)
             .map(|f| crate::style::FontFamily::new(f));
-        self.set_default_font(font);
+        let tokens = &self.components.tokens;
+        let cjk = crate::text::CjkFont::from_tokens(tokens).map(|cjk| {
+            let mono = tokens.font(crate::element::FONT_MONO);
+            (cjk, mono.map(|f| crate::style::FontFamily::new(f)))
+        });
+        self.set_text_fonts(font, cjk);
         self.class_tokens_changed();
     }
 

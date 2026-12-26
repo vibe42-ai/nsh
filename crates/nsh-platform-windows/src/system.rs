@@ -38,6 +38,10 @@
 //!   (`WM_SETTINGCHANGE`, `WM_DWMCOLORIZATIONCOLORCHANGED`);
 //! - reduce motion: Settings > Accessibility > Visual effects > Animation
 //!   effects off (`SPI_GETCLIENTAREAANIMATION`);
+//! - reduce transparency: Settings > Accessibility > Visual effects >
+//!   Transparency effects off (`UISettings::AdvancedEffectsEnabled`, from
+//!   one `UISettings` per UI thread, live from its
+//!   `AdvancedEffectsEnabledChanged`);
 //! - right to left: the reading direction of the UI language (what the
 //!   shell's own layout follows);
 //! - the screen reader: `SPI_GETSCREENREADER` (Narrator, NVDA and JAWS set
@@ -82,7 +86,7 @@
 //! answered at once.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
 
@@ -174,6 +178,10 @@ thread_local! {
     /// Whether this thread's windows are the active app's, from the last
     /// `WM_ACTIVATEAPP` (sent per thread); unknown before the first.
     static ACTIVE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The thread's `UISettings` ([`transparency_effects_off`]), made once;
+    /// `None` without WinRT.
+    static UI_SETTINGS: OnceCell<Option<windows::UI::ViewManagement::UISettings>> =
+        const { OnceCell::new() };
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +193,7 @@ struct Settings {
     dark: bool,
     font_scale: f32,
     reduce_motion: bool,
+    reduce_transparency: bool,
     rtl: bool,
     screen_reader: bool,
     keyboard_cues: Option<bool>,
@@ -301,6 +310,7 @@ fn settings() -> Settings {
         )),
         // Animation effects off is Windows' reduce motion.
         reduce_motion: spi_bool(SPI_GETCLIENTAREAANIMATION) == Some(false),
+        reduce_transparency: transparency_effects_off(),
         rtl: ui_language_rtl(),
         screen_reader: spi_bool(SPI_GETSCREENREADER) == Some(true),
         // Settings > Accessibility > Keyboard > Underline access keys: on,
@@ -310,6 +320,47 @@ fn settings() -> Settings {
         locale,
         locale_settings: locale_settings(locale, name.as_deref()),
     }
+}
+
+/// Whether transparency effects are off (Settings > Accessibility > Visual
+/// effects), from the thread's `UISettings`, made on first use; WinRT
+/// unavailable, or the setting unreadable, reads as on.
+fn transparency_effects_off() -> bool {
+    UI_SETTINGS.with(|settings| {
+        settings
+            .get_or_init(watch_ui_settings)
+            .as_ref()
+            .and_then(|s| s.AdvancedEffectsEnabled().ok())
+            .is_some_and(|on| !on)
+    })
+}
+
+/// The thread's `UISettings`, its surfaces' environment read again when
+/// transparency effects turn on or off. Windows raises the event on a
+/// worker thread: the reading is posted to this one's message loop, never
+/// run inside the event. Without the event the setting is still read on the
+/// next `WM_SETTINGCHANGE`.
+fn watch_ui_settings() -> Option<windows::UI::ViewManagement::UISettings> {
+    use windows::{
+        Foundation::TypedEventHandler,
+        UI::ViewManagement::UISettings,
+        core::{IInspectable, Ref},
+    };
+    let settings = UISettings::new().ok()?;
+    let ui = crate::window::UiThread::current();
+    let reread = || {
+        for surface in Surface::all() {
+            settings_changed(&surface);
+        }
+    };
+    let handler = TypedEventHandler::<UISettings, IInspectable>::new(
+        move |_: Ref<UISettings>, _: Ref<IInspectable>| {
+            ui.invoke(reread);
+            Ok(())
+        },
+    );
+    let _ = settings.AdvancedEffectsEnabledChanged(&handler);
+    Some(settings)
 }
 
 /// The user's locale settings (`localeSettings()`) but the time zone: the
@@ -515,6 +566,7 @@ fn update(surface: &Surface, settings: Settings) {
     env.locale_settings.time_zone = time_zone();
     env.font_scale = settings.font_scale;
     env.reduce_motion = settings.reduce_motion;
+    env.reduce_transparency = settings.reduce_transparency;
     env.rtl = settings.rtl;
     env.screen_reader = settings.screen_reader;
     env.keyboard_cues = settings.keyboard_cues;

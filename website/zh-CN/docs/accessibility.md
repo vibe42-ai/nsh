@@ -358,12 +358,13 @@ view()
 
 ## 屏幕阅读器与用户的设置
 
-在 Rust 中，prelude 报告用户的设置并与屏幕阅读器交互：`screen_reader()` 和 `reduce_motion()` 是响应式的，`announce_for_accessibility(message)` 让屏幕阅读器朗读一条消息，元素的 `element_ref()` 用 `set_accessibility_focus()` 把屏幕阅读器的焦点移到它上面。在 TSX 中，`nsh` 的无障碍 API 报告用户的设置，并让你与屏幕阅读器交互。
+在 Rust 中，prelude 报告用户的设置并与屏幕阅读器交互：`screen_reader()`、`reduce_motion()` 和 `reduce_transparency()` 是响应式的，`announce_for_accessibility(message)` 让屏幕阅读器朗读一条消息，元素的 `element_ref()` 用 `set_accessibility_focus()` 把屏幕阅读器的焦点移到它上面。在 TSX 中，`nsh` 的无障碍 API 报告用户的设置，并让你与屏幕阅读器交互。
 
 | 成员 | 说明 |
 |---|---|
 | `screenReaderEnabled()` | 是否有读屏在运行（响应式）：VoiceOver、TalkBack，以及 Windows 上设置了系统读屏标志的读屏（讲述人、NVDA、JAWS）。 |
 | `reduceMotion()` | 用户是否要求减少动态效果（响应式）。 |
+| `reduceTransparency()` | 用户是否要求降低透明度（响应式）：macOS 与 iOS 的“降低透明度”，Windows 关闭“透明效果”，Web 的 `prefers-reduced-transparency`。Android 没有对应的系统设置，与 Linux、终端一样恒为 `false`。 |
 | `announce(message)` | 屏幕阅读器朗读 `message`。 |
 | `setAccessibilityFocus(ref)` | 把屏幕阅读器的焦点移到某个视图。 |
 
@@ -460,6 +461,14 @@ let toggle = move || {
 view()
     .on_press(toggle)
     .when(!reduce_motion(), |v| v.active(|s| s.scale(0.95)))
+```
+
+## 降低透明度
+
+用户要求降低透明度时（各平台对应的设置见上表），`reduce_transparency()`（Rust）和 `reduceTransparency()`（TSX）为 `true`。模糊和半透明表面按你编写的方式绘制，所以用它，或 Tailwind 的 `transparency-reduce:` 变体，改为绘制不透明的表面：
+
+```tsx
+<View class="bg-popover/90 backdrop-blur-xl transparency-reduce:bg-popover transparency-reduce:backdrop-blur-none" />
 ```
 
 ## 触摸目标

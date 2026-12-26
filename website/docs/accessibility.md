@@ -361,12 +361,13 @@ Hide what adds nothing: decorative images, dividers, an icon next to a text that
 
 ## The screen reader and the user's settings
 
-In Rust, the prelude reports the user's settings and talks to the screen reader: `screen_reader()` and `reduce_motion()` are reactive, `announce_for_accessibility(message)` has the screen reader read a message, and an element's `element_ref()` moves the screen reader's focus to it with `set_accessibility_focus()`. In TSX, `nsh`'s accessibility API reports the user's settings and lets you talk to the screen reader.
+In Rust, the prelude reports the user's settings and talks to the screen reader: `screen_reader()`, `reduce_motion()` and `reduce_transparency()` are reactive, `announce_for_accessibility(message)` has the screen reader read a message, and an element's `element_ref()` moves the screen reader's focus to it with `set_accessibility_focus()`. In TSX, `nsh`'s accessibility API reports the user's settings and lets you talk to the screen reader.
 
 | Member | Description |
 |---|---|
 | `screenReaderEnabled()` | Whether a screen reader runs (reactive): VoiceOver, TalkBack, and on Windows one that sets the system's screen reader flag (Narrator, NVDA, JAWS). |
 | `reduceMotion()` | Whether the user asked for less motion (reactive). |
+| `reduceTransparency()` | Whether the user asked for less transparency (reactive): Reduce Transparency on macOS and iOS, transparency effects off on Windows, `prefers-reduced-transparency` on the web. Always `false` on Android, which has no such setting, on Linux and in a terminal. |
 | `announce(message)` | The screen reader reads `message`. |
 | `setAccessibilityFocus(ref)` | Moves the screen reader's focus to a view. |
 
@@ -463,6 +464,14 @@ let toggle = move || {
 view()
     .on_press(toggle)
     .when(!reduce_motion(), |v| v.active(|s| s.scale(0.95)))
+```
+
+## Reduced transparency
+
+`reduce_transparency()` (Rust) and `reduceTransparency()` (TSX) are `true` when the user asked for less transparency (see the table above for each platform's setting). Blurs and translucent surfaces draw as you write them, so use it, or the `transparency-reduce:` Tailwind variant, to draw solid surfaces in their place:
+
+```tsx
+<View class="bg-popover/90 backdrop-blur-xl transparency-reduce:bg-popover transparency-reduce:backdrop-blur-none" />
 ```
 
 ## Touch targets

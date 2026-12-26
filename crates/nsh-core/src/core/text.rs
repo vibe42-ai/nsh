@@ -22,6 +22,15 @@ impl<M: TextEngine> Core<M> {
         }
     }
 
+    /// The tokens' font for the Chinese and Japanese characters of text in
+    /// `style`: text in the system's font, the default one or `font-mono`
+    /// has it, text in a family of its own keeps its family for them.
+    fn cjk_font(&self, style: &ResolvedTextStyle) -> Option<&crate::text::CjkFont> {
+        let (font, mono) = self.cjk_font.as_ref()?;
+        let family = style.font_family;
+        (family.is_none() || family == self.default_font || family == *mono).then_some(font)
+    }
+
     /// A native component's `accentColor` style, passed to it as its
     /// `accentColor` prop (`#RRGGBBAA`; removed when unset): the system
     /// control shows its state in it, over the color its props give.
@@ -554,7 +563,7 @@ impl<M: TextEngine> Core<M> {
         in_press: bool,
     ) {
         if let Some(text) = self.folded_text(key) {
-            out.push(text, style);
+            out.push_with_cjk(text, style, self.cjk_font(&style));
         }
         for &c in &self.nodes[key as usize].children {
             let child = &self.nodes[c as usize];
@@ -562,7 +571,7 @@ impl<M: TextEngine> Core<M> {
                 continue;
             }
             match child.kind {
-                Kind::RawText => out.push(&child.text, style),
+                Kind::RawText => out.push_with_cjk(&child.text, style, self.cjk_font(&style)),
                 Kind::Text => {
                     let start = out.len_utf16();
                     let mut inner = style.inherit(&child.text_style);
