@@ -468,8 +468,8 @@ misses the deadline is not waited for again until it catches up (`docs/dev/macos
   first pixel. So the platform decides, on the main thread, from the mounted offsets (`ViewProps::pan_activation`,
   `PanActivation::decide`: a fail offset passed first fails, an active offset passed activates; no active offsets: 10
   points in any direction). `PanActivation::decide_move` judges each move along the line from the previous one, so the
-  offset passed first decides even when one move (several points apart) passes both; `nsh_core::input::Gate::step` and
-  the iOS gate use it. A gate needs something to follow its activation, the view's native pan or its responder
+  offset passed first decides even when one move (several points apart) passes both; `nsh_core::input::Gate::step`,
+  the iOS gate, `TouchTracker` (each batched sample too) and `nsh.js` use it. A gate needs something to follow its activation, the view's native pan or its responder
   (`nsh_core::input::gate_activation`): a view whose pan is off (`pan_enabled(false)`, no `pan` values or pan
   listeners) and that has no responder decides nothing, so its content and the views around it keep the drags, as a
   stack's swipe back inside a drawer does. iOS: a `PanGate` recognizer on the view (`touch.rs`); the pans of the scroll views around
@@ -479,10 +479,15 @@ misses the deadline is not waited for again until it catches up (`docs/dev/macos
   finger's path, so it would take a 1.5:1 diagonal before the gate saw 10 points sideways. Android: the root's
   `TouchTracker` decides on each move before the views below see it and, on activation, blocks the `ScrollBox`es
   around (`gateBlocked`) and disallows their
-  interception; a scroll view that intercepts first (past its touch slop) wins as before. The gated `Box` takes the
+  interception; a scroll view that intercepts first (past its touch slop) wins as before, but those inside the gate
+  that cannot scroll along its one axis are held (`ScrollBox.gateHeld`) until it decides. An activated gate takes the
+  touch from the views inside it (`Box.onInterceptTouchEvent`), which get a cancel; one that has begun a gesture of
+  its own first (a long press, a selection, `NshComponentContext.keepTouch()`) makes the waiting gate fail. The gated `Box` takes the
   touches that go down on it, so a scroll view it lies over (a sibling under it) never gets them, and hands a tap
   (no activation, within the touch slop) to the nearest pressable `Box` around it. Web: `nsh.js` defers its
-  drag scrolling while the gate is undecided. The activation travels with the touches (`TouchEvent::activated`; the
+  drag scrolling while the gate is undecided, and a scroll view inside the gate leaves the gate's axis out of its
+  `touch-action` (`--nsh-touch-x` / `-y`) unless it scrolls along it: the browser would take the drag, and cancel the
+  pointer. The activation travels with the touches (`TouchEvent::activated`; the
   iOS gate hands it to the root's tracker, which reports it with these touches or the next), and the gated view
   becomes the responder (its termination request is honored as for any claim). Its own `…ShouldSetResponder`
   handlers (and a Rust element's other claims) are never asked: the view is a responder exactly when its pan is

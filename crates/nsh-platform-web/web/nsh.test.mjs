@@ -1983,6 +1983,15 @@ test("a pan activation with a way or an edge decides as PanActivation does", () 
   assert.equal(player.startsAt([null, null, null, null, null, "bottom"], 200, 830, 390, 844), true);
   assert.equal(player.startsAt([null, null, null, null, null, "bottom"], 200, 800, 390, 844), false);
   assert.equal(player.startsAt(right, 200, 400, 390, 844), true);
+  // One move of a quick diagonal passes both offsets: the one passed first decides.
+  const across = [12, null, null, 10];
+  assert.equal(player.decideActivation(across, 40, 16), false);
+  assert.equal(player.decideMove(across, 0, 0, 40, 16), true);
+  assert.equal(player.decideMove(across, 0, 0, 16, 40), false);
+  assert.equal(player.decideMove(across, 0, 0, 8, 6), undefined);
+  assert.equal(player.panAxis(across), true);
+  assert.equal(player.panAxis(up), false);
+  assert.equal(player.panAxis([10, 10, null, null]), undefined);
   assert.equal(player.startsAt(undefined, 200, 400, 390, 844), true);
   // The offsets alone, as before.
   assert.equal(player.decideActivation([10, null, null, 8], -11, 3), true);

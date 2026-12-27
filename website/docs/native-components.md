@@ -452,6 +452,7 @@ nsh.registerComponent("embed.badge") { context -> Badge(context) }
 | `NshComponentContext.getContext()` | The context of the `NshView` the component is in (its activity's), for the component's views, resources and system services; keep its `getApplicationContext()` in what outlives the component. In Native Shell's own activities it wraps the activity (`ContextWrapper`) and moves to the activity Android makes again for a configuration change while the app keeps running: reach the `Activity` through `getBaseContext()` when needed, and keep none. Any thread. |
 | `NshComponentContext.emit(String event, Object data)` | Emits an event; `data` as the same Java types, or `null`. Any thread. |
 | `NshComponentContext.setSize(float width, float height)` | Reports the component's own size in dp. Any thread. |
+| `NshComponentContext.keepTouch()` | Keeps the touch that is down for the component: a [`panActivation`](./touch-and-gestures.md#pans-inside-scroll-views-panactivation) around it that has not activated yet fails for this touch. Call it once the component's own gesture has begun (a long press that selects, a scroll bar it drags); a pan that activates takes the touch from the component's views, which get a cancel. UI thread. |
 
 ## Registering on the web (JavaScript)
 

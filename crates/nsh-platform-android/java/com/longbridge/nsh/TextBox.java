@@ -344,6 +344,7 @@ final class TextBox extends android.view.ViewGroup implements Node {
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         // Scroll views around keep out of the rest of the gesture.
         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        mounter.keepTouch();
         extending = true;
         anchorStart = start;
         anchorEnd = end;

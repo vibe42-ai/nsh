@@ -4952,10 +4952,14 @@ final class Mounter {
         return panActivations.get(id);
     }
 
-    /** The pan gate of {@code v} activated: the scroll views around it stop taking the touches. */
+    /**
+     * The pan gate of {@code v} activated: the scroll views around it stop taking the touches, and it takes them from
+     * the views inside, which may have asked the views around them not to ({@link Box#onInterceptTouchEvent}).
+     */
     void gateBlock(View v) {
         gateRelease();
         activeGate = v;
+        if (v instanceof Box) ((Box) v).requestDisallowInterceptTouchEvent(false);
         for (ViewParent p = v.getParent(); p != null; p = p.getParent()) {
             if (p instanceof ScrollBox) {
                 ((ScrollBox) p).gateBlocked = true;
@@ -4970,6 +4974,11 @@ final class Mounter {
         activeGate = null;
         for (ScrollBox s : gatedScrolls) s.gateBlocked = false;
         gatedScrolls.clear();
+    }
+
+    /** A view under the finger keeps the touch (a long press, a selection): the pans around it that wait fail. */
+    void keepTouch() {
+        for (TouchTracker t : touchTrackers) t.yieldGate();
     }
 
     /** The view whose pan gate activated for the touches down now, or null. */
@@ -5001,7 +5010,10 @@ final class Mounter {
      * where the touch is in {@code v} and in its root view. A {@code PRESS} plays the click sound.
      */
     void press(int id, int kind, View v, PressAt at) {
-        if (kind == Native.LONG_PRESS) longPressed = true;
+        if (kind == Native.LONG_PRESS) {
+            longPressed = true;
+            keepTouch();
+        }
         if (kind == Native.PRESS && tapScroll != null) return;
         long handle = handle();
         if (handle == 0) return;

@@ -432,6 +432,18 @@ const KEYFRAMES = `
 .nsh-pan-left { touch-action: pan-y; touch-action: pan-left pan-y; }
 .nsh-pan-down { touch-action: pan-x; touch-action: pan-x pan-down; }
 .nsh-pan-up { touch-action: pan-x; touch-action: pan-x pan-up; }
+/* A scroll view inside a pan that does not scroll along the pan's axis leaves
+   that axis to the pan: the browser asks the views from the touched one up to
+   the nearest scroll view only, so with both allowed there it would take the
+   drag and cancel the pan. Inherited down to the next scroll view that does. */
+.nsh-pan-x, .nsh-pan-left, .nsh-pan-right { --nsh-touch-x: ; }
+.nsh-pan-y, .nsh-pan-up, .nsh-pan-down { --nsh-touch-y: ; }
+@supports (touch-action: pan-right) {
+  .nsh-pan-right { --nsh-touch-x: pan-right; }
+  .nsh-pan-left { --nsh-touch-x: pan-left; }
+  .nsh-pan-down { --nsh-touch-y: pan-down; }
+  .nsh-pan-up { --nsh-touch-y: pan-up; }
+}
 .nsh-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Scroll indicators: a thin, translucent thumb with no track, as on phones,
    rather than the platform's scrollbar (with arrow buttons on Windows).
@@ -526,14 +538,19 @@ img.nsh-fill { pointer-events: none; }
 /* A one-axis scroll view keeps only its own axis's overscroll: a swipe
    across it (vertical over a horizontal one, as over an editor's text
    inside its vertical scroll) scrolls the scroll view around it. */
-.nsh-scroll.nsh-ox.nsh-ox { overflow-x: auto; overflow-y: hidden; overscroll-behavior-y: auto; }
-.nsh-scroll.nsh-oy.nsh-oy { overflow-x: hidden; overflow-y: auto; overscroll-behavior-x: auto; }
+.nsh-scroll.nsh-ox.nsh-ox { overflow-x: auto; overflow-y: hidden; overscroll-behavior-y: auto;
+  touch-action: pan-x var(--nsh-touch-y, pan-y); }
+.nsh-scroll.nsh-oy.nsh-oy { overflow-x: hidden; overflow-y: auto; overscroll-behavior-x: auto;
+  touch-action: var(--nsh-touch-x, pan-x) pan-y; }
+.nsh-scroll.nsh-ox:not(.nsh-fits) { --nsh-touch-x: pan-x; }
+.nsh-scroll.nsh-oy:not(.nsh-fits) { --nsh-touch-y: pan-y; }
 .nsh-scroll.nsh-oxy.nsh-oxy { overflow: auto; }
 .nsh-scroll.nsh-onone.nsh-onone { overflow: hidden; }
 /* A scroll view whose content fits along its axis has nothing to scroll
    (\`nsh-fits\`): a swipe along it scrolls the scroll view around it, as on
    Android, instead of stopping at its \`contain\` and moving nothing. */
-.nsh-scroll.nsh-fits.nsh-fits { overscroll-behavior: auto; }
+.nsh-scroll.nsh-fits.nsh-fits { overscroll-behavior: auto;
+  touch-action: var(--nsh-touch-x, pan-x) var(--nsh-touch-y, pan-y); }
 .nsh-scroll.nsh-zoom.nsh-zoom { touch-action: none; }
 .nsh-snap-x { scroll-snap-type: x mandatory; }
 .nsh-snap-y { scroll-snap-type: y mandatory; }
@@ -14935,8 +14952,13 @@ class Player {
   /** The gate's node id when its pan activates with this move (else undefined). */
   decideGate(p, dx, dy) {
     if (!p.gate || p.gateState !== 0) return undefined;
-    const decision = this.decideActivation(p.gate._props.panActivation, dx, dy);
-    if (decision === false || (decision && this.scrollTakes(p.gateScrolls, dx, dy))) {
+    const activation = p.gate._props.panActivation;
+    const decision = this.decideMove(activation, p.gateDx ?? 0, p.gateDy ?? 0, dx, dy);
+    p.gateDx = dx;
+    p.gateDy = dy;
+    const horizontal = this.panAxis(activation);
+    if (decision === false
+      || (decision && this.scrollTakes(p.gateScrolls, horizontal === false ? 0 : dx, horizontal === true ? 0 : dy))) {
       p.gateState = 2;
       return undefined;
     }
@@ -14952,6 +14974,29 @@ class Player {
   panWay(a) {
     const away = { left: "right", right: "left", top: "down", bottom: "up" };
     return a[5] != null ? away[a[5]] : a[4] ?? undefined;
+  }
+
+  /** `PanActivation::axis`: whether the pan is for horizontal drags alone
+   * (true), vertical ones alone (false), or neither (undefined). */
+  panAxis(a) {
+    const way = this.panWay(a);
+    if (way) return way === "left" || way === "right";
+    const x = a[0] != null || a[3] != null, y = a[1] != null || a[2] != null;
+    return x === y ? undefined : x;
+  }
+
+  /** `PanActivation::decide_move` on a move from (fromX, fromY) to (dx, dy),
+   * both from where the finger went down: judged along the line between
+   * them a point at a time, so the offset passed first decides also when
+   * one move of a quick drag passes both. */
+  decideMove(a, fromX, fromY, dx, dy) {
+    const mx = dx - fromX, my = dy - fromY;
+    const steps = Math.max(1, Math.ceil(Math.hypot(mx, my)));
+    for (let i = 1; i <= steps; i++) {
+      const decision = this.decideActivation(a, fromX + (mx * i) / steps, fromY + (my * i) / steps);
+      if (decision !== undefined) return decision;
+    }
+    return undefined;
   }
 
   /** `PanActivation::decide` on a drag by (dx, dy): true activates, false

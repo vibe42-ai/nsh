@@ -2172,7 +2172,7 @@ class Box extends ViewGroup implements Node, NshView.ShaderFrames {
      * down moves the sheet). A scroll view under a button that took the touch does not count. iOS shares the touch
      * the same way, with the scroll views between the touched view and the pan (`pan_touch`, `pan_scroll_handoff`).
      */
-    private static boolean scrollTakes(View v, long downTime, float dx, float dy) {
+    static boolean scrollTakes(View v, long downTime, float dx, float dy) {
         if (!(v instanceof ViewGroup)) return false;
         ViewGroup g = (ViewGroup) v;
         for (int i = g.getChildCount() - 1; i >= 0; i--) {
@@ -2220,7 +2220,8 @@ class Box extends ViewGroup implements Node, NshView.ShaderFrames {
                 return true;
             }
         }
-        return false;
+        // Its `panActivation` activated: the views inside get a cancel and no more of the touch.
+        return mounter.activeGate() == this && !pannable();
     }
 
     @SuppressLint("ClickableViewAccessibility")

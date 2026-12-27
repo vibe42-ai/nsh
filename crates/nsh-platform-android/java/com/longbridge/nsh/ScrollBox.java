@@ -84,6 +84,8 @@ final class ScrollBox extends FrameLayout implements Node {
     boolean jsBlocked;
     /** The pan of a view inside activated (`panActivation`): it keeps the touches. */
     boolean gateBlocked;
+    /** A `panActivation` around it is deciding on the drag, which it takes only when that fails. */
+    boolean gateHeld;
     private float snapInterval, deceleration;
     private float[] snapOffsets = new float[0];
     private int snapAlignment; // 0 start, 1 center, 2 end
@@ -657,6 +659,18 @@ final class ScrollBox extends FrameLayout implements Node {
         return this.downTime == downTime;
     }
 
+    /** Whether it has content to move along one axis, either way. */
+    boolean canScroll(boolean horizontally) {
+        if (scroller == null) return false;
+        return horizontally ? scroller.canScrollHorizontally(1) || scroller.canScrollHorizontally(-1)
+                : scroller.canScrollVertically(1) || scroller.canScrollVertically(-1);
+    }
+
+    /** Whether this move of one finger is still for the `panActivation` around to decide. */
+    private boolean waits(MotionEvent e) {
+        return gateHeld && e.getActionMasked() == MotionEvent.ACTION_MOVE && e.getPointerCount() == 1;
+    }
+
     /** Whether a drag by ({@code dx}, {@code dy}) px along this view's axis has content to move. */
     boolean scrolls(float dx, float dy) {
         if (scroller == null || !enabled) return false;
@@ -796,7 +810,7 @@ final class ScrollBox extends FrameLayout implements Node {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            boolean intercept = enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);
+            boolean intercept = enabled && !jsBlocked && !gateBlocked && !waits(e) && super.onInterceptTouchEvent(e);
             if (sheet != null && intercept) sheetScrollStarted = true;
             return intercept;
         }
@@ -805,6 +819,7 @@ final class ScrollBox extends FrameLayout implements Node {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (!enabled || jsBlocked || gateBlocked) return false;
+            if (waits(e)) return true;
             // When the scroll itself took DOWN, Android skips interception on MOVE. Start its
             // drag past slop before pre-scroll can consume a whole delta on the sheet's behalf.
             if (sheet != null && owning && !sheetScrollStarted && e.getActionMasked() == MotionEvent.ACTION_MOVE) {
@@ -958,13 +973,14 @@ final class ScrollBox extends FrameLayout implements Node {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            return enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);
+            return enabled && !jsBlocked && !gateBlocked && !waits(e) && super.onInterceptTouchEvent(e);
         }
 
         @SuppressLint("ClickableViewAccessibility")
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (!enabled || jsBlocked || gateBlocked) return false;
+            if (waits(e)) return true;
             boolean up = beforeTouch(e);
             boolean handled = super.onTouchEvent(e);
             if (up) released();
@@ -1070,6 +1086,7 @@ final class ScrollBox extends FrameLayout implements Node {
                 if (claiming) parent.requestDisallowInterceptTouchEvent(true);
                 break;
             case MotionEvent.ACTION_MOVE:
+                if (waits(e)) break;
                 boolean sharesSheet = vertical != null && vertical.sheet != null && vertical.sheet.sharesSheetScroll();
                 if (owning) {
                     // Holding the drag: at the edge it moves towards, the rest of the drag goes to
@@ -2041,7 +2058,7 @@ final class ScrollBox extends FrameLayout implements Node {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (!enabled || jsBlocked || gateBlocked) return false;
+            if (!enabled || jsBlocked || gateBlocked || waits(e)) return false;
             return track(e);
         }
 
@@ -2049,6 +2066,7 @@ final class ScrollBox extends FrameLayout implements Node {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (!enabled || jsBlocked || gateBlocked) return false;
+            if (waits(e)) return true;
             boolean up = beforeTouch(e);
             int action = e.getActionMasked();
             // A down that reaches here was seen by the interception already.

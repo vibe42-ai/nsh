@@ -655,3 +655,52 @@ test('a panning view yields touch drags to an inner scroll view that can scroll 
     assert.equal(html.match(/data-result="([^"]*)"/)?.[1], 'passed');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('a scroll view inside a sideways pan leaves the sideways drags to it', { skip: !chromium }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nsh-touch-browser-'));
+  try {
+    const source = await readFile(new URL('./nsh.js', import.meta.url), 'utf8');
+    const module = 'data:text/javascript;base64,' + Buffer.from(source + '\nexport { Player };').toString('base64');
+    await writeFile(join(dir, 'index.html'), `<!doctype html><div id="app" style="width:300px;height:200px"></div>
+    <script type="module">
+      import { Player } from '${module}';
+      const check = (ok, message) => { if (!ok) throw Error(message); };
+      try {
+        const p = new Player(document.querySelector('#app'), { history: false });
+        p.call = () => {};
+        const scroll = (id, horizontal, w, h) => {
+          p.op_c(['c', id, 'scroll']);
+          p.op_f(['f', id, 0, 0, 300, 200]);
+          p.op_sc(['sc', id, horizontal, false, null, false]);
+          p.op_scs(['scs', id, w, h]);
+          return p.view(id);
+        };
+        const list = scroll(2, false, 300, 900);
+        const strip = scroll(3, true, 900, 200);
+        const short = scroll(4, true, 200, 200);
+        const nested = scroll(5, false, 300, 900);
+        const gate = document.createElement('div');
+        gate.className = 'nsh-v nsh-pan-x';
+        p.root.append(gate);
+        gate.append(list, strip, short);
+        strip.append(nested);
+        const action = (el) => getComputedStyle(el).touchAction;
+        check(action(list) === 'pan-y', 'a list in the pan: ' + action(list));
+        check(action(strip) === 'pan-x pan-y', 'a strip that scrolls: ' + action(strip));
+        check(action(short) === 'pan-y', 'a strip that fits: ' + action(short));
+        check(action(nested) === 'pan-x pan-y', 'a list in the strip: ' + action(nested));
+        p.root.append(list);
+        check(action(list) === 'pan-x pan-y', 'a list outside: ' + action(list));
+        document.body.dataset.result = 'passed';
+      } catch (error) {
+        document.body.dataset.result = 'failed: ' + error.message;
+      }
+    </script>`);
+    const html = execFileSync(chromium, ['--headless', '--disable-gpu', '--disable-dev-shm-usage', '--no-sandbox',
+      '--dump-dom', pathToFileURL(join(dir, 'index.html')).href],
+    { encoding: 'utf8', timeout: 45000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 4 * 1024 * 1024 });
+    assert.equal(html.match(/<body data-result="([^"]+)"/)?.[1], 'passed');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

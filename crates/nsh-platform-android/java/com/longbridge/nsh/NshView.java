@@ -840,6 +840,11 @@ public class NshView extends FrameLayout {
         }
     }
 
+    /** A component's {@link NshComponentContext#keepTouch}. */
+    void componentKeepsTouch() {
+        if (handle != 0) mounter.keepTouch();
+    }
+
     /**
      * A component's {@link NshComponentContext#focusNext} / {@code focusPrevious}: any thread, as
      * {@link #componentEvent}; the focus moves on the UI thread.

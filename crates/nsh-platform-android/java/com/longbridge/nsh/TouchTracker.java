@@ -39,6 +39,10 @@ final class TouchTracker {
     private int gateId, gatePointer, gateState = 2;
     private float[] gateOffsets;
     private float gateX, gateY;
+    /** Where the gate's finger was at the last decision, from where it went down (points). */
+    private float gateDx, gateDy;
+    /** The scroll views inside the gate that wait for it ({@link ScrollBox#gateHeld}). */
+    private final ArrayList<ScrollBox> heldScrolls = new ArrayList<>();
 
     private static final class Tracked {
         int pointer, id, target;
@@ -249,7 +253,9 @@ final class TouchTracker {
                     gatePointer = t.pointer;
                     gateX = x;
                     gateY = y;
+                    gateDx = gateDy = 0;
                     gateState = 0;
+                    holdScrolls(t.view);
                     return;
                 }
             }
@@ -260,23 +266,103 @@ final class TouchTracker {
     }
 
     /**
-     * Whether the gate's pan activates with this move (`PanActivation::decide`
+     * The scroll views between the touched view {@code v} and the gate that cannot scroll along the gate's one axis
+     * take only the drags the gate fails on (`PanGate::holds_back` on iOS): their touch slop is shorter than the usual
+     * offsets, so they would take a diagonal the pan is about to. A gate that no drag across its axis fails holds none.
+     */
+    private void holdScrolls(View v) {
+        int axis = failsAcross(gateOffsets);
+        if (axis < 0) return;
+        while (v != null && v != gate) {
+            if (v instanceof ScrollBox && !((ScrollBox) v).canScroll(axis == 0)) {
+                ((ScrollBox) v).gateHeld = true;
+                heldScrolls.add((ScrollBox) v);
+            }
+            ViewParent p = v.getParent();
+            v = p instanceof View ? (View) p : null;
+        }
+    }
+
+    private void releaseScrolls() {
+        for (ScrollBox s : heldScrolls) s.gateHeld = false;
+        heldScrolls.clear();
+    }
+
+    /** A view inside the gate keeps the touch: a pan that still waits fails. */
+    void yieldGate() {
+        if (gateState != 0) return;
+        gateState = 2;
+        releaseScrolls();
+    }
+
+    /**
+     * Whether the gate's pan activates with this move (`PanActivation::decide_move`
      * in the core): its node id, else -1.
      */
     private int decideGate(MotionEvent e) {
         if (gateState != 0) return -1;
         int i = e.findPointerIndex(gatePointer);
         if (i < 0) return -1;
-        float d = mounter.density;
-        Boolean decision = decideActivation(gateOffsets, (e.getX(i) - gateX) / d, (e.getY(i) - gateY) / d);
+        Boolean decision = null;
+        for (int h = 0; h < e.getHistorySize() && decision == null; h++) {
+            decision = moveGate(e.getHistoricalX(i, h), e.getHistoricalY(i, h));
+        }
+        if (decision == null) decision = moveGate(e.getX(i), e.getY(i));
         if (decision == null) return -1;
-        if (!decision) {
+        releaseScrolls();
+        if (!decision || innerScrollTakes(e)) {
             gateState = 2;
             return -1;
         }
         gateState = 1;
         mounter.gateBlock(gate);
         return gateId;
+    }
+
+    /** {@link #decideMove} on the gate's finger moving to ({@code x}, {@code y}) px. */
+    private Boolean moveGate(float x, float y) {
+        float dx = (x - gateX) / mounter.density, dy = (y - gateY) / mounter.density;
+        Boolean decision = decideMove(gateOffsets, gateDx, gateDy, dx, dy);
+        gateDx = dx;
+        gateDy = dy;
+        return decision;
+    }
+
+    /** Whether a scroll view inside the gate has content to move along its axis for the drag that activates it. */
+    private boolean innerScrollTakes(MotionEvent e) {
+        int axis = axis(gateOffsets);
+        float dx = axis == 1 ? 0 : gateDx, dy = axis == 0 ? 0 : gateDy;
+        return Box.scrollTakes(gate, e.getDownTime(), dx, dy);
+    }
+
+    /** `PanActivation::axis`: the one axis the pan is for, 0 horizontal, 1 vertical, or -1. */
+    private static int axis(float[] a) {
+        int way = (int) a[4];
+        if (way >= 0) return way <= 1 ? 0 : 1;
+        boolean x = !Float.isNaN(a[0]) || !Float.isNaN(a[3]), y = !Float.isNaN(a[1]) || !Float.isNaN(a[2]);
+        return x == y ? -1 : x ? 0 : 1;
+    }
+
+    /** {@link #axis} of a pan that a drag across it fails, or -1. */
+    private static int failsAcross(float[] a) {
+        int axis = axis(a);
+        return axis < 0 || a[4] < 0 && Float.isNaN(a[axis == 0 ? 3 : 2]) ? -1 : axis;
+    }
+
+    /**
+     * `PanActivation::decide_move` on a move from ({@code fromX}, {@code fromY}) to ({@code dx}, {@code dy}) points
+     * (both from where the finger went down): judged along the line between them a point at a time, so the offset the
+     * finger passed first decides, also when one move of a quick drag passes both.
+     */
+    static Boolean decideMove(float[] a, float fromX, float fromY, float dx, float dy) {
+        float mx = dx - fromX, my = dy - fromY;
+        int steps = (int) Math.max(1, Math.ceil(Math.hypot(mx, my)));
+        for (int i = 1; i <= steps; i++) {
+            float t = i / (float) steps;
+            Boolean decision = decideActivation(a, fromX + mx * t, fromY + my * t);
+            if (decision != null) return decision;
+        }
+        return null;
     }
 
     /**
@@ -341,6 +427,7 @@ final class TouchTracker {
 
     private void endGate() {
         if (gateState == 1) mounter.gateRelease();
+        releaseScrolls();
         gate = null;
         gateOffsets = null;
         gateState = 2;

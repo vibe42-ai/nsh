@@ -227,6 +227,7 @@ final class SelectableView implements SelectionHandle.Owner {
             return;
         }
         reportCurrent();
+        mounter.keepTouch();
         if (touched != null) {
             touched.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
             // Scroll views around keep out of the rest of the gesture.

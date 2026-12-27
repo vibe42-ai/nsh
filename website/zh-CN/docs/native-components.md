@@ -428,6 +428,7 @@ nsh.registerComponent("embed.badge") { context -> Badge(context) }
 | `NshComponentContext.getContext()` | 组件所在 `NshView` 的 context（即其 Activity 的），用于创建组件的视图、读取资源和获取系统服务；生命周期比组件长的对象应持有它的 `getApplicationContext()`。在 Native Shell 自己的 Activity 中，它是包着 Activity 的 `ContextWrapper`：系统因配置变化重建 Activity 时，应用继续运行，它随之换到新的 Activity；需要 `Activity` 时通过 `getBaseContext()` 取得，不要持有。可在任意线程调用。 |
 | `NshComponentContext.emit(String event, Object data)` | 发出一个事件；`data` 使用同样的 Java 类型，或 `null`。可在任意线程调用。 |
 | `NshComponentContext.setSize(float width, float height)` | 以 dp 为单位上报组件自身的尺寸。可在任意线程调用。 |
+| `NshComponentContext.keepTouch()` | 让组件留住正按着的触摸：外层还没激活的 [`panActivation`](./touch-and-gestures.md#滚动视图里的拖动panactivation) 对这次触摸失效。在组件自己的手势开始时调用（长按选字、拖动自己的滚动条）；拖动一旦激活，组件的视图会收到取消，不再收到这次触摸。在 UI 线程调用。 |
 
 ## 在网页上注册（JavaScript）
 

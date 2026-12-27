@@ -55,6 +55,15 @@ public final class NshComponentContext {
     }
 
     /**
+     * Keeps the touch that is down for the component: a `panActivation` around it that has not activated yet fails
+     * for this touch. A pan that activates takes the touch from the component, whose views get a cancel. On the UI
+     * thread, once the component's own gesture has begun (a long press that selects, a scroll bar it drags).
+     */
+    public void keepTouch() {
+        view.componentKeepsTouch();
+    }
+
+    /**
      * Moves NSH's keyboard focus to the Tab stop after the component, as
      * Tab from it would: a component whose own controls end hands the focus
      * back. Any thread; it moves on the UI thread.
