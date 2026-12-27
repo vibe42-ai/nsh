@@ -264,6 +264,10 @@ Things that were found the hard way. Read the section of the area you change bef
   Under a fixed `lineHeight`, if either the set or shown line's font ascent exceeds `MaximumLineHeight`
   (yielding negative clamped descent in CoreText), `truncated_line_growth` reports zero growth
   symmetrically rather than clamping one side alone or depending on a `+1 pt` frame-height margin.
+- **A truncated CoreText line does not report where its frame placed it**: a frame squeezes a line taller than a fixed
+  `lineHeight` into it (15 pt type of 16.17 + 5.10 in 20 gets 15 + 5), and the line's typographic bounds say so. The line
+  `CTLineCreateTruncatedLine` returns is made outside the frame and reports the font's own. Placing the baseline by them
+  drew every cut line a point above the same line uncut, so the strut pass takes the bounds of the line it replaced.
 - **CoreText synthesizes no italic** (macOS too; verified on macOS 26 and the iOS 26 simulator): a family without an italic face (PingFang,
   Hiragino, a family shipped without its italic files) has no italic copy (`CTFontCreateCopyWithSymbolicTraits` returns
   NULL), and the fonts an italic face falls back to stay upright (CJK in SF's italic). A shear in a font's matrix leans

@@ -21,7 +21,7 @@ use nsh_platform_apple::{
     core_text::{
         TruncationGrowthCache, background_key, cjk_font, decoration_key, ellipsis_key,
         ellipsis_reaching_past, ellipsis_token, ends_paragraph, fixed_line_tops, flush_factor,
-        has_shifted_run, is_near_natural_line_height, line_ends_paragraph, line_underlines,
+        has_shifted_run, is_near_natural_line_height, line_bounds, line_ends_paragraph, line_underlines,
         measure_last_line_deficit, placed_line_ascent, reaches_past, run_visual_span,
         slant_fallbacks, starts_rtl, strikethrough_key, stroke_decoration, stroke_underline,
         strut_ascent, styled_face, truncated_line_growth, underline_key, with_cascade,
@@ -2113,6 +2113,10 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
     }
     // Whether the last line moved down to hold its ellipsis.
     let mut grown = false;
+    // The bounds of the line the frame set where a cut one now stands. A line
+    // made outside a frame is not squeezed into the fixed height: its own
+    // bounds do not tell where the frame put the baseline.
+    let mut cut_from = None;
     // Text left over (cut by `numberOfLines` or the box): ellipsize the
     // last line.
     if let Some(last) = lines.last_mut() {
@@ -2152,6 +2156,10 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
                 last.origin.y -= up;
                 grown = up != 0.0;
             }
+            if !grown {
+                // SAFETY: a valid line.
+                cut_from = Some(unsafe { line_bounds(&last.line) });
+            }
             last.line = truncated;
             last.hit_end = prepared.length;
             last.break_len = 0;
@@ -2164,8 +2172,17 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
     // off. A larger span or an attachment leaves its line as laid out,
     // and so does a raised span, which the line grew to hold.
     if let Some(strut_up) = prepared.strut_up {
-        let align_line = |line: &mut LaidLine, (ascent, descent, leading), line_top| {
-            let unexpanded = ascent + descent + leading < prepared.line_height - 0.01;
+        let last = lines.len().saturating_sub(1);
+        let bounds_of = |i: usize, line: &LaidLine| {
+            cut_from
+                .filter(|_| i == last)
+                // SAFETY: a valid line.
+                .unwrap_or_else(|| unsafe { line_bounds(&line.line) })
+        };
+        let align_line = |line: &mut LaidLine, i, (ascent, descent, leading), line_top| {
+            // The bounds the line reports are not the ones it was placed by.
+            let unexpanded = ascent + descent + leading < prepared.line_height - 0.01
+                || (i == last && cut_from.is_some());
             let placed_ascent = placed_line_ascent(
                 ascent,
                 descent,
@@ -2193,28 +2210,15 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
         };
         if prepared.max_line_height <= prepared.line_height + 1e-4 {
             for (i, line) in lines.iter_mut().enumerate() {
-                let (mut ascent, mut descent, mut leading) = (0.0, 0.0, 0.0);
-                // SAFETY: a valid line and out pointers.
-                unsafe {
-                    line.line
-                        .typographic_bounds(&mut ascent, &mut descent, &mut leading)
-                };
                 let line_top = height - i as CGFloat * prepared.line_height;
-                align_line(line, (ascent, descent, leading), line_top);
+                align_line(line, i, bounds_of(i, line), line_top);
             }
         } else {
             let origins_y: Vec<CGFloat> = lines.iter().map(|l| l.origin.y).collect();
             let bounds: Vec<(CGFloat, CGFloat, CGFloat)> = lines
                 .iter()
-                .map(|l| {
-                    let (mut ascent, mut descent, mut leading) = (0.0, 0.0, 0.0);
-                    // SAFETY: a valid line and out pointers.
-                    unsafe {
-                        l.line
-                            .typographic_bounds(&mut ascent, &mut descent, &mut leading)
-                    };
-                    (ascent, descent, leading)
-                })
+                .enumerate()
+                .map(|(i, line)| bounds_of(i, line))
                 .collect();
             let line_tops = fixed_line_tops(
                 height,
@@ -2223,8 +2227,9 @@ fn lay_out(prepared: &Prepared, size: Size<Points>) -> LaidLines {
                 &origins_y,
                 &bounds,
             );
-            for ((line, &b), line_top) in lines.iter_mut().zip(&bounds).zip(line_tops) {
-                align_line(line, b, line_top);
+            let placed = lines.iter_mut().zip(&bounds).zip(line_tops);
+            for (i, ((line, &b), line_top)) in placed.enumerate() {
+                align_line(line, i, b, line_top);
             }
         }
     }
@@ -7901,6 +7906,39 @@ mod truncated_tail {
             size,
             lines: engine.lines(&layout),
             attachments: engine.attachments(&layout),
+        }
+    }
+
+    /// A line cut under a fixed `lineHeight` stands where the same line
+    /// stands uncut: CoreText squeezes a set line into the height, not the
+    /// line an ellipsis replaces it with.
+    #[test]
+    fn a_cut_line_keeps_its_baseline() {
+        for (font_size, line_height) in [(15.0, 20.0), (17.0, 18.0), (20.0, 20.0), (24.0, 26.0)] {
+            for mode in [
+                EllipsizeMode::Tail,
+                EllipsizeMode::Middle,
+                EllipsizeMode::Clip,
+            ] {
+                let line = |text: &str| {
+                    let mut t = AttributedText {
+                        max_lines: 1,
+                        ellipsize: mode,
+                        ..Default::default()
+                    };
+                    let style = ResolvedTextStyle {
+                        font_size: Points(font_size),
+                        line_height: Points(line_height),
+                        ..Default::default()
+                    };
+                    t.push(text, style);
+                    let size = Size::new(Points(150.0), Points(line_height));
+                    lay((t, AttachmentAlignments::default()), Some(size))
+                };
+                let (whole, cut) = (line("Reply"), line("Reply with only the word ok"));
+                let what = format!("{mode:?} {font_size}/{line_height}");
+                assert_eq!(cut.baseline(), whole.baseline(), "{what}");
+            }
         }
     }
 

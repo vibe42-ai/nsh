@@ -1622,10 +1622,12 @@ pub unsafe fn reaches_past(line: &CTLine, than: &CTLine) -> bool {
     unsafe { metrics_reach_past(line_bounds(line), line_bounds(than)) }
 }
 
+/// A line's ascent, descent and leading.
+///
 /// # Safety
 ///
 /// `line` must be a valid CoreText line.
-unsafe fn line_bounds(line: &CTLine) -> (CGFloat, CGFloat, CGFloat) {
+pub unsafe fn line_bounds(line: &CTLine) -> (CGFloat, CGFloat, CGFloat) {
     let (mut ascent, mut descent, mut leading) = (0.0, 0.0, 0.0);
     // SAFETY: valid line and out pointers.
     unsafe { line.typographic_bounds(&mut ascent, &mut descent, &mut leading) };
