@@ -23,8 +23,8 @@ use jni::{
 use nsh_core::{
     EventKind, EventPayload, ImageData, MountBatch, MountItem, NodeId, PayloadValue, Points, Size,
     canvas::render::RenderFailure,
-    geometry::{DevicePixels, point, px, size},
-    platform::{Network, NetworkKind},
+    geometry::{Bounds, DevicePixels, point, px, size},
+    platform::{Network, NetworkKind, ReservedRegion, ReservedRegionKind, ReservedRegions},
 };
 use nsh_engine::{
     App, Assets, Bundle, ColorScheme, DatePattern, Edges, Engine, EngineConfig, EngineControl,
@@ -1612,7 +1612,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_environment(
 ) {
     // SAFETY: Java passes its live handle.
     let host = unsafe { host(handle) };
-    let mut v = [0f32; 21];
+    let mut v = [0f32; 25];
     if env.get_float_array_region(&values, 0, &mut v).is_err() {
         return;
     }
@@ -1662,6 +1662,15 @@ extern "system" fn Java_com_longbridge_nsh_Native_environment(
     environment.ui_scale = v[18];
     environment.hardware_keyboard = Some(v[19] != 0.0);
     environment.foldable = v[20] != 0.0;
+    environment.reserved_regions = ReservedRegions::new((v[23] > 0.0).then(|| {
+        ReservedRegion::new(
+            ReservedRegionKind::Division,
+            Bounds {
+                origin: point(Points(v[21]), Points(v[22])),
+                size: size(Points(v[23]), Points(v[24])),
+            },
+        )
+    }));
     if let Ok(tag) = env.get_string(&locale) {
         environment.locale = Locale::parse(&String::from(tag)).unwrap_or_default();
     }
