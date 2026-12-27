@@ -422,6 +422,12 @@ final class Native {
     /** The window lost the focus or the app went away: no held key has a release any more. */
     static native void keyReset(long handle);
 
+    /**
+     * The app's shortcuts with a title, three entries each: the title, its group ({@code null}: none), and
+     * {@code int[]{keyCode, metaState}}.
+     */
+    static native Object[] keyTitles(long handle);
+
     /** The user gave the surface input with a pointer (a press that focuses a custom view). */
     static native void pointerInput(long handle);
 

@@ -85,7 +85,7 @@ use std::cell::{Cell, RefCell};
 use nsh_core::{
     EventKind, EventPayload, KeyEvent,
     element::SharedString,
-    keymap::{Key, Keystroke},
+    keymap::{Key, Keystroke, Modifiers},
 };
 use objc2::{
     MainThreadMarker, MainThreadOnly, Message, rc::Retained, runtime::ProtocolObject, sel,
@@ -93,7 +93,9 @@ use objc2::{
 use objc2_foundation::{NSArray, NSSet, NSString};
 use objc2_ui_kit::{
     UIFocusEnvironment, UIFocusSystem, UIFocusUpdateContext, UIKey, UIKeyCommand,
-    UIKeyModifierFlags, UIPress, UITouch, UIView, UIWindow,
+    UIKeyInputDownArrow, UIKeyInputEnd, UIKeyInputHome, UIKeyInputLeftArrow, UIKeyInputPageDown,
+    UIKeyInputPageUp, UIKeyInputRightArrow, UIKeyInputUpArrow, UIKeyModifierFlags, UIPress, UITouch,
+    UIView, UIWindow,
 };
 
 use crate::{
@@ -669,6 +671,98 @@ pub(crate) fn tab_key_commands(
         commands.push(command);
     }
     (!commands.is_empty()).then(|| NSArray::from_retained_slice(&commands))
+}
+
+/// The app's shortcuts with a title, as the `UIKeyCommand`s an iPad lists
+/// while Command is held: those that would fire now, so a key none of them
+/// takes stays a press of the focused view. UIKit runs the command instead
+/// of the press ([`titled_command`]).
+pub(crate) fn titled_key_commands(
+    root: &UIView,
+    target: &EventTarget,
+) -> Option<Retained<NSArray<UIKeyCommand>>> {
+    let mut commands = Vec::new();
+    for (stroke, title) in crate::keymap::titled(target, || edits(root)) {
+        let Some(input) = command_input(stroke.key) else {
+            continue;
+        };
+        // SAFETY: `nshTitledKeyCommand:` is implemented by the root view,
+        // which owns the command and outlives it; the input names a key.
+        let command = unsafe {
+            UIKeyCommand::keyCommandWithInput_modifierFlags_action(
+                &input,
+                flags_of(stroke.modifiers),
+                sel!(nshTitledKeyCommand:),
+                root.mtm(),
+            )
+        };
+        command.setDiscoverabilityTitle(Some(&NSString::from_str(&title)));
+        commands.push(command);
+    }
+    (!commands.is_empty()).then(|| NSArray::from_retained_slice(&commands))
+}
+
+/// Whether a text input or hosted view has the keyboard, whose keys are its
+/// own ([`crate::keymap::began`]'s `editing`).
+fn edits(root: &UIView) -> bool {
+    fn responder(view: &UIView) -> Option<Retained<UIView>> {
+        if view.isFirstResponder() {
+            return Some(view.retain());
+        }
+        view.subviews().iter().find_map(|sub| responder(&sub))
+    }
+    responder(root)
+        .is_some_and(|view| !is_root_focus(&view) && view.downcast_ref::<NshView>().is_none())
+}
+
+/// The `UIKeyCommand.input` of `key`; `None` for a key left to its press.
+fn command_input(key: Key) -> Option<Retained<NSString>> {
+    // SAFETY: constants UIKit defines.
+    let named = unsafe {
+        match key {
+            Key::Char(c) => return Some(NSString::from_str(c.encode_utf8(&mut [0; 4]))),
+            Key::Enter => return Some(NSString::from_str("\r")),
+            Key::Up => UIKeyInputUpArrow,
+            Key::Down => UIKeyInputDownArrow,
+            Key::Left => UIKeyInputLeftArrow,
+            Key::Right => UIKeyInputRightArrow,
+            Key::Home => UIKeyInputHome,
+            Key::End => UIKeyInputEnd,
+            Key::PageUp => UIKeyInputPageUp,
+            Key::PageDown => UIKeyInputPageDown,
+            _ => return None,
+        }
+    };
+    Some(named.retain())
+}
+
+/// UIKit's flags of `modifiers`.
+fn flags_of(modifiers: Modifiers) -> UIKeyModifierFlags {
+    let mut flags = UIKeyModifierFlags::empty();
+    flags.set(UIKeyModifierFlags::Shift, modifiers.shift);
+    flags.set(UIKeyModifierFlags::Control, modifiers.ctrl);
+    flags.set(UIKeyModifierFlags::Alternate, modifiers.alt);
+    flags.set(UIKeyModifierFlags::Command, modifiers.cmd);
+    flags
+}
+
+/// `nshTitledKeyCommand:`: fires the app's binding of `command`'s key, as
+/// its press does.
+pub(crate) fn titled_command(root: &UIView, target: &EventTarget, command: &UIKeyCommand) {
+    let (Some(input), flags) = (command.input(), command.modifierFlags()) else {
+        return;
+    };
+    let editing = edits(root);
+    let found = crate::keymap::titled(target, || editing)
+        .into_iter()
+        .map(|(stroke, _)| stroke)
+        .find(|stroke| {
+            flags_of(stroke.modifiers) == flags
+                && command_input(stroke.key).is_some_and(|key| key.isEqualToString(&input))
+        });
+    if let Some(stroke) = found {
+        crate::keymap::titled_fires(target, stroke, editing);
+    }
 }
 
 /// The modifier combinations a Tab command can carry: Shift, Control and

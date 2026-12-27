@@ -18,7 +18,7 @@
 //! layout's character of the same key, as menus do, so shortcuts work on
 //! any layout.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use crate::platform::Os;
 
@@ -934,7 +934,22 @@ pub struct Keymap {
     /// The bindings of typed characters ([`Self::find_typed`]); their
     /// keystroke is not matched.
     typed: Vec<KeyBinding>,
+    /// What the system's list of shortcuts tells of the bindings
+    /// ([`Self::titled`]).
+    titles: Arc<[KeyTitle]>,
     pointer_focus: bool,
+}
+
+/// What a binding does, for the list of the app's shortcuts the system
+/// shows while the user holds Command (iPad) or presses Meta+/ (Android).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyTitle {
+    /// The binding's id ([`KeyBinding::id`]).
+    pub id: u32,
+    /// What it does, in the user's language.
+    pub title: Arc<str>,
+    /// The heading it is listed under; `None`: the app's name.
+    pub group: Option<Arc<str>>,
 }
 
 impl Keymap {
@@ -943,8 +958,29 @@ impl Keymap {
         Keymap {
             bindings,
             typed: Vec::new(),
+            titles: Arc::default(),
             pointer_focus: false,
         }
+    }
+
+    /// The table with `titles` for its bindings ([`Self::titled`]).
+    pub fn with_titles(mut self, titles: impl Into<Arc<[KeyTitle]>>) -> Keymap {
+        self.titles = titles.into();
+        self
+    }
+
+    /// The titles of the table's bindings.
+    pub(crate) fn titles(&self) -> Arc<[KeyTitle]> {
+        self.titles.clone()
+    }
+
+    /// The bindings with a title, in the order they were bound, and what the
+    /// title says.
+    pub fn titled(&self) -> impl Iterator<Item = (&KeyBinding, &KeyTitle)> {
+        self.titles.iter().filter_map(|title| {
+            let binding = self.bindings.iter().find(|b| b.id == title.id)?;
+            Some((binding, title))
+        })
     }
 
     /// The table with `typed` as its bindings of typed characters, oldest

@@ -106,6 +106,14 @@ public final class AppActivity extends Activity {
         if (data == null || !"file".equalsIgnoreCase(data.getScheme())) view.handleUrlSchemeIntent(intent);
     }
 
+    /** The app's shortcuts, in the list the system shows on Meta+/. */
+    @Override
+    public void onProvideKeyboardShortcuts(java.util.List<android.view.KeyboardShortcutGroup> data,
+            android.view.Menu menu, int deviceId) {
+        super.onProvideKeyboardShortcuts(data, menu, deviceId);
+        if (view != null) view.provideKeyboardShortcuts(data);
+    }
+
     /** Android 12 and older: the app gets the back button first. */
     @Override
     @SuppressWarnings("deprecation")

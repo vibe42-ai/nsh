@@ -119,8 +119,8 @@ use std::sync::Arc;
 
 use jni::{
     JNIEnv,
-    objects::JClass,
-    sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong},
+    objects::{JClass, JObject},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jobjectArray},
 };
 use nsh_core::{
     EventKind, EventPayload, KeyEvent, NodeId, PayloadValue, ROOT_ID,
@@ -273,6 +273,61 @@ pub(crate) fn capture_key(key: Key) -> i32 {
 /// A capture rule's modifiers, as `KeyCaptures.java` reads them.
 pub(crate) fn capture_modifiers(m: Modifiers) -> i32 {
     (m.ctrl as i32) | (m.alt as i32) << 1 | (m.shift as i32) << 2 | (m.cmd as i32) << 3
+}
+
+/// `Native.keyTitles`: the bindings with a title, for the system's list of
+/// the app's shortcuts. `null` on failure.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_longbridge_nsh_Native_keyTitles<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    handle: jlong,
+) -> jobjectArray {
+    // SAFETY: Java passes its live handle.
+    let host = unsafe { crate::host::host(handle) };
+    let table = host
+        .keymap
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .table
+        .clone();
+    let titled: Vec<_> = table
+        .iter()
+        .flat_map(|table| table.titled())
+        .filter_map(|(binding, title)| {
+            let stroke = binding.keystroke;
+            Some((title, stroke.key.android_keycode()?, meta_of(stroke.modifiers)))
+        })
+        .collect();
+    let made = (|| -> jni::errors::Result<jobjectArray> {
+        let count = i32::try_from(titled.len() * 3).unwrap_or(0);
+        let items = env.new_object_array(count, "java/lang/Object", JObject::null())?;
+        for (at, (title, code, meta)) in (0..count).step_by(3).zip(titled) {
+            // A long list keeps no more than one entry's references.
+            env.with_local_frame(8, |env| -> jni::errors::Result<()> {
+                let name = env.new_string(&title.title)?;
+                env.set_object_array_element(&items, at, name)?;
+                if let Some(group) = &title.group {
+                    let group = env.new_string(group)?;
+                    env.set_object_array_element(&items, at + 1, group)?;
+                }
+                let key = env.new_int_array(2)?;
+                env.set_int_array_region(&key, 0, &[code, meta])?;
+                env.set_object_array_element(&items, at + 2, key)
+            })?;
+        }
+        Ok(items.into_raw())
+    })();
+    made.unwrap_or(std::ptr::null_mut())
+}
+
+/// Android's meta state of `modifiers` (`KeyEvent.META_*_ON`).
+fn meta_of(modifiers: Modifiers) -> i32 {
+    let on = |held: bool, flag: i32| if held { flag } else { 0 };
+    on(modifiers.shift, META_SHIFT_ON)
+        | on(modifiers.alt, META_ALT_ON)
+        | on(modifiers.ctrl, META_CTRL_ON)
+        | on(modifiers.cmd, META_META_ON)
 }
 
 /// A key went down (`repeat`: an auto-repeat of a held key) at `time`

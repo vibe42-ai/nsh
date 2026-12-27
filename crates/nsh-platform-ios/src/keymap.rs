@@ -301,6 +301,43 @@ fn fire(target: &EventTarget, id: u32) {
     );
 }
 
+/// The app's bindings with a title that would fire now, and their titles
+/// ([`Keymap::titled`]). `editing` as in [`began`], asked only when there
+/// are any.
+pub(crate) fn titled(
+    target: &EventTarget,
+    editing: impl FnOnce() -> bool,
+) -> Vec<(Keystroke, Arc<str>)> {
+    let state = target.keymap();
+    let Some(table) = state.table.borrow().clone() else {
+        return Vec::new();
+    };
+    if table.titled().next().is_none() {
+        return Vec::new();
+    }
+    let editing = editing();
+    table
+        .titled()
+        .filter(|(binding, _)| {
+            table.find_at(ROOT_ID, binding.keystroke, editing, false, false)
+                == KeyMatch::Fire(binding.id)
+        })
+        .map(|(binding, title)| (binding.keystroke, title.title.clone()))
+        .collect()
+}
+
+/// Fires the binding of `stroke`, which the system delivered as a
+/// `UIKeyCommand` instead of a press.
+pub(crate) fn titled_fires(target: &EventTarget, stroke: Keystroke, editing: bool) {
+    let state = target.keymap();
+    let Some(table) = state.table.borrow().clone() else {
+        return;
+    };
+    if let KeyMatch::Fire(id) = table.find_at(ROOT_ID, stroke, editing, false, false) {
+        fire(target, id);
+    }
+}
+
 /// A Tab delivered as a `UIKeyCommand` (`wantsPriorityOverSystemBehavior`,
 /// which has no `UIPress`): runs the app's binding for it first, as a press
 /// does. True when a binding consumed the key; a pass-through binding fires

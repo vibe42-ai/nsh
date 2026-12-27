@@ -19,7 +19,7 @@ use std::{
 use nsh_core::{
     EventKind, NodeId, Op, Prop, ROOT_ID,
     actions::ActionKeymap,
-    keymap::{KeyBinding, Keystroke, OverFocused, When, apple_keys},
+    keymap::{KeyBinding, KeyTitle, Keystroke, OverFocused, When, apple_keys},
 };
 use rquickjs::qjs;
 
@@ -36,8 +36,13 @@ struct Binding {
     options: Options,
     /// The window it fires in (`None`: every window).
     window: Option<NodeId>,
+    title: Option<Title>,
     handler: V,
 }
+
+/// What the system's list of shortcuts tells of a binding: `title`, under
+/// the heading `group`.
+type Title = (Arc<str>, Option<Arc<str>>);
 
 /// How a binding fires: `keymap.bind`'s options.
 #[derive(Clone, Copy, Default)]
@@ -138,6 +143,21 @@ fn make(cx: Ctx) -> Raw {
         Ok(obj)
     })();
     made.map_or(qjs::JS_EXCEPTION, V::take)
+}
+
+/// The options' `title` and `group`.
+fn parse_title(cx: Ctx, options: Raw) -> R<Option<Title>> {
+    if !js::is_object(options) {
+        return Ok(None);
+    }
+    let text = |name: &str| -> R<Option<Arc<str>>> {
+        let value = js::opt_string(cx, js::get(cx, options, name)?.raw())?;
+        Ok(value.filter(|text| !text.is_empty()).map(Arc::from))
+    };
+    let Some(title) = text("title")? else {
+        return Ok(None);
+    };
+    Ok(Some((title, text("group")?)))
 }
 
 /// The options: `when` (`undefined`, `"always"` or `"notEditing"`),
@@ -274,6 +294,7 @@ native! {
             };
             (vec![(text, V::dup(cx, args.get(1)))], args.get(2))
         };
+        let title = parse_title(cx, options)?;
         let options = parse_options(cx, options)?;
         let current = crate::window::current_node(cx);
         let window = match options.scope {
@@ -323,6 +344,7 @@ native! {
                 keystroke,
                 options,
                 window,
+                title: title.clone(),
                 handler,
             },
         ));
@@ -502,10 +524,23 @@ fn send(cx: Ctx) -> R<()> {
         }
     });
     table.extend(views);
+    let titles: Vec<KeyTitle> = bindings
+        .iter()
+        .filter_map(|b| {
+            let (title, group) = b.title.clone()?;
+            Some(KeyTitle {
+                id: b.id,
+                title,
+                group,
+            })
+        })
+        .collect();
     drop(bindings);
     let op = Op::SetProp {
         id: ROOT_ID,
-        prop: Prop::Keymap(Arc::new(nsh_core::keymap::Keymap::new(table))),
+        prop: Prop::Keymap(Arc::new(
+            nsh_core::keymap::Keymap::new(table).with_titles(titles),
+        )),
     };
     crate::dom::push_op(cx, op).map_err(|_| js::Throw)
 }
@@ -680,6 +715,12 @@ export interface KeyBindingOptions {
    * `"window"`: only the window it is bound in; binding it in the app root
    * is an error. */
   scope?: "app" | "window";
+  /** What the binding does, in the user's language: it is then listed among
+   * the app's shortcuts, which the system shows while the user holds Command
+   * (iPad) or presses Meta+/ (Android). */
+  title?: string;
+  /** The heading {@link title} is listed under (default the app's name). */
+  group?: string;
 }
 
 /** The app's keyboard shortcuts: on the desktops, the web, and iOS and

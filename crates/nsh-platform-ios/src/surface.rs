@@ -32,6 +32,7 @@ use objc2_ui_kit::{
     UIApplicationDidEnterBackgroundNotification, UIApplicationState,
     UIApplicationWillEnterForegroundNotification, UIApplicationWillResignActiveNotification,
     UIDevice, UIFocusAnimationCoordinator, UIFocusUpdateContext, UIFont, UIFontTextStyleBody,
+    UIKeyCommand,
     UIKeyboardAnimationCurveUserInfoKey, UIKeyboardAnimationDurationUserInfoKey,
     UIKeyboardDidChangeFrameNotification, UIKeyboardDidShowNotification,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
@@ -365,6 +366,21 @@ define_class!(
         #[unsafe(method(canBecomeFirstResponder))]
         fn can_become_first_responder(&self) -> bool {
             true
+        }
+
+        /// The app's shortcuts with a title, which the system lists while
+        /// Command is held.
+        #[unsafe(method_id(keyCommands))]
+        fn key_commands(&self) -> Option<Retained<NSArray<UIKeyCommand>>> {
+            self.target()
+                .and_then(|target| crate::keyboard::titled_key_commands(self, &target))
+        }
+
+        #[unsafe(method(nshTitledKeyCommand:))]
+        fn nsh_titled_key_command(&self, command: &UIKeyCommand) {
+            if let Some(target) = self.target() {
+                crate::keyboard::titled_command(self, &target, command);
+            }
         }
 
         /// Hardware keys no responder inside handled: the app's shortcuts

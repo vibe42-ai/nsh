@@ -145,6 +145,29 @@ public class NshView extends FrameLayout {
         return keys.dispatchKeyShortcutEvent(e) || super.dispatchKeyShortcutEvent(e);
     }
 
+    /**
+     * Adds the app's shortcuts that have a title ({@code keymap.bind}'s {@code title}) to {@code data}, for the list the
+     * system shows on Meta+/: the activity's {@code onProvideKeyboardShortcuts} calls it.
+     */
+    public void provideKeyboardShortcuts(java.util.List<android.view.KeyboardShortcutGroup> data) {
+        Object[] titles = handle == 0 ? null : Native.keyTitles(handle);
+        if (titles == null) return;
+        java.util.Map<String, android.view.KeyboardShortcutGroup> groups = new java.util.LinkedHashMap<>();
+        for (int i = 0; i + 2 < titles.length; i += 3) {
+            String name = (String) titles[i + 1];
+            int[] key = (int[]) titles[i + 2];
+            android.view.KeyboardShortcutGroup group = groups.get(name);
+            if (group == null) {
+                CharSequence label = name != null ? name
+                        : getContext().getApplicationInfo().loadLabel(getContext().getPackageManager());
+                group = new android.view.KeyboardShortcutGroup(label);
+                groups.put(name, group);
+            }
+            group.addItem(new android.view.KeyboardShortcutInfo((String) titles[i], key[0], key[1]));
+        }
+        data.addAll(groups.values());
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
