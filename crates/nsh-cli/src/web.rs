@@ -188,7 +188,7 @@ pub(crate) fn package(
         } else {
             app_split(built, &plan, &linkable, &exports)?
         };
-        let (split, glue) = link(&linkable, &keep, &lazy, bindgen.as_ref())?;
+        let (split, glue) = link(&linkable, &keep, &lazy, bindgen.as_ref(), options.symbols)?;
         for side in &split.sides {
             let file = side_file_name(&side.gates);
             let url = site.add(&format!("{file}.wasm"), &side.bytes)?;
@@ -261,6 +261,7 @@ pub(crate) fn package(
         }
         assets.insert(asset.path.clone(), url.into());
     }
+    let locales = publish_locales(&site, options.entry)?;
     // The page imports it as it is: one module, its imports absolute URLs.
     let host = match &config.web.host {
         Some(path) => {
@@ -275,6 +276,9 @@ pub(crate) fn package(
         Some(icon) => Icons::write(&site, icon)?,
         None => Icons::default(),
     };
+    let (lazy_fonts, fonts): (Vec<_>, Vec<_>) = fonts
+        .into_iter()
+        .partition(|font| is_lazy_font(font, &config.web.lazy_fonts));
     let (fonts, chunk_fonts) = font_loads(&fonts, &built.code, &built.chunks);
     let appearance = Appearance::of(config);
     fs::write(
@@ -298,6 +302,12 @@ pub(crate) fn package(
         "entryChunks": built.entry_imports,
         "host": host.map(|host| site.module(&host)),
     });
+    if !locales.is_empty() && !built.rust_root {
+        app["locales"] = locales.into();
+    }
+    if !lazy_fonts.is_empty() {
+        app["lazyFonts"] = lazy_fonts.into();
+    }
     if let Some(glue) = &glue {
         app["glue"] = glue.as_str().into();
     }
@@ -640,9 +650,13 @@ pub(crate) fn link(
     keep: &[&str],
     lazy: &[&str],
     bindgen: Option<&BindgenRun>,
+    symbols: Option<&Path>,
 ) -> anyhow::Result<(prune::split::Split, Option<PathBuf>)> {
     let mut split = split::split(linkable, keep, lazy, bindgen.is_some())?;
     let Some(run) = bindgen else {
+        if symbols.is_some() {
+            bail!("--symbols needs a runtime with wasm-bindgen glue");
+        }
         return Ok((split, None));
     };
     let input = run.out.join(format!("{}-split.wasm", run.name));
@@ -654,6 +668,10 @@ pub(crate) fn link(
     let processed = fs::read(&output).with_context(|| format!("read {}", output.display()));
     let main = processed.and_then(|processed| {
         split::check_processed(&split.main, &processed)?;
+        if let Some(path) = symbols {
+            fs::write(path, prune::symbols(&processed)?)
+                .with_context(|| format!("write {}", path.display()))?;
+        }
         prune::unlinked(&processed)
     });
     match main {
@@ -2367,6 +2385,15 @@ fn url_path(path: &str) -> String {
     out
 }
 
+/// Whether nsh.json `web.lazyFonts` lists the font at `path`, itself or a
+/// directory it is in.
+fn is_lazy_font(path: &str, lazy: &[String]) -> bool {
+    lazy.iter().any(|entry| {
+        let entry = entry.trim_start_matches("./");
+        path == entry || (entry.ends_with('/') && path.starts_with(entry))
+    })
+}
+
 /// When the page fetches each font (`fonts`, paths): those only chunks
 /// register (`font("asset:/<path>")` in their code, as the bundler writes
 /// font imports) come with the chunk that needs them, by chunk id; the
@@ -2398,6 +2425,32 @@ fn font_loads(
         }
     }
     (eager, by_chunk)
+}
+
+/// Writes the translations of `entry`'s app, a file per language, and gives
+/// their URLs by language. A file has every text its language shows, those it
+/// falls back to (a shorter tag's, then English) with its own: showing the app
+/// in a language takes one file.
+fn publish_locales(
+    site: &Site,
+    entry: &Path,
+) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+    let dir = nsh_bundler::app_dir::app_dir_of(entry);
+    let translations = nsh_i18n::read_translations(&dir).map_err(anyhow::Error::msg)?;
+    let mut urls = serde_json::Map::new();
+    for locale in translations.keys() {
+        let mut tags = vec!["en"];
+        tags.extend(locale.match_indices('-').map(|(end, _)| &locale[..end]));
+        tags.push(locale);
+        let mut texts = BTreeMap::new();
+        for table in tags.iter().filter_map(|tag| translations.get(*tag)) {
+            texts.extend(table);
+        }
+        let json = serde_json::to_vec(&texts)?;
+        let url = site.add(&format!("locales/{locale}.json"), &json)?;
+        urls.insert(locale.clone(), url.into());
+    }
+    Ok(urls)
 }
 
 /// Fonts are read synchronously when the app starts or imports them: the
@@ -2737,6 +2790,42 @@ mod tests {
     use nsh_core::element::Registry;
 
     use super::*;
+
+    #[test]
+    fn lazy_fonts_are_files_or_directories() {
+        let lazy = ["fonts/samples/".to_owned(), "./fonts/Brand.ttf".to_owned()];
+        assert!(is_lazy_font("fonts/samples/Fira.ttf", &lazy));
+        assert!(is_lazy_font("fonts/Brand.ttf", &lazy));
+        assert!(!is_lazy_font("fonts/samples-ui/Fira.ttf", &lazy));
+        assert!(!is_lazy_font("fonts/Body.ttf", &lazy));
+    }
+
+    #[test]
+    fn a_language_is_published_with_the_texts_it_falls_back_to() {
+        let dir = std::env::temp_dir().join(format!("nsh-web-locales-{}", std::process::id()));
+        fs::create_dir_all(dir.join("locales")).unwrap();
+        fs::write(dir.join("nsh.json"), "{}").unwrap();
+        let entry = dir.join("App.tsx");
+        fs::write(&entry, "").unwrap();
+        for (name, json) in [
+            ("en", r#"{ "hello": "Hello", "only": "English" }"#),
+            ("zh", r#"{ "hello": "你好", "bye": "再见" }"#),
+            ("zh-Hant", r#"{ "hello": "妳好" }"#),
+        ] {
+            fs::write(dir.join(format!("locales/{name}.json")), json).unwrap();
+        }
+        let out = dir.join("site");
+        let site = Site::new(&out, None).unwrap();
+        let urls = publish_locales(&site, &entry).unwrap();
+        assert_eq!(urls.keys().collect::<Vec<_>>(), ["en", "zh", "zh-Hant"]);
+        let path = out.join(urls["zh-Hant"].as_str().unwrap());
+        let texts: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            texts,
+            serde_json::json!({ "bye": "再见", "hello": "妳好", "only": "English" })
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_rust_app_loads_its_parts_and_shaders_on_demand() {
