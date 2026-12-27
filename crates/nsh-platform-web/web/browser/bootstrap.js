@@ -6204,9 +6204,21 @@
 	* the app has, `setLocale`, and `addTranslations`. The engine gets
 	* them too (ops 407, 408 and 409), for the core's components and the language
 	* it reports. The browser's own `Intl` formats every language, so the
-	* bundle's language data stays unused here. */
-	function createI18n(reactive, invoke, env) {
+	* bundle's language data stays unused here.
+	*
+	* A published page keeps each language's texts in a file of its own
+	* (`nsh package --target web`): the bundle names the languages (`locales`)
+	* and `apart` (the player's `locales`) has the tables the page fetched before
+	* the app started (`tables`), fetches another one when the app first shows in
+	* it (`load`), the previous language's texts showing until it is there, and
+	* hears what `setLocale` chose (`chosen`). */
+	function createI18n(reactive, invoke, env, apart) {
 		let translations = Object.create(null);
+		/** The languages whose tables the page has apart, else `null`. */
+		let available = null;
+		/** The language whose texts showed last, while another one's load. */
+		let last = "en";
+		const loads = /* @__PURE__ */ new Map();
 		const version = reactive.signal(0);
 		/** `key`'s text in `locale`, each shorter tag, then English. */
 		const lookup = (locale, key) => {
@@ -6218,10 +6230,48 @@
 			const en = Object.hasOwn(translations, "en") ? translations.en : void 0;
 			return locale === "en" ? void 0 : en && Object.hasOwn(en, key) ? en[key] : void 0;
 		};
-		/** Whether the translations have `tag` or a shorter tag of it. */
-		const has = (tag) => {
-			for (; tag; tag = tag.includes("-") ? tag.slice(0, tag.lastIndexOf("-")) : "") if (Object.hasOwn(translations, tag)) return true;
-			return false;
+		/** `tag` or the longest shorter tag of it the translations have. */
+		const match = (tag) => {
+			for (; tag; tag = tag.includes("-") ? tag.slice(0, tag.lastIndexOf("-")) : "") if (available ? available.includes(tag) : Object.hasOwn(translations, tag)) return tag;
+		};
+		const has = (tag) => match(tag) !== void 0;
+		/** The table `locale` shows with is not here: it is asked for once, and
+		* again a while after a failure. */
+		const request = (locale) => {
+			const tag = available ? match(locale) : void 0;
+			if (tag === void 0 || Object.hasOwn(translations, tag)) return false;
+			if (!loads.has(tag)) loads.set(tag, apart.load(tag).then((table) => {
+				last = tag;
+				add([[tag, texts(table)]]);
+			}).catch((error) => {
+				console.warn(`[nsh] translations of ${tag}: ${error?.message ?? error}`);
+				setTimeout(() => {
+					loads.delete(tag);
+					version.update((value) => value + 1);
+				}, 3e3);
+			}));
+			return true;
+		};
+		const texts = (table) => {
+			const out = Object.create(null);
+			for (const [key, value] of Object.entries(table)) if (typeof value === "string") out[key] = value;
+			return out;
+		};
+		/** Adds the `[locale, texts]` of `entries` to the translations. */
+		const add = (entries) => {
+			const next = Object.create(null);
+			for (const [locale, table] of Object.entries(translations)) next[locale] = table;
+			const added = Object.create(null);
+			for (const [locale, table] of entries) {
+				const merged = Object.create(null);
+				if (Object.hasOwn(next, locale)) Object.assign(merged, next[locale]);
+				Object.assign(merged, table);
+				next[locale] = merged;
+				added[locale] = table;
+			}
+			translations = next;
+			version.update((value) => value + 1);
+			invoke(409, [JSON.stringify(added)]);
 		};
 		/** The first of the user's preferred languages the app has, else the locale. */
 		const shown = () => env.api.localeSettings().languages.find(has) ?? env.api.locale();
@@ -6231,12 +6281,14 @@
 					key = String(key);
 					version();
 					const { locale = shown(), ...args } = options && typeof options === "object" ? options : {};
-					const text = lookup(String(locale), key);
+					let text = lookup(String(locale), key);
+					if (request(String(locale)) && text === void 0) text = lookup(last, key);
 					if (text === void 0) return `${locale}.${key}`;
 					return text.replace(/%\{([^{}]+)\}/g, (pattern, name) => Object.hasOwn(args, name) ? String(args[name]) : pattern);
 				},
 				setLocale(locale) {
 					if (locale == null) {
+						if (available) apart.chosen(null);
 						invoke(408, [null]);
 						return;
 					}
@@ -6247,12 +6299,16 @@
 						tag = void 0;
 					}
 					if (typeof locale !== "string" || !tag) throw new RangeError("setLocale: expected a BCP 47 language tag (\"zh-CN\") or null");
+					if (available) {
+						apart.chosen(tag);
+						request(tag);
+					}
 					env.showLocale(tag);
 					invoke(408, [tag]);
 				},
 				availableLocales: () => {
 					version();
-					return Object.keys(translations).sort();
+					return (available ? [...available] : Object.keys(translations)).sort();
 				},
 				addTranslations(map) {
 					if (!map || typeof map !== "object" || Array.isArray(map)) throw new TypeError("addTranslations: expected an object of { [locale]: { [key]: string } }");
@@ -6266,39 +6322,32 @@
 						}
 						entries.push([locale, texts]);
 					}
-					if (!entries.length) return;
-					const next = Object.create(null);
-					for (const [locale, table] of Object.entries(translations)) next[locale] = table;
-					const added = Object.create(null);
-					for (const [locale, texts] of entries) {
-						const merged = Object.create(null);
-						if (Object.hasOwn(next, locale)) Object.assign(merged, next[locale]);
-						Object.assign(merged, texts);
-						next[locale] = merged;
-						added[locale] = texts;
-					}
-					translations = next;
-					version.update((value) => value + 1);
-					invoke(409, [JSON.stringify(added)]);
+					if (entries.length) add(entries);
 				}
 			},
 			setup(json) {
 				let parsed;
 				try {
-					parsed = JSON.parse(json).translations ?? {};
+					parsed = JSON.parse(json);
 				} catch {
 					return;
 				}
 				const next = Object.create(null);
-				for (const [locale, table] of Object.entries(parsed)) {
-					if (!table || typeof table !== "object") continue;
-					const texts = Object.create(null);
-					for (const [key, value] of Object.entries(table)) if (typeof value === "string") texts[key] = value;
-					next[locale] = texts;
-				}
+				if (Array.isArray(parsed.locales) && apart) {
+					available = parsed.locales;
+					for (const [locale, table] of Object.entries(apart.tables)) {
+						next[locale] = texts(table);
+						last = locale;
+					}
+				} else for (const [locale, table] of Object.entries(parsed.translations ?? {})) if (table && typeof table === "object") next[locale] = texts(table);
 				translations = next;
 				version.update((value) => value + 1);
-				invoke(407, [json]);
+				if (!available) {
+					invoke(407, [json]);
+					return;
+				}
+				const known = Object.fromEntries(available.map((locale) => [locale, next[locale] ?? {}]));
+				invoke(407, [JSON.stringify({ translations: known })]);
 			}
 		};
 	}

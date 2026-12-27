@@ -979,6 +979,12 @@ struct PackageArgs {
     /// Not for an app with Rust components or wasm-bindgen glue.
     #[arg(long)]
     shared_runtime: bool,
+    /// Web only (ignored for other targets): write the names of the published
+    /// runtime's functions to FILE, one `<index> <name>` per line, for
+    /// tools that profile it or split it further. The site itself carries no
+    /// names. Only for a runtime with wasm-bindgen glue.
+    #[arg(long, value_name = "FILE")]
+    symbols: Option<PathBuf>,
 }
 
 /// `nsh compat`'s actions.
@@ -1735,6 +1741,7 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
                 device,
                 asset_url,
                 shared_runtime,
+                symbols,
             } = *args;
             check::advise(&entry);
             let mut config = package::read_config(&entry)?;
@@ -1765,6 +1772,7 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
                 device: device.as_deref(),
                 asset_url: asset_url.as_deref(),
                 shared_runtime,
+                symbols: symbols.as_deref(),
                 development: false,
             })
         }
