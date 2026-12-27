@@ -485,9 +485,7 @@ misses the deadline is not waited for again until it catches up (`docs/dev/macos
   its own first (a long press, a selection, `NshComponentContext.keepTouch()`) makes the waiting gate fail. The gated `Box` takes the
   touches that go down on it, so a scroll view it lies over (a sibling under it) never gets them, and hands a tap
   (no activation, within the touch slop) to the nearest pressable `Box` around it. Web: `nsh.js` defers its
-  drag scrolling while the gate is undecided, and a scroll view inside the gate leaves the gate's axis out of its
-  `touch-action` (`--nsh-touch-x` / `-y`) unless it scrolls along it: the browser would take the drag, and cancel the
-  pointer. The activation travels with the touches (`TouchEvent::activated`; the
+  drag scrolling while the gate is undecided. The activation travels with the touches (`TouchEvent::activated`; the
   iOS gate hands it to the root's tracker, which reports it with these touches or the next), and the gated view
   becomes the responder (its termination request is honored as for any claim). Its own `…ShouldSetResponder`
   handlers (and a Rust element's other claims) are never asked: the view is a responder exactly when its pan is

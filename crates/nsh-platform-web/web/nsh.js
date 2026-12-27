@@ -432,18 +432,6 @@ const KEYFRAMES = `
 .nsh-pan-left { touch-action: pan-y; touch-action: pan-left pan-y; }
 .nsh-pan-down { touch-action: pan-x; touch-action: pan-x pan-down; }
 .nsh-pan-up { touch-action: pan-x; touch-action: pan-x pan-up; }
-/* A scroll view inside a pan that does not scroll along the pan's axis leaves
-   that axis to the pan: the browser asks the views from the touched one up to
-   the nearest scroll view only, so with both allowed there it would take the
-   drag and cancel the pan. Inherited down to the next scroll view that does. */
-.nsh-pan-x, .nsh-pan-left, .nsh-pan-right { --nsh-touch-x: ; }
-.nsh-pan-y, .nsh-pan-up, .nsh-pan-down { --nsh-touch-y: ; }
-@supports (touch-action: pan-right) {
-  .nsh-pan-right { --nsh-touch-x: pan-right; }
-  .nsh-pan-left { --nsh-touch-x: pan-left; }
-  .nsh-pan-down { --nsh-touch-y: pan-down; }
-  .nsh-pan-up { --nsh-touch-y: pan-up; }
-}
 .nsh-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Scroll indicators: a thin, translucent thumb with no track, as on phones,
    rather than the platform's scrollbar (with arrow buttons on Windows).
@@ -538,19 +526,14 @@ img.nsh-fill { pointer-events: none; }
 /* A one-axis scroll view keeps only its own axis's overscroll: a swipe
    across it (vertical over a horizontal one, as over an editor's text
    inside its vertical scroll) scrolls the scroll view around it. */
-.nsh-scroll.nsh-ox.nsh-ox { overflow-x: auto; overflow-y: hidden; overscroll-behavior-y: auto;
-  touch-action: pan-x var(--nsh-touch-y, pan-y); }
-.nsh-scroll.nsh-oy.nsh-oy { overflow-x: hidden; overflow-y: auto; overscroll-behavior-x: auto;
-  touch-action: var(--nsh-touch-x, pan-x) pan-y; }
-.nsh-scroll.nsh-ox:not(.nsh-fits) { --nsh-touch-x: pan-x; }
-.nsh-scroll.nsh-oy:not(.nsh-fits) { --nsh-touch-y: pan-y; }
+.nsh-scroll.nsh-ox.nsh-ox { overflow-x: auto; overflow-y: hidden; overscroll-behavior-y: auto; }
+.nsh-scroll.nsh-oy.nsh-oy { overflow-x: hidden; overflow-y: auto; overscroll-behavior-x: auto; }
 .nsh-scroll.nsh-oxy.nsh-oxy { overflow: auto; }
 .nsh-scroll.nsh-onone.nsh-onone { overflow: hidden; }
 /* A scroll view whose content fits along its axis has nothing to scroll
    (\`nsh-fits\`): a swipe along it scrolls the scroll view around it, as on
    Android, instead of stopping at its \`contain\` and moving nothing. */
-.nsh-scroll.nsh-fits.nsh-fits { overscroll-behavior: auto;
-  touch-action: var(--nsh-touch-x, pan-x) var(--nsh-touch-y, pan-y); }
+.nsh-scroll.nsh-fits.nsh-fits { overscroll-behavior: auto; }
 .nsh-scroll.nsh-zoom.nsh-zoom { touch-action: none; }
 .nsh-snap-x { scroll-snap-type: x mandatory; }
 .nsh-snap-y { scroll-snap-type: y mandatory; }
