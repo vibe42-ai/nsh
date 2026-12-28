@@ -2013,6 +2013,7 @@ impl Mounter {
                     crate::system::set_appearance(appearance, root.native.view());
                 }
             }
+            MountItem::WindowAppearance { .. } => {}
             MountItem::LayoutDirection { rtl } => {
                 self.rtl = rtl;
                 for (_, s) in self.views.iter() {

@@ -298,6 +298,9 @@ pub(crate) struct Surface {
     /// The app's appearance (`nsh.json`, `setColorScheme`): the color
     /// scheme is the system's resolved with it ([`crate::system`]).
     pub(crate) appearance: Cell<nsh_core::platform::Appearance>,
+    /// Per-window appearance overrides (`WindowRef.setColorScheme`), by window
+    /// root node id.
+    pub(crate) window_appearances: RefCell<FxHashMap<NodeId, nsh_core::platform::Appearance>>,
     /// The embedding app's light or dark mode
     /// ([`crate::AppView::set_appearance`]), which stands in for the
     /// system's (`None`: the system's).
@@ -512,6 +515,7 @@ impl Surface {
             pending: RefCell::new(Arc::new(AtomicBool::new(false))),
             environment: Cell::new(environment),
             appearance: Cell::default(),
+            window_appearances: RefCell::default(),
             host_dark: Cell::new(None),
             chunks: RefCell::new(None),
             host_environment: Cell::default(),

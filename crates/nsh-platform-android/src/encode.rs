@@ -393,6 +393,7 @@ pub(crate) fn encode(
                 e.int(APPEARANCE);
                 e.int(appearance as i32);
             }
+            MountItem::WindowAppearance { .. } => {}
             MountItem::Canvas { id, drawing } => {
                 e.int(CANVAS);
                 e.int(id as i32);
