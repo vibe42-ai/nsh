@@ -101,6 +101,6 @@ pub use crate::{
     image::AssetBase,
     native::{ComponentContext, ComponentFactory, Components, NativeComponent},
     presenting::{native_view, presenting_view},
-    replace::replace_app,
+    replace::{patch_app, replace_app},
     text::CoreTextEngine,
 };

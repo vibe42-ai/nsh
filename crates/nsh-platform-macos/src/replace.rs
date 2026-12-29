@@ -13,7 +13,7 @@
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 use nsh_core::desktop::WindowKind;
-use nsh_engine::{Bundle, EngineConfig};
+use nsh_engine::{Bundle, EngineConfig, HotUpdate};
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -88,6 +88,23 @@ pub fn replace_app(
         settle(Instant::now(), move || {
             crate::app::replace_running(bundle, asset_base, on_start);
         });
+    });
+}
+
+/// Applies a development update to the app [`crate::run_app`] runs, in place:
+/// the changed modules run again, everything else keeps its state. For a host
+/// that takes its bundles from a dev server itself (`nsh_dev::DevClient`),
+/// without this crate's `dev` feature. The running bundle must be one the dev
+/// server sent (the hot format, [`nsh_engine::Policy::development`]).
+///
+/// `on_failed` runs on the main thread when the update cannot be applied in
+/// place: load its whole bundle with [`replace_app`]. An update whose code
+/// throws is logged instead, as the next one can fix it. May be called from
+/// any thread. A [`replace_app`] before it may still wait for the user to
+/// finish: send updates only once its `on_start` ran.
+pub fn patch_app(update: HotUpdate, on_failed: impl Fn() + Send + 'static) {
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        crate::app::patch_running(update, on_failed);
     });
 }
 

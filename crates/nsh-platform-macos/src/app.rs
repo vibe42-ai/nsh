@@ -1269,6 +1269,26 @@ pub(crate) fn replace_running(
     crate::replace::start(view.surface(), config, on_start);
 }
 
+/// [`crate::patch_app`], on the main thread.
+pub(crate) fn patch_running(update: nsh_engine::HotUpdate, on_failed: impl Fn() + 'static) {
+    let view = RUNNING.with(|running| running.borrow().as_ref().map(|r| r.view.clone()));
+    let Some(view) = view else {
+        return on_failed();
+    };
+    let mut update = Some(update);
+    let surface = view.surface();
+    surface.control(|control| {
+        if let Some(update) = update.take() {
+            control.hot_update(update);
+        }
+    });
+    // No engine runs: the update is still here.
+    if update.is_some() {
+        return on_failed();
+    }
+    surface.set_hot_update_failed(on_failed);
+}
+
 /// Quits the standalone runner as [`quit_app`] does, and starts the app
 /// again once this process has exited ([`nsh_core::restart`]). With no
 /// standalone runner this has no effect.
