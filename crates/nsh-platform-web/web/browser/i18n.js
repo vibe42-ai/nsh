@@ -12,7 +12,10 @@
  * the app started (`tables`), fetches another one when the app first shows in
  * it (`load`), the previous language's texts showing until it is there, and
  * hears what `setLocale` chose (`chosen`). */
-export function createI18n(reactive, invoke, env, apart) {
+export function createI18n(reactive, invoke, env, wake, apart) {
+  // Queues work for the core, which only a pump of the engine takes: the app may be in a timer of the browser's,
+  // which nothing pumps after.
+  const write = (op, args) => { const result = invoke(op, args); wake(); return result; };
   let translations = Object.create(null);
   /** The languages whose tables the page has apart, else `null`. */
   let available = null;
@@ -71,7 +74,7 @@ export function createI18n(reactive, invoke, env, apart) {
     }
     translations = next;
     version.update(value => value + 1);
-    invoke(409, [JSON.stringify(added)]);
+    write(409, [JSON.stringify(added)]);
   };
   /** The first of the user's preferred languages the app has, else the locale. */
   const shown = () => env.api.localeSettings().languages.find(has) ?? env.api.locale();
@@ -86,13 +89,13 @@ export function createI18n(reactive, invoke, env, apart) {
       return text.replace(/%\{([^{}]+)\}/g, (pattern, name) => Object.hasOwn(args, name) ? String(args[name]) : pattern);
     },
     setLocale(locale) {
-      if (locale == null) { if (available) apart.chosen(null); invoke(408, [null]); return; }
+      if (locale == null) { if (available) apart.chosen(null); write(408, [null]); return; }
       let tag;
       try { [tag] = Intl.getCanonicalLocales(locale); } catch { tag = undefined; }
       if (typeof locale !== "string" || !tag) throw new RangeError('setLocale: expected a BCP 47 language tag ("zh-CN") or null');
       if (available) { apart.chosen(tag); request(tag); }
       env.showLocale(tag);
-      invoke(408, [tag]);
+      write(408, [tag]);
     },
     availableLocales: () => { version(); return (available ? [...available] : Object.keys(translations)).sort(); },
     addTranslations(map) {
@@ -132,11 +135,11 @@ export function createI18n(reactive, invoke, env, apart) {
       }
       translations = next;
       version.update(value => value + 1);
-      if (!available) { invoke(407, [json]); return; }
+      if (!available) { write(407, [json]); return; }
       // The engine knows every language the app has, those without a table
       // yet too.
       const known = Object.fromEntries(available.map(locale => [locale, next[locale] ?? {}]));
-      invoke(407, [JSON.stringify({ translations: known })]);
+      write(407, [JSON.stringify({ translations: known })]);
     },
   };
 }

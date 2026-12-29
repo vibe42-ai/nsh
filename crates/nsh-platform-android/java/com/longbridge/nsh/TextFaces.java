@@ -96,7 +96,7 @@ final class TextFaces implements TextShaper.GlyphsConsumer {
     /** Adds the characters {@code start} to {@code end}, whose glyphs start at {@code glyph}. */
     private void add(int start, int end, PositionedGlyphs glyphs, int glyph, Paint paint) {
         if (glyph >= glyphs.glyphCount() || glyphs.getGlyphId(glyph) == 0) return;
-        String name = name(glyphs, glyph, paint.getTypeface());
+        String name = name(glyphs, glyph, paint);
         int face = names.indexOf(name);
         if (face < 0) {
             face = names.size();
@@ -134,10 +134,11 @@ final class TextFaces implements TextShaper.GlyphsConsumer {
     }
 
     /**
-     * What tells the font of a glyph, shaped for {@code asked}, from every other: its file, its place in a collection,
+     * What tells the font of a glyph, shaped with {@code paint}, from every other: its file, its place in a collection,
      * its axes, and how Android changes its outlines.
      */
-    private static String name(PositionedGlyphs glyphs, int glyph, Typeface asked) {
+    private static String name(PositionedGlyphs glyphs, int glyph, Paint paint) {
+        Typeface asked = paint.getTypeface();
         Font font = glyphs.getFont(glyph);
         File file = font.getFile();
         StringBuilder name = new StringBuilder();
@@ -147,6 +148,9 @@ final class TextFaces implements TextShaper.GlyphsConsumer {
         for (Map.Entry<String, Float> axis : axes(glyphs, glyph).entrySet()) {
             name.append(' ').append(axis.getKey()).append('=').append(axis.getValue());
         }
+        // Axes the paint holds itself, which the font does not say (`TextLayouts.paintAxes`).
+        String held = paint.getFontVariationSettings();
+        if (held != null) name.append(' ').append(held);
         if (Build.VERSION.SDK_INT >= 35) {
             if (glyphs.getFakeBold(glyph)) name.append(" bold");
             if (glyphs.getFakeItalic(glyph)) name.append(" oblique");

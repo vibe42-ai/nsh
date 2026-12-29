@@ -76,7 +76,7 @@ public final class TextFacesTest extends android.app.Instrumentation {
     }
 
     private static Object prepared(String text, String family, int weight, String language, float size) {
-        int[] ints = {0, text.length(), weight, 0, 0xff000000, 0, family == null ? -1 : 0, -1, 0, 0, 0};
+        int[] ints = {0, text.length(), weight, 0, 0xff000000, 0, family == null ? -1 : 0, -1, 0, 0, 0, -1};
         float[] floats = new float[TextLayouts.SPAN_FLOATS];
         floats[0] = size;
         return TextLayouts.prepare(text, ints, floats, family == null ? new String[0] : new String[] {family},

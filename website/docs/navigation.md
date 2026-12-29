@@ -261,9 +261,9 @@ In Rust, each prop below is a method of `nav_page()` in snake case: `.title(..)`
 | `headerTitle` | `JSX.Element` | | iOS and Android: views replacing the title. |
 | `headerLargeTitle` | `boolean` | `false` | iOS: a large title that shrinks into the bar as the content scrolls. |
 | `headerBackTitle` | `string` | | The label of the back button that leads back to this page (iOS; Android's up arrow says it to screen readers). |
-| `animation` | `"default" \| "slide" \| "fade" \| "shared" \| "none"` | `"default"` | How the page enters and leaves. |
+| `animation` | `"default" \| "slide" \| "fade" \| "shared" \| "none"` | `"default"` | How the page enters and leaves. `"default"` is the system's transition on mobile and no animation on desktop; `"slide"` slides the page in on desktop too. |
 | `statusBar` | `{ foreground?, hidden?, animated? }` | | iOS and Android: the status bar while the page is on top ([Status bar](../modules/nsh-base.md#status-bar)). |
-| `popOnSwipe` | `boolean` | `true` | The interactive back gesture (iOS swipe back, Android predictive back) pops. The back buttons pop either way. |
+| `popOnSwipe` | `boolean` | `true` | The interactive back gesture (iOS swipe back, Android predictive back) pops; the page follows the finger ([Following the back gesture](#following-the-back-gesture)). The back buttons pop either way. |
 | `ios={{ popOnContentSwipe }}` | `boolean` | `true` | iOS 26 and later: the swipe back starts anywhere in the page. `false` keeps it to the screen's edge, and drags in the page belong to its content. |
 | `popOnBack` | `boolean` | `true` | Every way back pops the page: the back buttons, Android's back, the desktops' back keys, the browser's back button and the swipe. |
 | `onBackPress` | `() => void` | | The user pressed back on the page, whether or not `popOnBack` let it pop. |
@@ -640,7 +640,7 @@ Escape, Android's back button, a press on the backdrop (TSX's backdrop, a native
 
 See [Dialog](../elements/dialog.md) for every prop. Inside a dialog, the `env(safe-area-inset-*)` variables and the insets are the dialog's own. For system dialogs (an alert with actions, an action sheet) use [`AlertDialog`](../modules/nsh-base.md#alertdialog) from `nsh_base` (TSX: `nsh/base`). A press can close a dialog or a sheet and show system UI (an alert, a picker, the share sheet) together, in either order: that UI stays, and on iOS the dialog goes once it closes, its close reported then.
 
-To ask for a short text, such as a new name, give the alert an `input`: iOS, Android, macOS and the web show the system's own text field in it, focused, and the result's `value` is its text. Return chooses the last `"default"` action, and `required` keeps every action but the cancel ones disabled while the field is empty. On Windows, Linux and in the terminal the alert shows without a field and `value` is `null`, so draw your own `Dialog` there.
+To ask for a short text, such as a new name, give the alert an `input`: iOS, Android, macOS, Windows and the web show a text field in it, focused, and the result's `value` is its text. Return chooses the last `"default"` action, and `required` keeps every action but the cancel ones disabled while the field is empty. On Linux and in the terminal the alert shows without a field and `value` is `null`, so draw your own `Dialog` there.
 
 ```tsx
 const { action, value } = await AlertDialog.show({
@@ -715,8 +715,13 @@ A listener made in an effect lasts until the effect runs again or its component 
 
 ### Following the back gesture
 
-On Android 14 and later the back gesture reports its progress while the finger moves (predictive back). A view your
-app moves itself, such as a drawer or a sheet, can follow it: `on_back_progress` in Rust,
+On Android 14 and later the back gesture reports its progress while the finger moves (predictive back). A stack
+follows it by itself: the page on top slides part of the way with the finger, or, with `animation="fade"` or
+`"shared"`, fades with it, and a `"shared"` page's shared elements move back toward the views they came from
+([Shared element transitions](../elements/nav-stack.md#shared-element-transitions)). Letting go finishes the pop from
+where the finger left it; cancelling puts the page back.
+
+A view your app moves itself, such as a drawer or a sheet, can follow it too: `on_back_progress` in Rust,
 `BackHandler.on("progress", listener)` in TSX. Each step has a `phase` (`start`, `move`, `end`, `cancel`), the
 `progress` from 0 to 1, and the `edge` the swipe started at (`left` or `right`). After `end` the press follows and
 your back listeners hear it as above; after `cancel` put the view back. While a progress listener is registered, the

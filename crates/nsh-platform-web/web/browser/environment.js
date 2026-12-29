@@ -19,7 +19,10 @@ function readAppInfo(json) {
   };
 }
 
-export function createEnvironment(reactive, invoke, dom) {
+export function createEnvironment(reactive, invoke, dom, wake) {
+  // Queues work for the core, which only a pump of the engine takes: the app may be in a timer of the browser's,
+  // which nothing pumps after.
+  const write = (op, args) => { const result = invoke(op, args); wake(); return result; };
   const initial = { window: { width: 0, height: 0 }, safeArea: { top: 0, right: 0, bottom: 0, left: 0 },
     reservedRegions: [],
     titleBar: { height: 0, left: 0, right: 0 }, keyboard: { height: 0, duration: 0.25 },
@@ -84,13 +87,13 @@ export function createEnvironment(reactive, invoke, dom) {
   const setFontScale = scale => {
     requested.fontScale = readScale("setFontScale", scale);
     if (requested.fontScale !== null) show("fontScale", Math.fround(scale));
-    invoke(410, [requested.fontScale]);
+    write(410, [requested.fontScale]);
   };
   // As `setFontScale`, with the lengths the scale changes: the engine says
   // what they are at it, held to the range it draws at.
   const setUiScale = scale => {
     requested.uiScale = readScale("setUiScale", scale);
-    const lengths = invoke(411, [requested.uiScale]);
+    const lengths = write(411, [requested.uiScale]);
     if (lengths) reactive.batch(() => { for (const [name, value] of Object.entries(lengths)) show(name, value); });
   };
   // The exports nsh-js's `env.rs` declares for `nsh/device` and
@@ -140,7 +143,7 @@ export function createEnvironment(reactive, invoke, dom) {
     token(name) { tokens(); return invoke(402, [name, fields.colorScheme() === "dark"]); },
     // nsh-js's `setTheme` (`env.rs`): the engine checks and applies it, or
     // throws its `TypeError`; what read a token follows once it took.
-    setTheme(theme) { invoke(406, [theme]); tokens.update(value => value + 1); },
+    setTheme(theme) { write(406, [theme]); tokens.update(value => value + 1); },
   };
   return {
     api, insets, host: () => fields.host(), titleBar: () => fields.titleBar(),
@@ -157,6 +160,12 @@ export function createEnvironment(reactive, invoke, dom) {
     },
     changedTokens() { tokens.update(value => value + 1); },
     setInputModality(modality) { if (reactive.untracked(inputModality) !== modality) inputModality.set(modality); },
+    setAppearance(scheme) {
+      if (!["light", "dark", "system"].includes(scheme) || appearance === scheme) return;
+      appearance = scheme;
+      const next = scheme === "system" ? systemScheme : scheme;
+      if (reactive.untracked(fields.colorScheme) !== next) fields.colorScheme.set(next);
+    },
     // `setLocale`'s language, shown at once; the engine's next environment
     // carries it too.
     showLocale(tag) {
@@ -170,7 +179,7 @@ export function createEnvironment(reactive, invoke, dom) {
       if (typeof tailwind === "string") dom.rootProp("tailwindTheme", tailwind);
       if (typeof theme === "string") { dom.rootProp("uiTheme", theme); invoke(403, [theme]); tokens.update(value => value + 1); }
       if (["light", "dark", "system"].includes(scheme)) setColorScheme(scheme);
-      if (typeof statusBar === "string") invoke(405, [statusBar]);
+      if (typeof statusBar === "string") write(405, [statusBar]);
       if (typeof app === "string") appInfo = readAppInfo(app);
     },
   };

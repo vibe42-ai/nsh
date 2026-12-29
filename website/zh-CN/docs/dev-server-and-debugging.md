@@ -50,7 +50,8 @@ nsh dev App.tsx --server-only       # server only
 - **`windows`**（Windows）在一个 1200×800 的窗口中运行 Win32 开发宿主，行为相同；即使关闭控制台，宿主也不会比 `nsh run`
   活得更久。需要 Windows 10 1809 及以上（[Windows](./windows.md)）。
 - **`ios`** 将开发宿主安装到模拟器中，启动它并指向开发服务器，然后持续监听。模拟器与 Mac 共享网络，因此宿主通过
-  `127.0.0.1` 即可访问服务器。停止 `nsh run`（Ctrl-C）会关闭宿主，否则它会接入下一次会话。需要 Xcode。
+  `127.0.0.1` 即可访问服务器；已配对的 iPhone 或 iPad（`--device`，用 `--sign` 和 `--profile` 签名）通过 Mac 的局域网地址访问，
+  Mac 没有局域网地址时，经 USB 线走设备的 CoreDevice 隧道访问。停止 `nsh run`（Ctrl-C）会关闭宿主，否则它会接入下一次会话。需要 Xcode。
 - **`android`** 安装开发宿主 APK（运行时或清单有变化时会重新构建），执行 `adb reverse tcp:<port> tcp:<port>`，使设备
   自己的 `127.0.0.1` 能访问到服务器，然后启动它。支持模拟器或 USB 连接的设备。需要 Android SDK（`ANDROID_HOME`）。
   `nsh run` 结束时（包括 Ctrl-C）会停止宿主并移除这条端口转发，因此该宿主不会接入下一次会话。
@@ -315,6 +316,29 @@ error Mac Catalyst: uncaught exception: Error: tap boom
 
 `nsh build` 把 source map 写为 `bundle.js.map`；从文件夹加载 bundle 的嵌入式应用会从 bundle 旁边读取它，
 [签名包](./signed-packages.md)中也带有它，除非把它放在包旁边、再用 `nsh symbolicate` 映射（[已发布包的报错](./signed-packages.md#已发布包的报错)）。
+
+### 打包应用的报错
+
+`nsh package` 把 source map 写到包的旁边，不放进应用，所以你分发出去的应用里没有源码：
+
+```text
+✓ Wrote the source map to .nsh/out/Notes-macos.map (6.1 KB)
+```
+
+打包后的应用在日志里记录 bundle 中的位置，用 `nsh symbolicate` 换成源码位置，一段调用栈或整个日志文件都可以：
+
+```sh
+nsh symbolicate .nsh/out/Notes-macos.map app.log
+```
+
+```text
+2026-12-23T11:01:06.399Z ERROR js: uncaught exception: Error: boom
+    at a (App.tsx:4:3)
+```
+
+文件名是 `<Name>-<target>.map`，下次为同一目标运行 `nsh package` 时会被覆盖。source map 只对应同时生成的那次构建，
+请随每个发布版本各存一份；它包含应用的原始源码，上传安装包时不要一起上传。Rust 应用没有 bundle，不会生成；
+Web 也不生成，浏览器报告的是站点自身文件中的位置。
 
 ## 调试技巧
 

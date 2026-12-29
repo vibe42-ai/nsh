@@ -57,6 +57,7 @@ impl<M: TextEngine> Core<M> {
             default_quit_mode: crate::desktop::QuitMode::Explicit,
             main_window_options: None,
             launch_defaults_applied: false,
+            first_window_size: None,
             keep_main_placement: false,
             main_shown: false,
             clipboard: None,
@@ -87,12 +88,12 @@ impl<M: TextEngine> Core<M> {
             cull_settled_holders: Vec::new(),
             cull_walking: false,
             columns: rustc_hash::FxHashMap::default(),
-            columns_epoch: 0,
             hit_epoch: 0,
             hit_columns: std::cell::RefCell::new(measure::HitColumns::default()),
             pace: pace::Pace::default(),
             list_motion: list_motion::ListMotion::default(),
             placeholders: Vec::new(),
+            placeholder_born: rustc_hash::FxHashMap::default(),
             asked_rows: Vec::new(),
             rust_rows: rustc_hash::FxHashMap::default(),
             rust_asked: Vec::new(),
@@ -100,6 +101,7 @@ impl<M: TextEngine> Core<M> {
             attachments_resized: false,
             attachments_fitted: Vec::new(),
             containers: Vec::new(),
+            left_containers: 0,
             outer_asked: Vec::new(),
             edge_pinned: Vec::new(),
             sticky_views: Vec::new(),
@@ -131,7 +133,8 @@ impl<M: TextEngine> Core<M> {
             modal_count: 0,
             modals_dirty: false,
             accessories: Default::default(),
-            header_heights: (Points(44.0), Points(96.0)),
+            header_heights: std::cell::Cell::new((Points(44.0), Points(96.0))),
+            header_heights_source: std::cell::RefCell::new(None),
             safe_area: EdgeInsets::default(),
             overlay_bounds: Vec::new(),
             snap_to_window_margin: crate::overlay::DEFAULT_SNAP_TO_WINDOW_MARGIN,
@@ -143,6 +146,7 @@ impl<M: TextEngine> Core<M> {
             paced_scratch: Vec::new(),
             events: Vec::new(),
             list_content_changed: Vec::new(),
+            input_content_changed: Vec::new(),
             cells_scratch: Vec::new(),
             awaiting_renders: Vec::new(),
             root,
@@ -185,6 +189,7 @@ impl<M: TextEngine> Core<M> {
             focus_scratch: Vec::new(),
             focus_moved: false,
             blur_held: false,
+            blur_told: None,
             focus_within_changed: false,
             modality: None,
             focus_visible: false,
@@ -217,6 +222,7 @@ impl<M: TextEngine> Core<M> {
             shared_passes: None,
             inheriting: Vec::new(),
             queue: Vec::new(),
+            remeasure: Vec::new(),
             position_parents: Vec::new(),
             positional_parents: Default::default(),
             spacing_moved: Vec::new(),
@@ -224,6 +230,7 @@ impl<M: TextEngine> Core<M> {
             needs_layout: true,
             tailwind: Tailwind::new(),
             resolved_styles: rustc_hash::FxHashMap::default(),
+            restyling_bound: false,
             #[cfg(test)]
             resolve_uncached: false,
             class_env: ClassEnvironment::default(),
@@ -241,12 +248,31 @@ impl<M: TextEngine> Core<M> {
     /// Sets the height of the platform's screen header bar, normal and with
     /// a large title (status bar excluded).
     pub fn set_header_heights(&mut self, normal: Points, large: Points) {
-        if self.header_heights != (normal, large) {
-            self.header_heights = (normal, large);
+        self.header_heights_source.get_mut().take();
+        if self.header_heights.replace((normal, large)) != (normal, large) {
             // Whether a screen's header slot is a root view of its own.
             self.nodes.invalidate_pages();
             self.needs_layout = true;
         }
+    }
+
+    /// Measures the header bar's heights with `source` once, when a layout
+    /// first places content below a native header, in place of the heights
+    /// set so far. For a platform where measuring is slow: an app whose
+    /// first screen shows no native header starts without waiting for it.
+    /// The heights set so far still say whether the platform has a header
+    /// ([`crate::NO_NATIVE_HEADER`]). Platform plumbing, not app API.
+    #[doc(hidden)]
+    pub fn __set_header_heights_source(&mut self, source: crate::HeaderHeightsSource) {
+        *self.header_heights_source.get_mut() = Some(source);
+    }
+
+    /// The header bar's heights, measured now if they are not known yet.
+    pub(super) fn header_heights(&self) -> (Points, Points) {
+        if let Some(source) = self.header_heights_source.take() {
+            self.header_heights.set(source());
+        }
+        self.header_heights.get()
     }
 
     /// Sets the surface's safe-area insets.
@@ -544,6 +570,20 @@ impl<M: TextEngine> Core<M> {
     #[doc(hidden)]
     pub fn __set_default_quit_mode(&mut self, mode: crate::desktop::QuitMode) {
         self.default_quit_mode = mode;
+    }
+
+    /// Overrides the content size of the first `WindowKind::Normal` app
+    /// window opened this run (unless it restores kept bounds), so
+    /// `nsh test --target` honors `open(entry, { width, height })` over
+    /// `<Window defaultSize>` and `nsh.json`'s `window.defaultSize`.
+    /// Test-harness plumbing, not app API.
+    #[doc(hidden)]
+    pub fn __set_first_window_size(&mut self, size: Size<Points>) {
+        self.first_window_size = (size.width.0.is_finite()
+            && size.height.0.is_finite()
+            && size.width.0 > 0.0
+            && size.height.0 > 0.0)
+            .then_some(size);
     }
 
     /// The main window's launch-time options (nsh.json `"window"`): its

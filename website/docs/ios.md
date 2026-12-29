@@ -319,7 +319,7 @@ The complete sample, a UIKit app that shows an NSH app below its own native head
 | `registerFont(_ data: Data) throws` | Registers a font file (TrueType, OpenType, WOFF or WOFF2) the host ships. Apps name its family in `fontFamily` and do not bundle the file. A font registered before a load is in that app's first frame; one registered while an app runs is used from the next layout. Throws `NshError` when `data` is not a font. |
 | `storageDirectory: URL?` | Where the apps loaded from now on keep their [storage](../modules/nsh.md#storage); `nil`: `Library/Application Support/nsh/<app id>`, by the app's own id. |
 | `cacheOptions: NshCacheOptions` | Where the apps loaded from now on keep their caches, the [images they download](./images-and-assets.md#kept-on-disk), and how much each keeps: `location` `.system` (`Library/Caches/nsh`, each app in `<app id>`), `.directory(URL)` or `.off`; `images` `.default` (256 MB), `.maxSize(megabytes:)` or `.off`. |
-| `loadBundle(at url: URL) throws` | Runs a bundle written by `nsh build`. Assets come from `assets/` next to it; `bundle.js.map` and `capabilities.json` next to it are read too. |
+| `loadBundle(at url: URL) throws` | Runs a bundle written by `nsh build`. Assets come from `assets/` next to it; `bundle.js.map` and `capabilities.json` next to it are read too. When `assets/nsh-updater.json` is there, a newer [signed package](ota-updates.md) the app downloaded runs instead, on trial; one that fails is reported to `onError` and not run again. |
 | `run(_ package: NshPackage)` | Runs a verified signed package (see below). A package runs once. |
 | `loadPackage(at:trust:) async throws -> NshPackage.Info` | Verifies the package at a URL off the main thread, then runs it. Throws why it was refused; the running app stays. |
 | `connectDevServer(_ url: URL) throws` | Development: loads from a `nsh dev` server and reloads on every change. Throws with `NativeShell.xcframework`, which has no development support. |
@@ -429,9 +429,9 @@ replaced or removed (`nil`). Desktop and web apps are not embedded, so they have
 
 One app embedded in several branded host apps takes each host's brand: the host gives the tokens its brand changes,
 as a theme file in the format of `nsh.json`'s `"theme"` (shadcn/ui's `cssVars`, values as CSS writes them). They win
-over the app's tokens of the same names; the app's other tokens stay. Colors the app's theme derives from the
-tokens you override (`"ring": "var(--primary)"`) follow them, and a `var()` in your overrides may name the app's own
-tokens. Give a token its dark-mode value under `dark` (one set only under `light` or `theme` is that color in both
+over the app's tokens of the same names; the app's other tokens stay. Colors and numbers the app's theme derives
+from the tokens you override (`"ring": "var(--primary)"`, `"radius-sm": "calc(var(--radius) - 4px)"`) follow them,
+and a `var()` in your overrides may name the app's own tokens. Give a token its dark-mode value under `dark` (one set only under `light` or `theme` is that color in both
 modes; one set only under `dark` keeps the app's light-mode value):
 
 ```swift

@@ -57,7 +57,7 @@ public final class TextRenderingTest extends android.app.Instrumentation {
 
     /** {@link #TEXT} on one line, in points. */
     private static Layout layout(float size, float lineHeight, float raise, int color) {
-        int[] ints = {0, TEXT.length(), 400, 0, color, 0, -1, -1, 0, 0, 0};
+        int[] ints = {0, TEXT.length(), 400, 0, color, 0, -1, -1, 0, 0, 0, -1};
         float[] floats = new float[TextLayouts.SPAN_FLOATS];
         floats[0] = size;
         floats[1] = lineHeight;

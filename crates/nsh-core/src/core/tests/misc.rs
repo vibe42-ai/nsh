@@ -1118,7 +1118,9 @@ fn per_window_appearance_and_theme_are_isolated() {
     use crate::platform::Appearance;
     let mut c = core();
     let theme_json = |light: &str, dark: &str| {
-        format!(r#"{{"cssVars":{{"light":{{"background":"{light}"}},"dark":{{"background":"{dark}"}}}}}}"#)
+        format!(
+            r#"{{"cssVars":{{"light":{{"background":"{light}"}},"dark":{{"background":"{dark}"}}}}}}"#
+        )
     };
     let theme_a = theme_json("#112233", "#445566");
     let theme_b = theme_json("#aabbcc", "#ddeeff");
@@ -1126,22 +1128,64 @@ fn per_window_appearance_and_theme_are_isolated() {
     apply(
         &mut c,
         vec![
-            Op::Create { id: 10, tag: Tag::Modal },
-            Op::Insert { parent: ROOT_ID, child: 10, before: None },
-            Op::Create { id: 11, tag: Tag::View },
+            Op::Create {
+                id: 10,
+                tag: Tag::Modal,
+            },
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 10,
+                before: None,
+            },
+            Op::Create {
+                id: 11,
+                tag: Tag::View,
+            },
             class_op(11, "bg-white dark:bg-black"),
-            Op::Insert { parent: 10, child: 11, before: None },
-            Op::Create { id: 12, tag: Tag::View },
+            Op::Insert {
+                parent: 10,
+                child: 11,
+                before: None,
+            },
+            Op::Create {
+                id: 12,
+                tag: Tag::View,
+            },
             class_op(12, "bg-background"),
-            Op::Insert { parent: 10, child: 12, before: None },
-            Op::Create { id: 20, tag: Tag::Modal },
-            Op::Insert { parent: ROOT_ID, child: 20, before: None },
-            Op::Create { id: 21, tag: Tag::View },
+            Op::Insert {
+                parent: 10,
+                child: 12,
+                before: None,
+            },
+            Op::Create {
+                id: 20,
+                tag: Tag::Modal,
+            },
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 20,
+                before: None,
+            },
+            Op::Create {
+                id: 21,
+                tag: Tag::View,
+            },
             class_op(21, "bg-white dark:bg-black"),
-            Op::Insert { parent: 20, child: 21, before: None },
-            Op::Create { id: 22, tag: Tag::View },
+            Op::Insert {
+                parent: 20,
+                child: 21,
+                before: None,
+            },
+            Op::Create {
+                id: 22,
+                tag: Tag::View,
+            },
             class_op(22, "bg-background"),
-            Op::Insert { parent: 20, child: 22, before: None },
+            Op::Insert {
+                parent: 20,
+                child: 22,
+                before: None,
+            },
         ],
     );
     let _ = c.commit();
@@ -1150,43 +1194,85 @@ fn per_window_appearance_and_theme_are_isolated() {
     apply(
         &mut c,
         vec![
-            Op::SetProp { id: 10, prop: Prop::WindowAppearance(Some(Appearance::Dark)) },
-            Op::SetProp { id: 10, prop: Prop::WindowTheme(Some(theme_a.into())) },
-            Op::SetProp { id: 20, prop: Prop::WindowAppearance(Some(Appearance::Light)) },
-            Op::SetProp { id: 20, prop: Prop::WindowTheme(Some(theme_b.into())) },
+            Op::SetProp {
+                id: 10,
+                prop: Prop::WindowAppearance(Some(Appearance::Dark)),
+            },
+            Op::SetProp {
+                id: 10,
+                prop: Prop::WindowTheme(Some(theme_a.into())),
+            },
+            Op::SetProp {
+                id: 20,
+                prop: Prop::WindowAppearance(Some(Appearance::Light)),
+            },
+            Op::SetProp {
+                id: 20,
+                prop: Prop::WindowTheme(Some(theme_b.into())),
+            },
         ],
     );
     let batch = c.commit().unwrap();
-    assert_eq!(view_style_of(&batch, 11).map(|s| s.background_color), Some(Color(0x0000_00ff)));
+    assert_eq!(
+        view_style_of(&batch, 11).map(|s| s.background_color),
+        Some(Color(0x0000_00ff))
+    );
     // Window 20 was already light, so node 21 keeps white without redundant restyle.
-    assert_eq!(c.nodes[c.key(21).unwrap() as usize].view_style.background_color, Color(0xffff_ffff));
+    assert_eq!(
+        c.nodes[c.key(21).unwrap() as usize]
+            .view_style
+            .background_color,
+        Color(0xffff_ffff)
+    );
     assert!(batch.items.iter().any(|i| matches!(
         i,
-        MountItem::WindowAppearance { id: 10, appearance: Some(Appearance::Dark) }
+        MountItem::WindowAppearance {
+            id: 10,
+            appearance: Some(Appearance::Dark)
+        }
     )));
     assert!(batch.items.iter().any(|i| matches!(
         i,
-        MountItem::WindowAppearance { id: 20, appearance: Some(Appearance::Light) }
+        MountItem::WindowAppearance {
+            id: 20,
+            appearance: Some(Appearance::Light)
+        }
     )));
 
     // Detached node parsed before insertion picks up target window's dark mode on Insert.
     apply(
         &mut c,
         vec![
-            Op::Create { id: 13, tag: Tag::View },
+            Op::Create {
+                id: 13,
+                tag: Tag::View,
+            },
             class_op(13, "bg-white dark:bg-black"),
-            Op::Insert { parent: 10, child: 13, before: None },
+            Op::Insert {
+                parent: 10,
+                child: 13,
+                before: None,
+            },
         ],
     );
     let batch = c.commit().unwrap();
-    assert_eq!(view_style_of(&batch, 13).map(|s| s.background_color), Some(Color(0x0000_00ff)));
+    assert_eq!(
+        view_style_of(&batch, 13).map(|s| s.background_color),
+        Some(Color(0x0000_00ff))
+    );
 
     // Window 20 explicitly set to System follows system_dark even when app forces Dark.
     apply(
         &mut c,
         vec![
-            Op::SetProp { id: ROOT_ID, prop: Prop::Appearance(Appearance::Dark) },
-            Op::SetProp { id: 20, prop: Prop::WindowAppearance(Some(Appearance::System)) },
+            Op::SetProp {
+                id: ROOT_ID,
+                prop: Prop::Appearance(Appearance::Dark),
+            },
+            Op::SetProp {
+                id: 20,
+                prop: Prop::WindowAppearance(Some(Appearance::System)),
+            },
         ],
     );
     let _ = c.commit();
@@ -1195,27 +1281,52 @@ fn per_window_appearance_and_theme_are_isolated() {
         ..Default::default()
     });
     let _ = c.commit();
-    assert_eq!(c.nodes[c.key(21).unwrap() as usize].view_style.background_color, Color(0xffff_ffff));
-    assert_eq!(c.nodes[c.key(11).unwrap() as usize].view_style.background_color, Color(0x0000_00ff));
+    assert_eq!(
+        c.nodes[c.key(21).unwrap() as usize]
+            .view_style
+            .background_color,
+        Color(0xffff_ffff)
+    );
+    assert_eq!(
+        c.nodes[c.key(11).unwrap() as usize]
+            .view_style
+            .background_color,
+        Color(0x0000_00ff)
+    );
 
     c.set_class_environment(crate::tailwind::ClassEnvironment {
         dark: true,
         ..Default::default()
     });
     let batch = c.commit().unwrap();
-    assert_eq!(view_style_of(&batch, 21).map(|s| s.background_color), Some(Color(0x0000_00ff)));
+    assert_eq!(
+        view_style_of(&batch, 21).map(|s| s.background_color),
+        Some(Color(0x0000_00ff))
+    );
 
     // Clearing window 10 override restores inheritance from app (Dark -> Light).
     apply(
         &mut c,
         vec![
-            Op::SetProp { id: ROOT_ID, prop: Prop::Appearance(Appearance::Light) },
-            Op::SetProp { id: 10, prop: Prop::WindowAppearance(None) },
-            Op::SetProp { id: 10, prop: Prop::WindowTheme(None) },
+            Op::SetProp {
+                id: ROOT_ID,
+                prop: Prop::Appearance(Appearance::Light),
+            },
+            Op::SetProp {
+                id: 10,
+                prop: Prop::WindowAppearance(None),
+            },
+            Op::SetProp {
+                id: 10,
+                prop: Prop::WindowTheme(None),
+            },
         ],
     );
     let batch = c.commit().unwrap();
-    assert_eq!(view_style_of(&batch, 11).map(|s| s.background_color), Some(Color(0xffff_ffff)));
+    assert_eq!(
+        view_style_of(&batch, 11).map(|s| s.background_color),
+        Some(Color(0xffff_ffff))
+    );
 }
 
 /// Without an `@container` around, a container query does not match (as
@@ -2092,6 +2203,10 @@ fn refusals_name_the_host_to_grant_or_how_to_write_the_url() {
         assert!(!message.contains("add `"), "{message}");
         assert!(message.contains("%5C"), "{message}");
     }
+    // The hosts are of http(s) pages: adding `app` would grant nothing.
+    let message = refusal("app-assets://app/index.html");
+    assert!(!message.contains("add `"), "{message}");
+    assert!(message.contains("not `app-assets:` ones"), "{message}");
 }
 
 #[test]
@@ -2290,6 +2405,136 @@ fn frames_stay_on_device_pixels_at_fractional_ratios() {
         pixels(outer.size.height).round(),
         pixels(inner.size.height).round()
     );
+}
+
+#[test]
+fn bordered_children_sit_flush_against_snapped_borders_at_fractional_ratios() {
+    use StyleValue::{Number, Str};
+    for offset in [0.0, 10.2, 10.4, 10.6, 10.8] {
+        let mut c = core();
+        let mut ops = styled_view(
+            2,
+            ROOT_ID,
+            &[
+                ("paddingLeft", Number(offset)),
+                ("paddingTop", Number(10.0)),
+                ("flexDirection", Str("column")),
+                ("gap", Number(12.0)),
+            ],
+        );
+        // At 1.25x, a 38 pt pitch alternates between 32 and 33 px outer heights.
+        for parent in [3, 6] {
+            ops.extend(styled_view(
+                parent,
+                2,
+                &[
+                    ("width", Number(26.0)),
+                    ("height", Number(26.0)),
+                    ("borderWidth", Number(1.0)),
+                    ("overflow", Str("hidden")),
+                ],
+            ));
+            ops.extend(styled_view(
+                parent + 1,
+                parent,
+                &[
+                    ("position", Str("absolute")),
+                    ("left", Number(0.0)),
+                    ("right", Number(0.0)),
+                    ("top", Number(0.0)),
+                    ("bottom", Number(0.0)),
+                ],
+            ));
+            ops.extend(styled_view(
+                parent + 2,
+                parent,
+                &[("width", Str("100%")), ("height", Str("100%"))],
+            ));
+        }
+        apply(&mut c, ops);
+        // Reuse the same tree to catch compounding an earlier ratio's rounding.
+        let mut mounted = [0.0; 2];
+        for (ratio, pixels) in [
+            (1.0, 1.0),
+            (1.25, 1.0),
+            (1.5, 1.0),
+            (1.75, 1.0),
+            (2.0, 2.0),
+            (2.625, 2.0),
+            (2.8125, 2.0),
+            (1.0, 1.0),
+        ] {
+            at_ratio(&mut c, ratio);
+            let batch = c.commit().unwrap();
+            for (i, parent) in [3, 6].into_iter().enumerate() {
+                if let Some(view) = view_style_of(&batch, parent) {
+                    mounted[i] = view.borders.widths.top.0;
+                }
+                assert!((mounted[i] * ratio - pixels).abs() < 0.001);
+                let p = c.measure(parent).unwrap().frame;
+                for id in [parent + 1, parent + 2] {
+                    let child = c.measure(id).unwrap().frame;
+                    for edge in [
+                        child.origin.x,
+                        child.origin.y,
+                        p.size.width - child.origin.x - child.size.width,
+                        p.size.height - child.origin.y - child.size.height,
+                    ] {
+                        assert!(
+                            (edge.0 * ratio - pixels).abs() < 0.001,
+                            "ratio {ratio}, offset {offset}, child {id}: {edge:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn switching_to_a_terminal_restores_the_declared_border() {
+    let mut c = core();
+    at_ratio(&mut c, 1.5);
+    apply(
+        &mut c,
+        styled_view(2, ROOT_ID, &[("borderWidth", StyleValue::Number(0.3))]),
+    );
+    c.commit().unwrap();
+    let layout = c.nodes[c.key(2).unwrap() as usize].layout.unwrap();
+    for (cell, width) in [(Some(size_pt(8.0, 16.0)), 0.3), (None, 1.0 / 1.5)] {
+        c.set_environment(crate::element::Environment {
+            pixel_ratio: 1.5,
+            cell,
+            ..Default::default()
+        });
+        drop(c.commit());
+        assert_eq!(
+            c.layout.style(layout).border.top,
+            taffy::LengthPercentage::length(width)
+        );
+    }
+}
+
+#[test]
+fn cached_border_classes_match_new_nodes_after_a_ratio_change() {
+    let mut c = core();
+    at_ratio(&mut c, 1.25);
+    view_with_classes(&mut c, 2, "border w-8 h-8");
+    c.commit().unwrap();
+    at_ratio(&mut c, 1.5);
+    view_with_classes(&mut c, 4, "border w-8 h-8");
+    let batch = c.commit().unwrap();
+    for id in [2, 4] {
+        let layout = c.nodes[c.key(id).unwrap() as usize].layout.unwrap();
+        assert_eq!(
+            c.layout.style(layout).border.left,
+            taffy::LengthPercentage::length(1.0 / 1.5)
+        );
+        assert_eq!(
+            view_style_of(&batch, id).unwrap().borders.widths.left,
+            px(1.0 / 1.5)
+        );
+    }
 }
 
 #[test]
@@ -2558,6 +2803,83 @@ fn a_follower_in_a_column_follows_vertically_inside_its_margins() {
     let batch = c.commit().unwrap();
     // Under 4 (30), inside margins of 2; at the left, 3 wide.
     assert_eq!(frame_of(&batch, 8), Some(rect(0.0, 32.0, 3.0, 36.0)));
+}
+
+#[test]
+fn shader_uniform_updates_rebind_only_when_slots_change() {
+    use crate::shader::{
+        ShaderUniforms,
+        UniformValue::{Animated, Number},
+    };
+
+    let mut c = core();
+    let uniforms = |x, y| Op::SetProp {
+        id: 2,
+        prop: Prop::Uniforms(ShaderUniforms(vec![("x".into(), x), ("y".into(), y)])),
+    };
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 2,
+                tag: Tag::Shader,
+            },
+            Op::SetProp {
+                id: 2,
+                prop: Prop::ShaderSource(Some(
+                    "struct Uniforms { x: f32, y: f32 }\n\
+                     fn shade(uv: vec2f) -> vec4f { return vec4f(uv, uniforms.x, uniforms.y); }"
+                        .into(),
+                )),
+            },
+            uniforms(Number(0.0), Animated(7)),
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 2,
+                before: None,
+            },
+        ],
+    );
+    c.commit().unwrap();
+    // Many changes in a turn still cost one shader item.
+    apply(
+        &mut c,
+        vec![
+            uniforms(Number(1.0), Animated(7)),
+            uniforms(Number(2.0), Animated(7)),
+        ],
+    );
+    let batch = c.commit().unwrap();
+    assert!(
+        matches!(batch.items.as_slice(), [MountItem::Shader { id: 2, layer: Some(l) }]
+        if l.uniforms[0] == 2f32.to_bits() && l.slots[0].word == 1)
+    );
+    apply(&mut c, vec![uniforms(Number(2.0), Animated(7))]);
+    assert!(c.commit().is_none());
+
+    // A settled animation must be replayed when its word moves, or
+    // when the renderer starts a different program with the same slots.
+    let binding = Some(vec![(AnimationProp::CanvasArg(0), 7)]);
+    apply(&mut c, vec![uniforms(Animated(7), Number(3.0))]);
+    let batch = c.commit().unwrap();
+    assert_eq!(animation_bindings_of(&batch), binding);
+    assert!(batch.items.iter().any(|item| matches!(item,
+        MountItem::Shader { id: 2, layer: Some(l) } if l.slots[0].word == 0)));
+
+    apply(
+        &mut c,
+        vec![Op::SetProp {
+            id: 2,
+            prop: Prop::ShaderSource(Some(
+                "struct Uniforms { x: f32, y: f32 }\n\
+                 fn shade(uv: vec2f) -> vec4f { return vec4f(uniforms.x, uniforms.y, uv); }"
+                    .into(),
+            )),
+        }],
+    );
+    assert_eq!(animation_bindings_of(&c.commit().unwrap()), binding);
+    apply(&mut c, vec![uniforms(Number(0.0), Number(3.0))]);
+    assert_eq!(animation_bindings_of(&c.commit().unwrap()), Some(vec![]));
 }
 
 #[test]

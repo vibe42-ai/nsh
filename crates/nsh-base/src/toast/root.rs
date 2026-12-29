@@ -78,9 +78,8 @@ pub enum ToastEvent {
 
 /// The surface's toasts the update being made mounted and took down, by
 /// label: what tells a toast the app moved from a new one once the update's
-/// views are made ([`settle`]). Plain state: nothing follows it, so a
-/// toast's body records itself without writing a signal.
-#[derive(Default)]
+/// views are made ([`settle`]).
+#[derive(Clone, Default)]
 struct Moves {
     /// The toasts mounted in the update, by id, not read yet.
     mounted: Vec<(u64, SharedString)>,
@@ -92,10 +91,10 @@ struct Moves {
     settling: bool,
 }
 
-/// The surface's [`Moves`], kept in its global slot and never written
-/// through it.
+/// The surface's [`Moves`]: nothing follows them, so they are no signal's
+/// value (a toast's body writes them).
 #[derive(Clone, Default)]
-struct SurfaceMoves(Rc<RefCell<Moves>>);
+struct SharedMoves(Rc<RefCell<Moves>>);
 
 /// Reads `label` as a toast shows, once per toast however often the app
 /// rebuilds it (moves it to another parent, as a stack drawn in the
@@ -107,7 +106,7 @@ fn announce_once(label: Option<SharedString>) {
     let Some(label) = label else {
         return;
     };
-    let moves = global::<SurfaceMoves>().with_untracked(|m| m.0.clone());
+    let SharedMoves(moves) = global::<SharedMoves>().get_untracked();
     let id = {
         let mut m = moves.borrow_mut();
         let id = m.next;
@@ -118,14 +117,14 @@ fn announce_once(label: Option<SharedString>) {
     settle_later(&moves);
     cleanup(move || {
         // The engine going away takes down every toast: nothing to read.
-        if try_global::<SurfaceMoves>().is_none() {
+        if try_global::<SharedMoves>().is_none() {
             return;
         }
         {
             let mut m = moves.borrow_mut();
             match m.mounted.iter().position(|(t, _)| *t == id) {
-                // Taken down in the update that mounted it: never shown, so a
-                // toast mounted with its label in its place is a new one.
+                // Taken down in the update that mounted it: never shown, so
+                // a toast mounted with its label in its place is a new one.
                 Some(at) => {
                     m.mounted.remove(at);
                 }
@@ -138,12 +137,8 @@ fn announce_once(label: Option<SharedString>) {
 
 /// Has [`settle`] run once the update's views are made.
 fn settle_later(moves: &Rc<RefCell<Moves>>) {
-    {
-        let mut m = moves.borrow_mut();
-        if m.settling {
-            return;
-        }
-        m.settling = true;
+    if std::mem::replace(&mut moves.borrow_mut().settling, true) {
+        return;
     }
     let moves = moves.clone();
     nsh_core::element::after_render(move || settle(&moves));
@@ -154,8 +149,7 @@ fn settle_later(moves: &Rc<RefCell<Moves>>) {
 fn settle(moves: &RefCell<Moves>) {
     let mut read = Vec::new();
     {
-        let mut guard = moves.borrow_mut();
-        let m = &mut *guard;
+        let m = &mut *moves.borrow_mut();
         for (_, label) in m.mounted.drain(..) {
             match m.gone.iter().position(|g| *g == label) {
                 Some(at) => {

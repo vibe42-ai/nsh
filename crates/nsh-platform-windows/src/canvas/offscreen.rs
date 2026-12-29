@@ -257,7 +257,7 @@ fn unpremultiply(pixels: &mut [u8]) {
 
 /// Straight BGRA `pixels` encoded as PNG with WIC (COM initialized on the
 /// calling thread).
-pub(crate) fn encode_png(pixels: &[u8], width: u32, height: u32) -> windows::core::Result<Vec<u8>> {
+fn encode_png(pixels: &[u8], width: u32, height: u32) -> windows::core::Result<Vec<u8>> {
     // SAFETY: COM calls on objects made here; `pixels` holds `height`
     // rows of `width * 4` bytes, and `out` is `size` bytes long.
     unsafe {
@@ -640,6 +640,42 @@ mod tests {
             }
         };
         describe().unwrap_or_else(|e| format!("unknown ({e})"))
+    }
+
+    /// The summed coverage of `text` filled in `color` at 1x.
+    fn text_ink(color: u32) -> u64 {
+        let ops = vec![
+            CanvasOp::Font(nsh_core::canvas::CanvasFont::parse("14px Consolas").unwrap()),
+            CanvasOp::FillStyle(Paint::Color(Color(color))),
+            CanvasOp::FillText {
+                text: "[Mon 2026-12-21 08:12:14]".into(),
+                x: Num::Const(2.0),
+                y: Num::Const(16.0),
+                max_width: None,
+            },
+        ];
+        let data = job(ops, (240, 24), 1.0).paint().unwrap().read().unwrap();
+        data.as_chunks::<4>().0.iter().map(|p| p[3] as u64).sum()
+    }
+
+    /// Pixels are as dark as glyphs cover them, so light text has the ink of
+    /// dark text, unless the user raised the contrast of text.
+    #[test]
+    fn light_text_is_as_heavy_as_dark() {
+        if gfx::get().is_err() {
+            return;
+        }
+        let params = crate::text::rendering_params(windows::Win32::Foundation::HWND::default());
+        // SAFETY: a COM call on live rendering params.
+        if params.is_none_or(|p| unsafe { p.GetEnhancedContrast() } > 0.0) {
+            return;
+        }
+        let dark = text_ink(0x0000_00ff);
+        let light = text_ink(0xffff_ffff);
+        assert!(
+            light.abs_diff(dark) * 100 < dark,
+            "light {light} vs dark {dark}"
+        );
     }
 
     #[test]

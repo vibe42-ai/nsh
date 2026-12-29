@@ -472,9 +472,21 @@ fn svg_drawing(
                 lease.replace(crate::image::Lease::none());
                 return;
             };
-            if let Some((drawing, held)) = crate::svg::drawings::now(&location) {
+            if let Some((drawing, source_key, held)) =
+                crate::svg::drawings::now_keyed(&location, &context)
+            {
                 shown.set(Some(drawing));
                 lease.replace(held);
+                if let Some(refresh) =
+                    crate::svg::drawings::revalidate(location, context, source_key)
+                {
+                    task.replace(Some(super::spawn(async move {
+                        if let Some((drawing, held)) = refresh.await {
+                            shown.set(Some(drawing));
+                            lease.replace(held);
+                        }
+                    })));
+                }
                 return;
             }
             let load = crate::svg::drawings::load(location, context);
@@ -687,6 +699,13 @@ impl ShaderView {
     /// costs the GPU about a quarter. Effects and transitions ignore it.
     pub fn render_scale(self, scale: impl IntoReactive<f32>) -> Self {
         self.bind_prop(scale, Prop::ShaderRenderScale)
+    }
+
+    /// Caps how often a time-driven shader redraws, in frames per second.
+    /// A nonpositive or nonfinite rate restores the display rate.
+    /// Changes to the size, uniforms and pictures still draw immediately.
+    pub fn frame_rate(self, hz: impl IntoReactive<f32>) -> Self {
+        self.bind_prop(hz, Prop::ShaderFrameRate)
     }
 
     /// A transition's value: when it changes, the transition runs (not for
@@ -1278,7 +1297,9 @@ impl NavPage {
         self.bind_prop(pop, |v| Prop::Screen(ScreenProp::PopOnBack(v)))
     }
 
-    /// How the screen enters and leaves.
+    /// How the screen enters and leaves (default
+    /// [`ScreenAnimation::Default`]: the system's transition on mobile, no
+    /// animation on desktop).
     pub fn animation(self, animation: impl IntoReactive<ScreenAnimation>) -> Self {
         self.bind_prop(animation, |a| Prop::Screen(ScreenProp::Animation(a)))
     }
@@ -1671,6 +1692,14 @@ impl Dialog {
     /// Swiping a sheet down closes it natively (default true).
     pub fn close_on_swipe(self, close: impl IntoReactive<bool>) -> Self {
         self.bind_prop(close, |v: bool| Prop::Modal(ModalProp::CloseOnSwipe(v)))
+    }
+
+    /// Internal (components): it is on its way out, kept mounted while its
+    /// component's own exit motion runs (`nsh-base`'s `Sheet`): the web
+    /// player keeps no history entry for it from then on.
+    #[doc(hidden)]
+    pub fn closing(self, closing: impl IntoReactive<bool>) -> Self {
+        self.bind_prop(closing, |v: bool| Prop::Modal(ModalProp::Closing(v)))
     }
 
     /// Opening it gives the keyboard focus to its first control (default

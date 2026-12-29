@@ -1,7 +1,9 @@
 //! The CSS that text is measured and drawn with. It depends on nothing of
 //! the browser, so its tests run off WebAssembly too (`tests/text`).
 
-use nsh_core::{FontVariant, ResolvedTextStyle};
+use std::borrow::Cow;
+
+use nsh_core::{FontFeatureSettings, FontVariant, FontVariationSettings, ResolvedTextStyle};
 
 /// The system font stack (what `fontFamily` unset means).
 const SYSTEM_FONT: &str = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \
@@ -48,7 +50,7 @@ pub(crate) fn font_key(
 /// The CSS `font-kerning` of a style: the font's own, letter-spaced or not,
 /// unless the style turns it off, which Safari does not take from
 /// `font-feature-settings`.
-pub(crate) fn font_kerning(features: nsh_core::FontFeatureSettings) -> &'static str {
+pub(crate) fn font_kerning(features: FontFeatureSettings) -> &'static str {
     match features.get(*b"kern") {
         Some(0) => "none",
         _ => "normal",
@@ -57,7 +59,7 @@ pub(crate) fn font_kerning(features: nsh_core::FontFeatureSettings) -> &'static 
 
 /// The features `style`'s text is measured with: CSS turns the ligatures of
 /// letter-spaced text off.
-pub(crate) fn measured_features(style: &ResolvedTextStyle) -> nsh_core::FontFeatureSettings {
+fn measured_features(style: &ResolvedTextStyle) -> FontFeatureSettings {
     let features = style.font_feature_settings;
     if style.letter_spacing.0 == 0.0 {
         return features;
@@ -67,8 +69,41 @@ pub(crate) fn measured_features(style: &ResolvedTextStyle) -> nsh_core::FontFeat
     } else {
         format!(", {}", features.css())
     };
-    nsh_core::FontFeatureSettings::parse(&format!("\"liga\" 0, \"clig\" 0{set}"))
-        .unwrap_or(features)
+    FontFeatureSettings::parse(&format!("\"liga\" 0, \"clig\" 0{set}")).unwrap_or(features)
+}
+
+/// The settings of a font the `font` shorthand cannot carry and resets:
+/// OpenType features and variable font axes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct FontSettings {
+    pub(crate) features: FontFeatureSettings,
+    pub(crate) variations: FontVariationSettings,
+}
+
+impl FontSettings {
+    pub(crate) fn of(style: &ResolvedTextStyle) -> Self {
+        Self {
+            features: style.font_feature_settings,
+            variations: style.font_variation_settings,
+        }
+    }
+
+    /// The settings `style`'s text is measured with ([`measured_features`]).
+    pub(crate) fn measured(style: &ResolvedTextStyle) -> Self {
+        Self {
+            features: measured_features(style),
+            ..Self::of(style)
+        }
+    }
+
+    /// Both values as `setFontSettings` in `nsh.js` reads them: `normal`, or
+    /// the features and the axes separated by `;`, which neither contains.
+    pub(crate) fn css(self) -> Cow<'static, str> {
+        if self == Self::default() {
+            return "normal".into();
+        }
+        format!("{};{}", self.features.css(), self.variations.css()).into()
+    }
 }
 
 /// The CSS `font-variant-numeric` of a style's variant (`None`: normal).

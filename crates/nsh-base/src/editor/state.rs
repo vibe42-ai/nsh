@@ -199,6 +199,9 @@ impl SpanTags {
 pub(crate) struct RowContent {
     pub(crate) spans: Vec<Span>,
     pub(crate) folded: bool,
+    /// Text of the row follows that is not drawn
+    /// ([`DRAWN_CHARS`](super::display::DRAWN_CHARS)).
+    pub(crate) cut: bool,
     /// The decorations whose line styles cover the row's line.
     pub(crate) line_decorations: Vec<usize>,
     /// The row's height as the app's values are (the core grows it by the
@@ -385,7 +388,9 @@ pub(crate) struct State {
     /// copies of the document.
     pub(crate) unechoed: std::collections::VecDeque<(usize, u64)>,
     /// The app has passed a reported text back as `value` (it is
-    /// controlled): only then is a `value` in `unechoed` read as an echo.
+    /// controlled): until then, `unechoed` matches only its oldest pending
+    /// report (`front`), so a non-echoing app can still set an earlier
+    /// text.
     pub(crate) echoes: bool,
     /// `reported` is a text `onChange` reported (not the app's `value`)
     /// that the app has not passed back yet.
@@ -625,7 +630,7 @@ impl State {
         }
         match self.buffer.last_line_span() {
             Some(span) => {
-                self.display.edited(&self.buffer, span);
+                self.display.edited(&self.buffer, span, changes);
                 if let Some(h) = &mut self.highlighter {
                     let edit = match changes {
                         [change] => {
@@ -649,7 +654,12 @@ impl State {
                 }
                 self.folds_edited(span.first, span.old_count, span.new_count);
             }
-            None => self.relayout(),
+            None => {
+                self.relayout();
+                if let Some(h) = &mut self.highlighter {
+                    h.reset(&self.buffer);
+                }
+            }
         }
         self.tag_reach.adjust(&mut self.diagnostics, changes);
         if let Some(scope) = &mut self.search_scope {
@@ -662,8 +672,8 @@ impl State {
         self.sync_labels();
     }
 
-    /// Lays everything out and highlights again (a new text, font or
-    /// language).
+    /// Lays everything out again (a new text, font or tab size). The
+    /// highlighting stays: it follows the text, not its layout.
     pub(crate) fn relayout(&mut self) {
         // The folds past the text's lines (a new text) go.
         let lines = self.buffer.line_count();
@@ -685,9 +695,6 @@ impl State {
         self.label_widths.clear();
         self.labels_dirty = true;
         self.sync_labels();
-        if let Some(h) = &mut self.highlighter {
-            h.reset(&self.buffer);
-        }
         self.fold_candidates = None;
     }
 
@@ -726,6 +733,26 @@ impl State {
                 None => self.matches.extend_from_slice(found),
             },
             Err(error) => self.search_error = Some(error),
+        }
+    }
+
+    /// Every match replace all changes: the matches found, or, when the
+    /// limit cut the search off, all of them in the buffer (and the search
+    /// scope) found again without the limit.
+    pub(crate) fn matches_to_replace(&mut self) -> Vec<Range<usize>> {
+        let Some(search) = &self.search else {
+            return Vec::new();
+        };
+        if self.compiled.complete() {
+            return self.matches.clone();
+        }
+        let mut compiled = search::Compiled::default();
+        let Ok(found) = search::find_all(&self.buffer, search, &mut compiled, usize::MAX) else {
+            return Vec::new();
+        };
+        match &self.search_scope {
+            Some(scope) => search::within(found, scope.iter().map(|m| &m.range)),
+            None => found.to_vec(),
         }
     }
 
@@ -929,13 +956,16 @@ impl State {
 
     /// Folds every fold that can start (`true`), nested ones too, or
     /// unfolds everything.
-    pub(crate) fn fold_all(&mut self, fold: bool) {
+    pub(crate) fn fold_all(&mut self, fold: bool) -> bool {
         if fold {
             let ranges = self.fold_candidates().to_vec();
-            self.add_folds(ranges);
-        } else if !self.folded.is_empty() {
+            self.add_folds(ranges)
+        } else if self.folded.is_empty() {
+            false
+        } else {
             self.folded.clear();
             self.sync_folds();
+            true
         }
     }
 
@@ -1106,6 +1136,14 @@ impl State {
         )
     }
 
+    /// Where `line` is at the top of the viewport: the top of its first
+    /// row's text in the rows' box, past the blocks above it (a line a fold
+    /// hides: the fold's first row; past the last line: the last).
+    pub(crate) fn top_line_y(&self, line: usize) -> Points {
+        let line = line.min(self.buffer.line_count().saturating_sub(1));
+        self.display.row_top(self.display.line_row(line))
+    }
+
     /// How tall a page is in rows of a line's height: the viewport's
     /// height less a line kept for context. A page moves by that height,
     /// taller rows and blocks counted.
@@ -1141,8 +1179,11 @@ impl State {
         if row >= self.display.row_count() {
             return RowContent::default();
         }
-        let info = self.display.row(row).clone();
+        let mut info = self.display.row(row).clone();
         let row_text = self.display.row_text(&self.buffer, row);
+        // What the row draws: a very long one, its start.
+        let cut = row_text.range.end < info.range.end;
+        info.range = row_text.range.clone();
         let line_start = self.buffer.line_start(info.line);
         // Boundaries where the style changes, in buffer offsets.
         let mut cuts: Vec<usize> = vec![info.range.start, info.range.end];
@@ -1414,6 +1455,7 @@ impl State {
         RowContent {
             spans,
             folded,
+            cut,
             line_decorations,
             line_height: (height != self.line_height()).then(|| height / scale),
         }
@@ -2039,15 +2081,20 @@ impl State {
     pub(crate) fn match_rects(&self, rows: Range<usize>) -> Vec<(Rect, bool)> {
         let current = self.current_match();
         let (start, end) = self.rows_offsets(rows.clone());
-        let first = self.matches.partition_point(|m| m.end < start);
+        let mut i = self.matches.partition_point(|m| m.end < start);
         let mut out = Vec::new();
-        for (i, m) in self.matches[first..].iter().enumerate() {
-            if m.start > end {
-                break;
+        while let Some(m) = self.matches.get(i).filter(|m| m.start <= end) {
+            // Those past a very long row's cut show nowhere.
+            let row = self.display.row_of(&self.buffer, m.start);
+            let shown = self.display.row(row).range.end;
+            if m.start >= self.display.drawn(&self.buffer, row).end && m.end <= shown {
+                i += self.matches[i..].partition_point(|m| m.end <= shown).max(1);
+                continue;
             }
             for r in self.range_rects(m.clone(), rows.clone(), false) {
-                out.push((r, current == Some(first + i)));
+                out.push((r, current == Some(i)));
             }
+            i += 1;
         }
         out
     }
@@ -2220,19 +2267,15 @@ impl State {
         usize::MAX
     }
 
-    /// The text offsets rows `rows` cover.
+    /// The text offsets rows `rows` draw.
     fn rows_offsets(&self, rows: Range<usize>) -> (usize, usize) {
         let count = self.display.row_count();
         if count == 0 {
             return (0, 0);
         }
         let first = self.display.row(rows.start.min(count - 1)).range.start;
-        let last = self
-            .display
-            .row(rows.end.saturating_sub(1).min(count - 1))
-            .range
-            .end;
-        (first, last)
+        let last = rows.end.saturating_sub(1).min(count - 1);
+        (first, self.display.drawn(&self.buffer, last).end)
     }
 
     /// The size of the rows' box: the widest row (without soft wrap) and
@@ -2466,7 +2509,11 @@ fn label_key(decoration: &EditorDecoration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::{buffer::EditKind, commands::Outcome, display::units};
+    use crate::editor::{
+        buffer::EditKind,
+        commands::Outcome,
+        display::{DRAWN_CHARS, units},
+    };
 
     /// Folds by indentation: lines 0..=4 under line 0, 1..=2 under line 1.
     const TEXT: &str = "fn a() {\n    if x {\n        y();\n    }\n    z();\n}\nw\n";
@@ -2513,6 +2560,26 @@ mod tests {
         );
         assert_eq!(rects[1].origin.x, px(0.0));
         assert_eq!(rects[1].size.width, px(48.0));
+    }
+
+    #[test]
+    fn replace_all_reaches_matches_past_the_limit() {
+        let lines = MATCH_LIMIT + 2_000;
+        let text = "x\n".repeat(lines);
+        let mut st = state(&text);
+        st.set_search(Some(EditorSearch::new("x".to_owned())));
+        assert_eq!(st.matches.len(), MATCH_LIMIT);
+        assert_eq!(st.matches_to_replace().len(), lines);
+
+        // A search in a selection past the limit finds every match in it.
+        let from = (MATCH_LIMIT + 1_000) * 2;
+        st.selections = Selections::single(Selection::new(from, text.len()));
+        let mut scoped = EditorSearch::new("x".to_owned());
+        scoped.in_selection = true;
+        st.set_search(Some(scoped));
+        let ranges = st.matches_to_replace();
+        assert_eq!(ranges.len(), 1_000);
+        assert!(ranges.iter().all(|r| r.start >= from));
     }
 
     fn pairs(folds: &[FoldRange]) -> Vec<(usize, usize)> {
@@ -4032,6 +4099,20 @@ mod tests {
     }
 
     #[test]
+    fn a_lines_top_is_its_first_rows_text_past_the_blocks_above_it() {
+        let mut st = state("a\nb\nc\nd");
+        assert!(st.set_blocks(vec![EditorBlock::above("x", 2, px(30.0))]));
+        assert_eq!(st.top_line_y(1), px(20.0));
+        assert_eq!(st.top_line_y(2), px(70.0));
+        // A line a fold hides is at its fold's first row.
+        assert!(st.set_folds(vec![FoldRange { start: 0, end: 1 }]));
+        assert_eq!(st.top_line_y(1), st.top_line_y(0));
+        assert_eq!(st.top_line_y(0), px(0.0));
+        // Past the last line: the last.
+        assert_eq!(st.top_line_y(99), st.top_line_y(3));
+    }
+
+    #[test]
     fn a_press_in_a_blocks_room_lands_on_the_row_beside_it() {
         // Line 0 wraps into two rows, with a block 10 tall above it and one
         // 30 tall below it.
@@ -4544,6 +4625,17 @@ mod tests {
     }
 
     #[test]
+    fn laying_the_same_text_out_again_keeps_its_tokens() {
+        use crate::editor::EditorToken;
+
+        let mut st = state("ab cd\n");
+        set_line_tokens(&mut st, vec![(0, vec![(0..2, EditorToken::Keyword)])]);
+        st.relayout();
+        let tokens = st.highlighter.as_ref().and_then(|h| h.tokens(0));
+        assert_eq!(tokens.map(<[_]>::len), Some(1));
+    }
+
+    #[test]
     fn row_content_composition_at_row_edges_empty_row_and_clipped_offset() {
         use crate::editor::EditorToken;
 
@@ -4648,6 +4740,54 @@ mod tests {
                 ("da".to_owned(), Some(Token::Keyword), true),
                 ("一b".to_owned(), Some(Token::Keyword), false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_very_long_line_draws_its_start_and_keeps_its_text() {
+        let line = "const value = compute(1, 2);".repeat(48_571);
+        let mut st = state(&format!("{line}\nlast"));
+        let drawn = |st: &State| {
+            let content = st.row_content(0, None);
+            assert!(content.cut);
+            content.spans.iter().map(|s| s.text.len()).sum::<usize>()
+        };
+        assert_eq!(drawn(&st), DRAWN_CHARS);
+        assert!(!st.row_content(1, None).cut);
+        // Typing at the line's end edits the text; the caret is at the cut.
+        let cut = st.caret_point(DRAWN_CHARS);
+        st.selections = Selections::single(Selection::caret(line.len()));
+        assert_eq!(st.caret_point(line.len()), cut);
+        if let Outcome::Edited(changes) = st.editing(10, |e| e.insert("x")) {
+            st.changed(&changes);
+        }
+        assert_eq!(st.buffer.text(), format!("{line}x\nlast"));
+        assert_eq!(drawn(&st), DRAWN_CHARS);
+        // The whole line is selected, its rectangle up to the cut.
+        st.selections = Selections::single(Selection::new(0, line.len() + 1));
+        assert_eq!(
+            st.buffer.slice(st.selections.primary().range()),
+            format!("{line}x")
+        );
+        let rects = st.selection_rects(0..2);
+        assert_eq!(rects.len(), 1);
+        assert_eq!(rects[0].size.width, cut.x);
+        // Every match is found; those past the cut show nowhere.
+        st.search = Some(EditorSearch {
+            query: "last".into(),
+            ..Default::default()
+        });
+        st.find();
+        assert_eq!(st.match_rects(0..2).len(), 1);
+        st.search = Some(EditorSearch {
+            query: "value".into(),
+            ..Default::default()
+        });
+        st.find();
+        assert_eq!(st.matches.len(), MATCH_LIMIT);
+        assert_eq!(
+            st.match_rects(0..2).len(),
+            DRAWN_CHARS / "const value = compute(1, 2);".len()
         );
     }
 }

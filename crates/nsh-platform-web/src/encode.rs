@@ -14,12 +14,12 @@
 use std::{cell::RefCell, fmt::Write as _, sync::Arc};
 
 use nsh_core::{
-    BorderStyle, ClipInset, Color, Command, EventKind, EventMask, Filter, FontSmoothing, Gradient,
+    BorderStyle, ClipPath, Color, Command, EventKind, EventMask, Filter, FontSmoothing, Gradient,
     GradientKind, GradientSize, ImageSource, InputConfig, Keyframes, LayoutCurve, LayoutTransition,
     MountItem, NativeProps, ObjectPosition, Points, ResizeMode, ScreenAnimation, ScrollBehavior,
-    StyleKeyframes, TrackFrame, Transform, TransformKind, TransitionProps, ViewKind, ViewProps,
-    ViewStyle, WebSource,
+    StyleKeyframes, TrackFrame, TransitionProps, ViewKind, ViewProps, ViewStyle, WebSource,
     animation::PlaybackDirection,
+    canvas::FillRule,
     element::PropEnum,
     geometry::{DefiniteLength, Percentage, REM_SIZE, Radians, Size, relative},
     shader::ShaderLayer,
@@ -29,6 +29,9 @@ use rustc_hash::FxHashMap;
 use crate::text::{WebLayout, css_font, font_kerning, font_variant_numeric};
 
 mod input;
+mod transform;
+
+pub(crate) use transform::{css_transform, inline_transform};
 
 /// JSON output.
 pub(crate) struct Out {
@@ -550,31 +553,6 @@ fn enum_name(v: &impl PropEnum) -> &'static str {
     v.js_name()
 }
 
-/// The CSS transform functions of a transform list (`value(i)` overrides
-/// entry `i`).
-pub(crate) fn css_transform(t: &Transform, value: impl Fn(usize) -> Option<f32>) -> String {
-    let mut out = String::new();
-    for (i, op) in t.ops().iter().enumerate() {
-        let v = value(i).unwrap_or(op.value);
-        let _ = match op.kind {
-            TransformKind::TranslateX => write!(out, "translateX({v}px) "),
-            TransformKind::TranslateY => write!(out, "translateY({v}px) "),
-            TransformKind::TranslateXFraction => write!(out, "translateX({}%) ", v * 100.0),
-            TransformKind::TranslateYFraction => write!(out, "translateY({}%) ", v * 100.0),
-            TransformKind::Scale => write!(out, "scale({v}) "),
-            TransformKind::ScaleX => write!(out, "scaleX({v}) "),
-            TransformKind::ScaleY => write!(out, "scaleY({v}) "),
-            TransformKind::Rotate => write!(out, "rotate({v}deg) "),
-            TransformKind::RotateX => write!(out, "rotateX({v}deg) "),
-            TransformKind::RotateY => write!(out, "rotateY({v}deg) "),
-            TransformKind::SkewX => write!(out, "skewX({v}deg) "),
-            TransformKind::SkewY => write!(out, "skewY({v}deg) "),
-            TransformKind::Perspective => write!(out, "perspective({v}px) "),
-        };
-    }
-    out
-}
-
 fn origin(o: DefiniteLength) -> String {
     match o {
         DefiniteLength::Absolute(v) => format!("{}px", v.to_points(REM_SIZE).0),
@@ -829,6 +807,10 @@ pub(crate) fn view_css(s: &ViewStyle) -> (String, Option<String>) {
             let images: Vec<String> = effects.background_images.iter().map(gradient).collect();
             let _ = write!(css, "background-image:{};", images.join(","));
         }
+        if effects.background_clip_text {
+            // `-webkit-` for WebKit, which still needs the prefix.
+            css.push_str("background-clip:text;-webkit-background-clip:text;");
+        }
         if !effects.filters.is_empty() {
             let _ = write!(css, "filter:{};", filters(&effects.filters));
         }
@@ -974,22 +956,39 @@ pub(crate) fn view_css(s: &ViewStyle) -> (String, Option<String>) {
     (css, border)
 }
 
-/// CSS's `inset()` of a clip path: each edge its points plus its fraction
-/// of the box (`calc()` when it has both, as an interpolated inset does),
-/// then the corners' radii.
-fn clip_path(clip: &ClipInset) -> String {
-    let edge = |o: Points, f: Percentage| match (o.0 != 0.0, f.0 != 0.0) {
+/// A clip path in CSS. Each edge or coordinate is its points plus its
+/// fraction of the box (`calc()` when it has both).
+fn clip_path(clip: &ClipPath) -> String {
+    let length = |o: Points, f: Percentage| match (o.0 != 0.0, f.0 != 0.0) {
         (true, true) => format!("calc({}px + {}%)", o.0, f.0 * 100.0),
         (false, true) => format!("{}%", f.0 * 100.0),
         _ => format!("{}px", o.0),
     };
+    let clip = match clip {
+        ClipPath::Inset(clip) => clip,
+        ClipPath::Polygon {
+            fill_rule, points, ..
+        } => {
+            let mut css = String::from(match fill_rule {
+                FillRule::NonZero => "polygon(nonzero",
+                FillRule::EvenOdd => "polygon(evenodd",
+            });
+            for (f, o) in points.iter() {
+                let _ = write!(css, ",{} {}", length(o.x, f.x), length(o.y, f.y));
+            }
+            css.push(')');
+            return css;
+        }
+        // `#[non_exhaustive]`: core has no other shape.
+        _ => return "none".into(),
+    };
     let (o, f, r) = (clip.offsets, clip.fractions, clip.radii);
     format!(
         "inset({} {} {} {} round {}px {}px {}px {}px)",
-        edge(o.top, f.top),
-        edge(o.right, f.right),
-        edge(o.bottom, f.bottom),
-        edge(o.left, f.left),
+        length(o.top, f.top),
+        length(o.right, f.right),
+        length(o.bottom, f.bottom),
+        length(o.left, f.left),
         r.top_left.0,
         r.top_right.0,
         r.bottom_right.0,
@@ -1099,13 +1098,20 @@ fn text_css(
     if let Some(numeric) = font_variant_numeric(style.font_variant) {
         let _ = write!(css, "font-variant-numeric:{numeric};");
     }
-    // The font shorthand resets font-feature-settings to normal, including
-    // on inherited styles and when an existing run changes class.
+    // The font shorthand resets both settings to normal, including on
+    // inherited styles and when an existing run changes class.
     if style.font_feature_settings != Default::default() {
         let _ = write!(
             css,
             "font-feature-settings:{};",
             style.font_feature_settings.css()
+        );
+    }
+    if style.font_variation_settings != Default::default() {
+        let _ = write!(
+            css,
+            "font-variation-settings:{};",
+            style.font_variation_settings.css()
         );
     }
     // An explicit reset also overrides smoothing inherited from the host page.
@@ -1932,10 +1938,15 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
                 .raw(&crate::canvas::encode(drawing))
                 .end();
         }
-        MountItem::ShaderTransition { id, duration } => {
+        MountItem::ShaderTransition {
+            id,
+            duration,
+            reverse,
+        } => {
             out.item("sht")
                 .num(*id)
                 .num(duration.as_secs_f64() * 1000.0)
+                .num(u8::from(*reverse))
                 .end();
         }
         MountItem::ShaderInput { id } => {
@@ -2022,6 +2033,7 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
             };
             out.str(match config.animation {
                 ScreenAnimation::Default => "default",
+                ScreenAnimation::Slide => "slide",
                 // A page fades around its shared elements.
                 ScreenAnimation::Fade | ScreenAnimation::Shared => "fade",
                 ScreenAnimation::None => "none",
@@ -2034,6 +2046,7 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
                 .num(*id)
                 .str(enum_name(&config.animation))
                 .bool(config.close_on_escape)
+                .bool(config.closing)
                 .end();
         }
         MountItem::NativeProps { id, props } => match props {
@@ -2118,7 +2131,9 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
 
 fn encode_command(out: &mut Out, id: u32, command: &Command) {
     match command {
-        Command::Focus => out.item("cmd").num(id).str("focus").end(),
+        // The page's `focus()` never scrolls a view into view
+        // (`preventScroll`): in place, as the pointer's focus asks.
+        Command::Focus | Command::FocusInPlace => out.item("cmd").num(id).str("focus").end(),
         Command::Blur => out.item("cmd").num(id).str("blur").end(),
         Command::ClearSelection => out.item("cmd").num(id).str("clearSelection").end(),
         Command::SelectAll => out.item("cmd").num(id).str("selectAll").end(),
@@ -2642,10 +2657,14 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowRequest};
+    use nsh_core::{
+        TransformKind, Transition,
+        desktop::{DesktopCommand, WindowAttributes, WindowRequest},
+    };
 
     use super::*;
 
+    #[cfg(feature = "shader")]
     #[test]
     fn shader_uniform_updates_send_one_patch_until_the_layer_changes() {
         use nsh_core::shader::{
@@ -2698,6 +2717,26 @@ mod tests {
     }
 
     #[test]
+    fn background_clip_text_clips_to_glyphs() {
+        let mut style = nsh_core::Style::default();
+        style
+            .set(
+                "backgroundImage",
+                nsh_core::StyleValue::Str("linear-gradient(to right, red, blue)"),
+            )
+            .unwrap();
+        assert!(!view_css(&style.view).0.contains("background-clip"));
+        style
+            .set("backgroundClip", nsh_core::StyleValue::Str("text"))
+            .unwrap();
+        let (css, _) = view_css(&style.view);
+        assert!(
+            css.contains("background-clip:text;-webkit-background-clip:text;"),
+            "{css}"
+        );
+    }
+
+    #[test]
     fn font_features_follow_the_font_and_variant() {
         let mut style = nsh_core::ResolvedTextStyle::default();
         style.font_variant = nsh_core::FontVariant(nsh_core::FontVariant::TABULAR_NUMS);
@@ -2716,6 +2755,18 @@ mod tests {
         let css = text_css(&style, None, false);
         assert!(!css.contains("small-caps"));
         assert!(css.contains("font-feature-settings:\"smcp\" 0;"));
+    }
+
+    #[test]
+    fn font_variations_follow_the_font() {
+        let mut style = nsh_core::ResolvedTextStyle::default();
+        assert!(!text_css(&style, None, false).contains("font-variation-settings:"));
+        style.font_variation_settings =
+            nsh_core::FontVariationSettings::parse("'wdth' 75, 'GRAD' 150").unwrap();
+        assert!(
+            text_css(&style, None, false)
+                .contains("font-variation-settings:\"GRAD\" 150, \"wdth\" 75;")
+        );
     }
 
     /// An editor's text sink (a field that shows nothing) is no scroller
@@ -2827,18 +2878,29 @@ mod tests {
         );
         assert!(css.contains("transition-property:clip-path;"), "{css}");
         // Between a length and a percentage, an edge is both: `calc()`.
-        let half = ClipInset::new()
+        let half = nsh_core::ClipInset::new()
             .bottom(nsh_core::geometry::percentage(1.0))
-            .lerp(&ClipInset::new().bottom(Points(10.0)), 0.5);
+            .lerp(&nsh_core::ClipInset::new().bottom(Points(10.0)), 0.5);
         assert_eq!(
-            clip_path(&half),
+            clip_path(&half.into()),
             "inset(0px 0px calc(5px + 50%) 0px round 0px 0px 0px 0px)"
+        );
+        style
+            .set(
+                "clipPath",
+                nsh_core::StyleValue::Str("polygon(evenodd, 0 0, calc(100% - 16px) 0, 100% 50%)"),
+            )
+            .unwrap();
+        let (css, _) = view_css(&style.view);
+        assert!(
+            css.contains("clip-path:polygon(evenodd,0px 0px,calc(-16px + 100%) 0px,100% 50%);"),
+            "{css}"
         );
         // `none` writes nothing.
         style
             .set("clipPath", nsh_core::StyleValue::Str("none"))
             .unwrap();
-        assert!(!view_css(&style.view).0.contains("clip-path:inset"));
+        assert!(!view_css(&style.view).0.contains("clip-path:"));
     }
 
     #[test]
@@ -2965,32 +3027,16 @@ mod tests {
     /// command the page ignores: nothing is drawn and nothing is logged.
     #[test]
     fn the_apps_tokens_are_no_unsupported_command() {
-        use std::sync::Mutex;
-
-        static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        struct Capture;
-        impl log::Log for Capture {
-            fn enabled(&self, _: &log::Metadata) -> bool {
-                true
-            }
-            fn log(&self, record: &log::Record) {
-                if record.level() == log::Level::Warn {
-                    WARNINGS.lock().unwrap().push(record.args().to_string());
-                }
-            }
-            fn flush(&self) {}
-        }
-        log::set_logger(&Capture).expect("no other logger in these tests");
-        log::set_max_level(log::LevelFilter::Warn);
-
-        let mut out = Out::new();
-        encode_command(
-            &mut out,
-            nsh_core::ROOT_ID,
-            &Command::Tokens(std::sync::Arc::new(nsh_core::element::Tokens::default())),
-        );
-        assert_eq!(out.finish(), "[]");
-        assert_eq!(*WARNINGS.lock().unwrap(), Vec::<String>::new());
+        let warnings = crate::test_log::warnings_of(|| {
+            let mut out = Out::new();
+            encode_command(
+                &mut out,
+                nsh_core::ROOT_ID,
+                &Command::Tokens(std::sync::Arc::new(nsh_core::element::Tokens::default())),
+            );
+            assert_eq!(out.finish(), "[]");
+        });
+        assert_eq!(warnings, Vec::<String>::new());
     }
 
     #[test]

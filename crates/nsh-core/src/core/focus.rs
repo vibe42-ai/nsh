@@ -303,6 +303,33 @@ impl<M: TextEngine> Core<M> {
         }
     }
 
+    /// Repeats before each focus the last props a later round gave its view:
+    /// the platforms take the items in order and refuse a focus to a view that
+    /// is not focusable yet (a group's next stop, until the group hears that
+    /// the one before left). The commands keep their order, and the later
+    /// props stay: the views they name (`Accessibility::controls`) may be made
+    /// only after the focus. The copy names such a view too early, so a
+    /// platform looks it up when the batch is done or when asked, and skips
+    /// one that is not there.
+    pub(super) fn ready_focused(&mut self) {
+        let mut at = 0;
+        while let Some(item) = self.mount.get(at) {
+            if let MountItem::Command {
+                id,
+                command: Command::Focus | Command::FocusInPlace,
+            } = *item
+                && let Some(props) = self.mount[at..]
+                    .iter()
+                    .rfind(|i| matches!(i, MountItem::ViewProps { id: to, .. } if *to == id))
+                    .cloned()
+            {
+                self.mount.insert(at, props);
+                at += 1;
+            }
+            at += 1;
+        }
+    }
+
     /// A dialog opening gives the keyboard focus to its first control, as
     /// the web's `<dialog>` and the desktops' dialogs do, unless the focus
     /// is already inside it or goes there in this commit (`autoFocus`, the
@@ -350,19 +377,17 @@ impl<M: TextEngine> Core<M> {
             let inside = |this: &Self, id: NodeId| {
                 this.key(id).is_ok_and(|key| this.is_ancestor(modal, key))
             };
-            let asked = self
-                .commands
-                .iter()
-                .any(|(to, c)| matches!(c, Command::Focus) && inside(self, *to))
-                || self.mount.iter().any(|m| {
-                    matches!(
-                        m,
-                        MountItem::Command {
-                            id: to,
-                            command: Command::Focus,
-                        } if inside(self, *to)
-                    )
-                });
+            let asked = self.commands.iter().any(|(to, c)| {
+                matches!(c, Command::Focus | Command::FocusInPlace) && inside(self, *to)
+            }) || self.mount.iter().any(|m| {
+                matches!(
+                    m,
+                    MountItem::Command {
+                        id: to,
+                        command: Command::Focus | Command::FocusInPlace,
+                    } if inside(self, *to)
+                )
+            });
             if asked {
                 continue;
             }
@@ -398,6 +423,42 @@ impl<M: TextEngine> Core<M> {
             key = node.parent;
         }
         false
+    }
+
+    /// The input `item` of the batch makes with `autoFocus`: it takes the
+    /// focus as it appears, with no command. Later configs repeat the prop,
+    /// so one made in `before`, the items ahead of it.
+    pub(super) fn auto_focused_by(&self, item: &MountItem, before: &[MountItem]) -> Option<Key> {
+        let MountItem::Input { id, config } = item else {
+            return None;
+        };
+        let made = |m: &MountItem| matches!(m, MountItem::Create { id: made, .. } if made == id);
+        (config.auto_focus && before.iter().any(made))
+            .then(|| self.key(*id).ok())
+            .flatten()
+    }
+
+    /// Whether input `key` can take the focus at once: not disabled, hidden
+    /// or out of the tree. Android keeps the focus where it is until a view
+    /// shows, and it may never.
+    pub(super) fn takes_focus_now(&self, mut key: Key) -> bool {
+        if self.out_of_window(key) || self.disabled_in_tree(key) {
+            return false;
+        }
+        // A popup or a dialog is not in the view the app put it in, so
+        // `visibility: hidden` there leaves it shown.
+        let mut inside = true;
+        while key != NO_KEY {
+            let node = &self.nodes[key as usize];
+            if (inside && node.view_style.hidden)
+                || node.layout.is_some_and(|l| self.layout.displays_none(l))
+            {
+                return false;
+            }
+            inside &= !matches!(node.kind, Kind::Modal | Kind::Overlay);
+            key = node.parent;
+        }
+        true
     }
 
     /// The first view under modal `key` (depth first) the keyboard focus

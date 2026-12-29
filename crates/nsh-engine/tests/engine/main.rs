@@ -12,6 +12,7 @@ use nsh_core::MountBatch;
 use nsh_engine::MountSink;
 
 mod assets;
+mod base_writes;
 mod canvas;
 mod class_bench;
 mod clock;
@@ -88,6 +89,7 @@ mod theme;
 mod toast;
 mod ui_scale;
 mod url_scheme;
+mod web_url_schemes;
 mod websocket;
 
 /// Hands the engine's batches to the test.
@@ -96,6 +98,21 @@ struct ChannelSink(Sender<MountBatch>);
 impl MountSink for ChannelSink {
     fn submit(&self, batch: MountBatch) {
         let _ = self.0.send(batch);
+    }
+}
+
+/// Waits until `ready`, 5 seconds at most. An app's first batch can take
+/// longer on a busy machine than a test waits for the batches after it: a
+/// test that takes what comes within a moment waits for that one first.
+#[track_caller]
+fn wait_until(ready: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the app sent nothing in 5 s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 

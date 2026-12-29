@@ -29,7 +29,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) use self::css::{css_font, font_kerning, font_variant_numeric};
 use self::{
-    css::{figure_width, font_key, measured_by_char, measured_features},
+    css::{FontSettings, figure_width, font_key, measured_by_char},
     hit::Stop,
 };
 use crate::ffi;
@@ -43,8 +43,9 @@ mod wrap;
 /// The placeholder character of an inline attachment.
 const OBJECT: char = '\u{fffc}';
 
-/// What a style's width cache is keyed by: font, numeric variant, explicit features.
-type StyleKey = (Arc<str>, Option<Arc<str>>, nsh_core::FontFeatureSettings);
+/// What a style's width cache is keyed by: font, numeric variant, explicit
+/// features and variable font axes.
+type StyleKey = (Arc<str>, Option<Arc<str>>, FontSettings);
 
 /// Maximum cached token widths across all styles before the table resets.
 const MAX_CACHED_WIDTHS: usize = 20_000;
@@ -71,14 +72,9 @@ impl WidthCache {
     }
 }
 
-fn measure_one(
-    font: &str,
-    numeric: Option<&str>,
-    features: nsh_core::FontFeatureSettings,
-    text: &str,
-) -> f32 {
-    if numeric.is_some() || features != Default::default() {
-        ffi::measure_numeric_text(font, numeric.unwrap_or("normal"), features.css(), text)
+fn measure_one(font: &str, numeric: Option<&str>, settings: FontSettings, text: &str) -> f32 {
+    if numeric.is_some() || settings != Default::default() {
+        ffi::measure_numeric_text(font, numeric.unwrap_or("normal"), &settings.css(), text)
     } else {
         ffi::measure_text(font, text)
     }
@@ -95,12 +91,12 @@ fn with_letter_spacing(run: &RunStyle, text: &str, advance: f32) -> f32 {
 
 #[inline]
 fn style_key(run: &RunStyle) -> StyleKey {
-    (run.font.clone(), run.numeric.clone(), run.features)
+    (run.font.clone(), run.numeric.clone(), run.settings)
 }
 
 #[derive(Default)]
 pub(crate) struct WebTextEngine {
-    /// Width of `(font, numeric variant, explicit features)` -> `text`.
+    /// Width of `(font, numeric variant, font settings)` -> `text`.
     widths: RefCell<WidthCache>,
     /// Ascent and descent of a font.
     metrics: RefCell<FxHashMap<Arc<str>, (f32, f32)>>,
@@ -145,7 +141,7 @@ impl WebTextEngine {
             style,
             font,
             numeric: font_variant_numeric(style.font_variant).map(Into::into),
-            features: measured_features(&style),
+            settings: FontSettings::measured(&style),
             ascent,
             descent,
             raise: (style.glyph_raise.0 * ratio).round() / ratio,
@@ -171,7 +167,7 @@ impl WebTextEngine {
         &self,
         font: &Arc<str>,
         numeric: Option<&Arc<str>>,
-        features: nsh_core::FontFeatureSettings,
+        settings: FontSettings,
         text: &str,
     ) -> f32 {
         if text.is_empty() {
@@ -180,11 +176,13 @@ impl WebTextEngine {
         // A figure is measured by its characters and pairs, each once: a
         // live value lays the page out for no new one, and its strings, new
         // on every update, stay out of the cache.
-        if features == Default::default() && text.chars().nth(1).is_some() && measured_by_char(text)
+        if settings.features == Default::default()
+            && text.chars().nth(1).is_some()
+            && measured_by_char(text)
         {
-            return figure_width(text, |part| self.measured(font, numeric, features, part));
+            return figure_width(text, |part| self.measured(font, numeric, settings, part));
         }
-        self.measured(font, numeric, features, text)
+        self.measured(font, numeric, settings, text)
     }
 
     /// The width of `text` measured whole, cached.
@@ -192,10 +190,10 @@ impl WebTextEngine {
         &self,
         font: &Arc<str>,
         numeric: Option<&Arc<str>>,
-        features: nsh_core::FontFeatureSettings,
+        settings: FontSettings,
         text: &str,
     ) -> f32 {
-        let style_key = (font.clone(), numeric.cloned(), features);
+        let style_key = (font.clone(), numeric.cloned(), settings);
         if let Some(&w) = self
             .widths
             .borrow()
@@ -205,7 +203,7 @@ impl WebTextEngine {
         {
             return w;
         }
-        let w = measure_one(font, numeric.map(Arc::as_ref), features, text);
+        let w = measure_one(font, numeric.map(Arc::as_ref), settings, text);
         let mut widths = self.widths.borrow_mut();
         // Bounded: a long-running app measures many distinct strings.
         if widths.entries > MAX_CACHED_WIDTHS {
@@ -217,11 +215,11 @@ impl WebTextEngine {
 
     fn run_width(&self, run: &RunStyle, text: &str) -> f32 {
         // A figure has no ligatures to turn off.
-        let features = match measured_by_char(text) {
-            true => run.style.font_feature_settings,
-            false => run.features,
+        let settings = match measured_by_char(text) {
+            true => FontSettings::of(&run.style),
+            false => run.settings,
         };
-        let advance = self.width(&run.font, run.numeric.as_ref(), features, text);
+        let advance = self.width(&run.font, run.numeric.as_ref(), settings, text);
         with_letter_spacing(run, text, advance)
     }
 
@@ -248,7 +246,7 @@ impl WebTextEngine {
             }
         }
 
-        // Deduplicate span styles by `(font, numeric, features)` so multiple
+        // Deduplicate span styles by `(font, numeric, settings)` so multiple
         // spans with identical font metrics share cache lookups and batch tokens.
         let mut unique_keys: Vec<StyleKey> = Vec::new();
         let mut style_to_canon: Vec<Option<usize>> = vec![None; styles.len()];
@@ -351,8 +349,8 @@ impl WebTextEngine {
 
         if pending.len() == 1 {
             let (canon_i, text) = pending.pop().unwrap();
-            let (font, numeric, features) = &unique_keys[canon_i];
-            let w = measure_one(font, numeric.as_deref(), *features, &text);
+            let (font, numeric, settings) = &unique_keys[canon_i];
+            let w = measure_one(font, numeric.as_deref(), *settings, &text);
             self.widths
                 .borrow_mut()
                 .insert(unique_keys[canon_i].clone(), text, w);
@@ -366,7 +364,7 @@ impl WebTextEngine {
             for &(canon_i, ref text) in &pending {
                 let batch_style = *batch_style_map[canon_i].get_or_insert_with(|| {
                     let idx = (styles_meta.len() / 6) as u32;
-                    let (font, numeric, features) = &unique_keys[canon_i];
+                    let (font, numeric, settings) = &unique_keys[canon_i];
                     let push_str = |buf: &mut Vec<u8>, s: &str| -> (u32, u32) {
                         let off = buf.len() as u32;
                         buf.extend_from_slice(s.as_bytes());
@@ -375,7 +373,7 @@ impl WebTextEngine {
                     let (fo, fl) = push_str(&mut styles_buf, font);
                     let (no, nl) =
                         push_str(&mut styles_buf, numeric.as_deref().unwrap_or("normal"));
-                    let (eo, el) = push_str(&mut styles_buf, features.css());
+                    let (eo, el) = push_str(&mut styles_buf, &settings.css());
                     styles_meta.extend_from_slice(&[fo, fl, no, nl, eo, el]);
                     idx
                 });
@@ -490,7 +488,7 @@ impl WebTextEngine {
                         &run.font,
                         (
                             run.numeric.as_deref().unwrap_or(""),
-                            run.style.font_feature_settings.css(),
+                            &FontSettings::of(&run.style).css(),
                         ),
                         run.style.letter_spacing.0,
                         &drawn.text,
@@ -529,8 +527,8 @@ pub(crate) struct RunStyle {
     pub(crate) font: Arc<str>,
     /// Its `font-variant-numeric`, which the width measurements take.
     numeric: Option<Arc<str>>,
-    /// The features it is measured with ([`measured_features`]).
-    features: nsh_core::FontFeatureSettings,
+    /// The settings it is measured with ([`FontSettings::measured`]).
+    settings: FontSettings,
     pub(crate) ascent: f32,
     pub(crate) descent: f32,
     /// How far above the baseline its glyphs are drawn, whole device pixels.

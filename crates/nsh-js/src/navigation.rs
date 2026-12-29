@@ -1296,22 +1296,45 @@ unsafe extern "C" fn modal(
     argv: *mut JsValue,
 ) -> JsValue {
     let props = arg(argc, argv, 0);
+    // Whether `open` lets the dialog show, notifying only when that
+    // changes: the dialog follows the value, not each run of the expression
+    // that gives it. `open={x() !== null}` re-runs when `x` changes while
+    // it stays true; a run of the dialog's memo then would make a new modal
+    // element, which the platforms dismiss and present again (as `<Window>`
+    // does with its `open`).
+    let open_run = native(cx, modal_open_run, 0, &mut [props]);
+    let open = reactive::memo(cx, open_run, true);
     // Closed by the user while `open` stayed true: `closed` (a plain
     // object's flag, which the run resets without writing a signal it
     // reads) and `tick`, which runs it again.
     // SAFETY: a new object.
     let state = unsafe { qjs::JS_NewObject(cx) };
     let tick = reactive::new_signal(cx, qjs::JS_NewFloat64(0.0));
-    let shown = native(cx, modal_shown, 0, &mut [props, state, tick]);
-    let make = native(cx, modal_layer, 0, &mut [props, state, tick]);
+    let run = native(cx, modal_run, 0, &mut [props, state, tick, open]);
     free(cx, state);
     free(cx, tick);
-    // Made again only when it opens (not when what `open` reads changes and
-    // it stays open): a new layer comes in again and loses what was typed.
-    let layer = dom::cond_value(cx, shown, make);
-    free(cx, shown);
-    free(cx, make);
-    layer
+    free(cx, open);
+    let shown = reactive::memo(cx, run, false);
+    reactive::finish_value(cx, shown)
+}
+
+/// A dialog's `open` memo (data: props): whether `open` lets it show, that
+/// is, it is not `false`.
+unsafe extern "C" fn modal_open_run(
+    cx: *mut JsContext,
+    _this: JsValue,
+    _argc: c_int,
+    _argv: *mut JsValue,
+    _magic: c_int,
+    data: *mut JsValue,
+) -> JsValue {
+    // SAFETY: one data value (props).
+    let props = unsafe { *data };
+    let open = get(cx, props, c"open");
+    // SAFETY: an inline check of a live value.
+    let closed = unsafe { qjs::JS_IsBool(open) && !qjs::JS_VALUE_GET_BOOL(open) };
+    free(cx, open);
+    if closed { qjs::JS_FALSE } else { qjs::JS_TRUE }
 }
 
 /// The `closed` flag of a dialog's state object.
@@ -1335,9 +1358,7 @@ fn set_closed_by_user(cx: *mut JsContext, state: JsValue, closed: bool) {
     }
 }
 
-/// Whether a dialog shows: `open` is not false and the user did not close
-/// it.
-unsafe extern "C" fn modal_shown(
+unsafe extern "C" fn modal_run(
     cx: *mut JsContext,
     _this: JsValue,
     _argc: c_int,
@@ -1345,38 +1366,25 @@ unsafe extern "C" fn modal_shown(
     _magic: c_int,
     data: *mut JsValue,
 ) -> JsValue {
-    // SAFETY: three data values (props, state, tick).
-    let (props, state, tick) = unsafe { (*data, *data.add(1), *data.add(2)) };
+    // SAFETY: four data values (props, state, tick, the `open` memo).
+    let (props, state, tick, open) = unsafe { (*data, *data.add(1), *data.add(2), *data.add(3)) };
     // Tracked: a close by the user runs this again.
     let t = unsafe { qjs::JS_Call(cx, tick, UNDEFINED, 0, ptr::null_mut()) };
     free(cx, t);
-    let open = get(cx, props, c"open");
+    // Tracked through the memo: only a change of whether it may show.
+    // SAFETY: a call of a live memo.
+    let open = unsafe { qjs::JS_Call(cx, open, UNDEFINED, 0, ptr::null_mut()) };
     // SAFETY: an inline check of a live value.
     let closed = unsafe { qjs::JS_IsBool(open) && !qjs::JS_VALUE_GET_BOOL(open) };
     free(cx, open);
     if closed {
         // The app followed (or closed it itself): the next `open` shows it.
         set_closed_by_user(cx, state, false);
-        return qjs::JS_FALSE;
+        return qjs::JS_NULL;
     }
     if closed_by_user(cx, state) {
-        qjs::JS_FALSE
-    } else {
-        qjs::JS_TRUE
+        return qjs::JS_NULL;
     }
-}
-
-/// The layer of an open dialog, made on each opening.
-unsafe extern "C" fn modal_layer(
-    cx: *mut JsContext,
-    _this: JsValue,
-    _argc: c_int,
-    _argv: *mut JsValue,
-    _magic: c_int,
-    data: *mut JsValue,
-) -> JsValue {
-    // SAFETY: three data values (props, state, tick).
-    let (props, state, tick) = unsafe { (*data, *data.add(1), *data.add(2)) };
     reactive::untracked_with(cx, || {
         let node = match dom::create_element(cx, Tag::Modal) {
             Ok(node) => node,

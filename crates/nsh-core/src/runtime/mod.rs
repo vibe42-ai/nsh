@@ -46,9 +46,18 @@ mod webview;
 pub use extensions::{ExtensionInfo, ExtensionState};
 pub use fs::grant_user_files;
 pub use updater::{
-    PackageVersion, UpdatePrompt, UpdatePromptOptions, UpdaterHost, UpdaterSink, UpdaterTransport,
-    prompt_for_update, set_update_presenter, set_updater_transport, updater_transport,
+    AndroidInstallOutcome, AndroidUpdater, PackageVersion, UpdatePrompt, UpdatePromptOptions,
+    UpdaterHost, UpdaterSink, UpdaterTransport, prompt_for_update, set_android_updater,
+    set_update_presenter, set_updater_transport, updater_transport,
 };
+
+/// Whether this build has `nsh/updater` (the `updater` feature), so
+/// [`UpdaterHost::host_profile`] exists. `nsh-engine` checks it at compile
+/// time: a platform that turns on `nsh-core/updater` without
+/// `nsh-engine/updater` would check updates against the default profile
+/// (no runtime parts) and refuse packages the launcher runs (#6671).
+#[doc(hidden)]
+pub const UPDATER: bool = cfg!(feature = "updater");
 
 /// The [`crate::element::Quotas`] kind WebSockets count under: the `websocket`
 /// module's connections and the global `WebSocket`'s (`nsh-js`) share

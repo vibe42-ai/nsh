@@ -29,7 +29,10 @@ final class ImageBox extends View implements Node {
     // children, only inside it (`Decor.drawClipped`, `Decor.clipsOut`).
     @Override
     public void draw(android.graphics.Canvas canvas) {
-        decor.drawClipped(canvas, this, () -> super.draw(canvas));
+        decor.drawClipped(canvas, this, () -> {
+            decor.drawUnder(canvas, this);
+            super.draw(canvas);
+        });
     }
 
     /** `pointerEvents` (`Box`'s codes): none and box-none let touches through to the views below (#6144). */
@@ -86,18 +89,12 @@ final class ImageBox extends View implements Node {
         invalidate();
     }
     String uri;
-    /** Size the pending load decodes at (0: none pending; {@link Images#UNSIZED} for a box with no size). */
+    /** Size the pending load decodes at (0: none pending; {@link Images#UNSIZED} for a box with no size, {@link
+     * Images#NATURAL} for {@code center}). */
     int requestedPx;
     /** The cover box the pending load decodes for (both 0: none), as {@link Images#request} takes it. */
     int coverWidth, coverHeight;
-    /** The view's size in pixels, where a layout animation takes it. */
-    int boxWidth, boxHeight;
-    /** What the shown image was asked for, as {@link #requestedPx}, {@link #coverWidth} and {@link #coverHeight}. */
-    int shownPx, shownCoverWidth, shownCoverHeight;
-    /** The pending larger decode of the shown image (0: none), as {@link #requestedPx} and its cover box. */
-    int enlargePx, enlargeCoverWidth, enlargeCoverHeight;
     final Images.Callback callback;
-    final Images.Callback enlargeCallback;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Matrix matrix = new Matrix();
     private Path path;
@@ -108,19 +105,13 @@ final class ImageBox extends View implements Node {
     }
     private final android.graphics.RectF dest = new android.graphics.RectF();
 
-    ImageBox(
-            Context context,
-            int id,
-            Images.Callback callback,
-            Images.Callback placeholderCallback,
-            Images.Callback enlargeCallback) {
+    ImageBox(Context context, int id, Images.Callback callback, Images.Callback placeholderCallback) {
         super(context);
         this.id = id;
         this.callback = callback;
         this.placeholderCallback = placeholderCallback;
-        this.enlargeCallback = enlargeCallback;
         decor.bordersAbove = true;
-        setBackground(decor);
+        decor.decorate(this);
     }
 
     Mounter mounter;
@@ -170,6 +161,12 @@ final class ImageBox extends View implements Node {
     int placeholderCoverWidth, placeholderCoverHeight;
     /** The image (not its placeholder) is shown. */
     boolean imageShown;
+    /** The size the layout gave it, which a layout animation is still growing it to ({@link Mounter#sharpenImage}). */
+    int laidWidth, laidHeight;
+    /** The pending source load decodes the shown image again, larger ({@link Mounter#sharpenImage}). */
+    boolean sharpening;
+    /** The side the image was last decoded again at (0: it was not): decoded again only for a larger one. */
+    int sharpenedSide;
     /** The current source load settled (either succeeded or failed): unrelated frames do not retry it. */
     boolean imageSettled;
     /** The current placeholder load settled (either succeeded or failed): unrelated frames do not retry it. */
@@ -286,27 +283,9 @@ final class ImageBox extends View implements Node {
         invalidate();
     }
 
-    /**
-     * Whether the shown bitmap is too small for a view {@code maxPx} long, {@code width} × {@code height} pixels when
-     * the image covers it (both 0: it does not). What the limits of a decode kept small is not asked for again. An
-     * animated image keeps its size: another copy would play from its start.
-     */
-    boolean outgrown(int maxPx, int width, int height) {
-        if (current == null || !(current.content instanceof Bitmap)) return false;
-        if (maxPx <= shownPx && width <= shownCoverWidth && height <= shownCoverHeight) return false;
-        Bitmap bitmap = (Bitmap) current.content;
-        boolean vector = current.vector;
-        return CoverDecode.outgrown(bitmap.getWidth(), bitmap.getHeight(), vector ? 0 : current.width,
-                vector ? 0 : current.height, maxPx, width, height);
-    }
-
-    /** Shows the same image decoded larger: a fade it is in goes on. */
-    void enlarge(Images.Image decoded) {
-        Images.Image next = decoded.retain();
-        if (current != null) current.release();
-        current = next;
-        paint.setShader(shader((Bitmap) decoded.content));
-        invalidate();
+    /** What is shown (an image or its placeholder), or null. */
+    Images.Image shown() {
+        return current;
     }
 
     /**
@@ -348,7 +327,7 @@ final class ImageBox extends View implements Node {
 
     @Override
     protected boolean verifyDrawable(Drawable who) {
-        return (current != null && who == current.content) || super.verifyDrawable(who);
+        return who == decor || (current != null && who == current.content) || super.verifyDrawable(who);
     }
 
     @Override

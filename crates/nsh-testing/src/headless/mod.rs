@@ -1574,6 +1574,7 @@ impl Headless {
         self.modals_closed();
         self.leave_covered_pages();
         self.leave_disabled_views();
+        self.leave_hidden_views();
         self.exited |= batch.items.iter().any(|item| {
             matches!(
                 item,
@@ -2453,13 +2454,38 @@ impl Headless {
     }
 
     /// The step `back`: goes back as the user does (a header's back button,
-    /// the back key): in the newest modal, else the whole screen, the
-    /// innermost stack that can go back tells its top page (`onBackPress`,
-    /// when it listens) and pops it (`onDismiss`) unless the page keeps the
-    /// user (`popOnBack={false}`); without one, the newest dialog gets a
-    /// close attempt (`onCancel`, reason `"cancel"`) and closes when
-    /// `closeOnEscape`. Fails when there is nothing to go back from.
+    /// the back key, or Escape on desktop OSes). On macOS, Windows, and Linux,
+    /// Escape keymap bindings (including open `<Overlay onCancel>` components
+    /// such as `Popover`, `Menu`, and `Select`) and a focused `closeOnEscape`
+    /// app window dismiss first, matching those native hosts (and TUI); on the
+    /// web, the real host runs `history.back()`, not Escape, so `back` goes
+    /// straight to navigation. Otherwise, in the newest modal, else the whole
+    /// screen, the innermost stack that can go back tells its top page
+    /// (`onBackPress`, when it listens) and pops it (`onDismiss`) unless the
+    /// page keeps the user (`popOnBack={false}`); without one, the newest
+    /// dialog gets a close attempt (`onCancel`, reason `"cancel"`) and closes
+    /// when `closeOnEscape`. Fails when there is nothing to go back from.
     pub fn back(&mut self) -> Result<(), String> {
+        self.step("back");
+        if matches!(self.environment.os, Os::MacOs | Os::Windows | Os::Linux)
+            && self.desktop_escape_back()
+        {
+            return self.done();
+        }
+        if !self.go_back(true) {
+            return Err(format!(
+                "{}; {}",
+                failure::NOTHING_TO_GO_BACK_FROM,
+                self.on_screen()
+            ));
+        }
+        self.done()
+    }
+
+    /// Runs [`Self::go_back`] as a settled `"back"` step without re-running
+    /// desktop Escape keymap/window checks (for callers like
+    /// `keyboard.press("escape")` that have already run them).
+    pub(super) fn back_step(&mut self) -> Result<(), String> {
         self.step("back");
         if !self.go_back(true) {
             return Err(format!(
@@ -2806,9 +2832,10 @@ impl Headless {
     /// The step `press(<selector>)`: presses what `selector` names, as a
     /// tap does ([`Screen::press_target`]: `"Save"` presses the button
     /// whose test id, label or text it is), sending the view's
-    /// `onPressDown`, `onPressUp` and `onPress`, inside a finger going down
-    /// and lifting on it as platforms report it to the views around it
-    /// that listen to touches (an overlay's `onPressOutside` hears it). A
+    /// `onPressDown` once a finger went down on it, then `onPressUp` and
+    /// `onPress` once it lifted, as platforms report it to the views around
+    /// it that listen to touches (an overlay's `onPressOutside` hears it;
+    /// a responder hears `onResponderRelease` before `onPress`). A
     /// text field that listens to presses takes the focus first, as a tap
     /// in it does.
     pub fn press(&mut self, selector: &str) -> Result<(), String> {
@@ -2928,12 +2955,15 @@ impl Headless {
             None => self.screen.press_point(&parsed, id),
         });
         let payload = self.press_payload(id, inside);
-        for kind in [EventKind::PressDown, EventKind::PressUp, EventKind::Press] {
-            self.send(id, kind, payload.clone());
-        }
+        self.send(id, EventKind::PressDown, payload.clone());
+        // The finger lifts before the press ends, as platforms report it:
+        // `onResponderRelease` and `onTouchEnd` come before `onPressUp`
+        // and `onPress`.
         if !path.is_empty() {
             self.send_touch(id, nsh_core::TouchPhase::End, path, at, down);
         }
+        self.send(id, EventKind::PressUp, payload.clone());
+        self.send(id, EventKind::Press, payload);
         self.done()
     }
 
@@ -2970,12 +3000,12 @@ impl Headless {
             self.send_touch(id, nsh_core::TouchPhase::Start, path.clone(), page, down);
         }
         let payload = self.press_payload(id, Some(at));
-        for kind in [EventKind::PressDown, EventKind::PressUp, EventKind::Press] {
-            self.send(id, kind, payload.clone());
-        }
+        self.send(id, EventKind::PressDown, payload.clone());
         if !path.is_empty() {
             self.send_touch(id, nsh_core::TouchPhase::End, path, page, down);
         }
+        self.send(id, EventKind::PressUp, payload.clone());
+        self.send(id, EventKind::Press, payload);
         self.done()
     }
 
@@ -3075,10 +3105,10 @@ impl Headless {
         self.send(id, EventKind::PressDown, payload.clone());
         self.elapse(delay);
         self.send(id, EventKind::LongPress, payload.clone());
-        self.send(id, EventKind::PressUp, payload);
         if !path.is_empty() {
             self.send_touch(id, nsh_core::TouchPhase::End, path, page, down);
         }
+        self.send(id, EventKind::PressUp, payload);
         self.done()
     }
 
@@ -3107,10 +3137,10 @@ impl Headless {
         self.send(id, EventKind::PressDown, payload.clone());
         self.elapse(delay);
         self.send(id, EventKind::LongPress, payload.clone());
-        self.send(id, EventKind::PressUp, payload);
         if !path.is_empty() {
             self.send_touch(id, nsh_core::TouchPhase::End, path, None, down);
         }
+        self.send(id, EventKind::PressUp, payload);
         self.done()
     }
 
@@ -3407,6 +3437,9 @@ impl Headless {
     /// The key `c` in input `id`: its text grows by it, within
     /// `maxLength`.
     fn key(&mut self, id: NodeId, c: char) {
+        if self.screen.input(id).is_none_or(|i| !i.config.editable) {
+            return;
+        }
         self.key_press(
             id,
             &if c == '\n' {
@@ -3538,6 +3571,9 @@ impl Headless {
             self.commit_composition(id);
             return;
         }
+        if !input.config.editable {
+            return;
+        }
         let behavior = input.config.submit();
         let payload = EventPayload::Text {
             text: input.text.clone(),
@@ -3592,7 +3628,7 @@ impl Headless {
                 .map_or(Points::ZERO, |s| if s.horizontal { s.x } else { s.y })
         };
         let start = at(&self.screen);
-        let target = (start + distance).clamp(Points::ZERO, self.screen.scroll_end(id));
+        let mut target = (start + distance).clamp(Points::ZERO, self.screen.scroll_end(id));
         if (target - start).abs() < px(0.5) {
             return Err(format!(
                 "`{selector}` cannot scroll by {}: it is at {} of {}",
@@ -3606,11 +3642,13 @@ impl Headless {
             EventPayload::Scroll(s.map_or(Point::default(), |s| point(s.x, s.y)))
         };
         self.send(id, EventKind::ScrollDragStart, offset(&self.screen));
-        // The core may shift the offset meanwhile (`ScrollBy`): each frame
-        // moves on from where the view is.
+        // The core or the app may shift the offset meanwhile (`ScrollBy`,
+        // `scrollTo`): as under a finger, the drag's end moves with it.
         let mut frames = ((target - start).abs() / SCROLL_STEP).ceil() as usize * 2 + 10;
+        let mut set = start;
         loop {
             let now = at(&self.screen);
+            target = (target + now - set).clamp(Points::ZERO, self.screen.scroll_end(id));
             if (target - now).abs() < px(0.5) || frames == 0 {
                 break;
             }
@@ -3620,6 +3658,7 @@ impl Headless {
             } else {
                 (now - SCROLL_STEP).max(target)
             };
+            set = next;
             let Some(scroll) = self.screen.scroll_mut(id) else {
                 break;
             };
@@ -3805,7 +3844,7 @@ mod tests {
         KeyCapture, WheelDelta,
         element::{Root, input},
         keymap::{Keystroke, When},
-        platform::Os,
+        platform::{Idiom, Os},
         prelude::*,
     };
 
@@ -4450,6 +4489,101 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{os:?}: {e}"));
             }
         }
+    }
+
+    /// Two titled pages in a stack, the second over the first with a
+    /// button at the bar's end, and a page with a title item and one with
+    /// its header hidden.
+    #[component]
+    fn TitledPages() -> impl IntoElement {
+        let page = signal("message");
+        nsh_core::element::stack()
+            .flex_1()
+            .child(
+                nsh_core::element::screen()
+                    .title("Inbox")
+                    .child(text("inbox list")),
+            )
+            .child(dynamic(move || match page.get() {
+                "message" => nsh_core::element::screen()
+                    .title("Message")
+                    .header_right(
+                        view()
+                            .test_id("reply")
+                            .size(px(44.0))
+                            .on_press(move || page.set("titled")),
+                    )
+                    .child(text("message body"))
+                    .into_element(),
+                "titled" => nsh_core::element::screen()
+                    .title("Thread")
+                    .header_title(text("Thread item"))
+                    .child(
+                        view()
+                            .test_id("hide")
+                            .size(px(44.0))
+                            .on_press(move || page.set("bare")),
+                    )
+                    .into_element(),
+                _ => nsh_core::element::screen()
+                    .title("Bare")
+                    .header_visible(false)
+                    .child(text("bare body"))
+                    .into_element(),
+            }))
+    }
+
+    /// iOS's and Android's bars show a page's `title` themselves: headless
+    /// runs show it in the bar's row, a header on iOS (as its navigation
+    /// bar marks it) and plain text on Android, unless a title item stands
+    /// in for it or the header is hidden. Desktops show the page's own
+    /// header only.
+    #[test]
+    fn a_system_bar_shows_the_page_title() {
+        for os in [Os::Ios, Os::Android] {
+            let mut config = EngineConfig::new(Root::of::<TitledPages>());
+            config.viewport = Size::new(px(390.0), px(800.0));
+            config.environment.os = os;
+            let mut app = Headless::start(config).unwrap();
+            app.first_render().unwrap();
+            let screen = app.screen();
+            assert!(screen.shows("Message"), "{os:?}: {:?}", screen.texts());
+            assert!(!screen.shows("Inbox"), "{os:?}: {:?}", screen.texts());
+            assert_eq!(
+                screen.count("role:header[Message]").unwrap(),
+                usize::from(os == Os::Ios),
+                "{os:?}"
+            );
+            // In the bar's row, before the button at its end.
+            let title = screen.layout("text:Message").unwrap().expect("the title");
+            let reply = screen.layout("id:reply").unwrap().expect("the button");
+            assert_eq!(title.bounds.size.height, px(44.0), "{os:?}: {title:?}");
+            assert_eq!(title.bounds.origin.y, px(0.0), "{os:?}: {title:?}");
+            assert!(
+                title.bounds.origin.x + title.bounds.size.width <= reply.bounds.origin.x,
+                "{os:?}: {title:?} {reply:?}"
+            );
+            // A title item stands in for the bar's title.
+            app.press("id:reply").unwrap();
+            app.wait_for("Thread item").unwrap();
+            assert!(!app.shows("Thread"), "{os:?}: {:?}", app.screen().texts());
+            // A hidden header shows no title.
+            app.press("id:hide").unwrap();
+            app.wait_for("bare body").unwrap();
+            assert!(!app.shows("Bare"), "{os:?}: {:?}", app.screen().texts());
+            // Back on the first page, its title is in the bar.
+            app.back().unwrap();
+            app.wait_for("inbox list").unwrap();
+            assert!(app.shows("Inbox"), "{os:?}: {:?}", app.screen().texts());
+        }
+        let mut config = EngineConfig::new(crate::windowed_root::<TitledPages>());
+        config.viewport = Size::new(px(390.0), px(800.0));
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.first_render().unwrap();
+        assert!(app.shows("message body"), "{:?}", app.screen().texts());
+        assert!(!app.shows("Message"), "{:?}", app.screen().texts());
     }
 
     /// A press whose task finishes a turn later, with no time passing.
@@ -5416,6 +5550,121 @@ mod tests {
         );
     }
 
+    #[component]
+    fn ReadonlyFields() -> impl IntoElement {
+        let locked = nsh_core::element::reduce_motion;
+        let single = signal("Locked".to_owned());
+        let multi = signal("Line1".to_owned());
+        let keys = signal(0_u32);
+        let changes = signal(0_u32);
+        let submits = signal(0_u32);
+        let blurs = signal(0_u32);
+        let selected = signal((0_u32, 0_u32));
+        view()
+            .child(
+                input()
+                    .test_id("single")
+                    .focusable(true)
+                    .readonly(true)
+                    .submit_behavior(SubmitBehavior::BlurAndSubmit)
+                    .value(move || single.get())
+                    .on_change(move |t: &str| {
+                        changes.update(|n| *n += 1);
+                        single.set(t.to_owned());
+                    })
+                    .on_key_press(move |_: &str| keys.update(|n| *n += 1))
+                    .on_submit(move |_: &str| submits.update(|n| *n += 1))
+                    .on_blur(move || blurs.update(|n| *n += 1))
+                    .on_selection_change(move |s: &nsh_core::element::Selection| {
+                        selected.set((s.start, s.end))
+                    }),
+            )
+            .child(
+                input()
+                    .test_id("multi")
+                    .focusable(true)
+                    .multiline(true)
+                    .readonly(locked)
+                    .value(move || multi.get())
+                    .on_change(move |t: &str| {
+                        changes.update(|n| *n += 1);
+                        multi.set(t.to_owned());
+                    })
+                    .on_key_press(move |_: &str| keys.update(|n| *n += 1))
+                    .on_submit(move |_: &str| submits.update(|n| *n += 1)),
+            )
+            .child(text(move || {
+                format!(
+                    "keys={} changes={} submits={} blurs={} sel={}..{}",
+                    keys.get(),
+                    changes.get(),
+                    submits.get(),
+                    blurs.get(),
+                    selected.get().0,
+                    selected.get().1,
+                )
+            }))
+    }
+
+    #[test]
+    fn readonly_input_ignores_keyboard_edits_and_return_while_allowing_select_and_escape() {
+        let mut config = EngineConfig::new(crate::windowed_root::<ReadonlyFields>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.first_render().unwrap();
+        let single_id = app.screen().id("id:single").unwrap();
+
+        // Tab focuses the readonly single-line input because it is explicitly focusable.
+        app.press_key("tab").unwrap();
+        assert_eq!(app.screen().focused(), Some(single_id));
+
+        // Character input, Backspace, and Return must not edit, fire onKeyPress/onSubmit,
+        // or blur the readonly field.
+        app.press_key("a").unwrap();
+        app.press_key("backspace").unwrap();
+        app.press_key("enter").unwrap();
+        assert_eq!(app.screen().input_text("id:single"), Ok(Some("Locked")));
+        assert_eq!(app.screen().focused(), Some(single_id));
+        app.wait_for("keys=0 changes=0 submits=0 blurs=0 sel=0..0")
+            .unwrap();
+
+        // Select All still works on a readonly input, and edits over the selection stay blocked.
+        app.press_key("mod+a").unwrap();
+        app.wait_for("keys=0 changes=0 submits=0 blurs=0 sel=0..6")
+            .unwrap();
+        app.press_key("x").unwrap();
+        app.press_key("backspace").unwrap();
+        app.press_key("enter").unwrap();
+        assert_eq!(app.screen().input_text("id:single"), Ok(Some("Locked")));
+        assert_eq!(app.screen().focused(), Some(single_id));
+        app.wait_for("keys=0 changes=0 submits=0 blurs=0 sel=0..6")
+            .unwrap();
+
+        // Escape still leaves the readonly field (reporting Escape via onKeyPress).
+        app.press_key("escape").unwrap();
+        assert_eq!(app.screen().focused(), None);
+        app.wait_for("keys=1 changes=0 submits=0 blurs=1 sel=0..6")
+            .unwrap();
+
+        // Focus editable multiline input, type normally, then flip it to readonly while focused.
+        app.type_text("id:multi", "!").unwrap();
+        assert_eq!(app.screen().input_text("id:multi"), Ok(Some("Line1!")));
+        app.wait_for("keys=2 changes=1 submits=0 blurs=1 sel=0..6")
+            .unwrap();
+
+        app.set_environment("lock", |env| env.reduce_motion = true)
+            .unwrap();
+        app.settle();
+        app.press_key("z").unwrap();
+        app.press_key("backspace").unwrap();
+        app.press_key("enter").unwrap();
+        app.press_key("shift+enter").unwrap();
+        assert_eq!(app.screen().input_text("id:multi"), Ok(Some("Line1!")));
+        app.wait_for("keys=2 changes=1 submits=0 blurs=1 sel=0..6")
+            .unwrap();
+    }
+
     /// A chat composer: a multiline input that submits on return, and a
     /// single-line one beside it.
     #[component]
@@ -5506,6 +5755,44 @@ mod tests {
             error.starts_with("`id:rows` cannot scroll by 10: it is at "),
             "{error}"
         );
+    }
+
+    /// Rows whose app moves the list 1000 points on as it passes 100 and
+    /// 3000, as a chat does when older messages land above.
+    #[component]
+    fn ShiftedRows() -> impl IntoElement {
+        let rows = element_ref();
+        scroll()
+            .test_id("rows")
+            .flex_1()
+            .element_ref(&rows)
+            .on_scroll(move |e: &ScrollEvent| {
+                let y = e.offset.y.0;
+                if (100.0..200.0).contains(&y) || (3000.0..3100.0).contains(&y) {
+                    rows.scroll_to(point(px(0.0), e.offset.y + px(1000.0)), false);
+                }
+            })
+            .children((0..100).map(|i| view().h(px(50.0)).child(text(format!("Row {i}")))))
+    }
+
+    #[test]
+    fn a_drag_keeps_the_offset_the_app_moved_meanwhile() {
+        let mut app =
+            Headless::start(EngineConfig::new(crate::windowed_root::<ShiftedRows>())).unwrap();
+        app.first_render().unwrap();
+        let Pick::One(rows) = app
+            .screen()
+            .scroll_view(&Selector::parse("id:rows").unwrap())
+        else {
+            panic!("one list");
+        };
+        let y = |app: &Headless| app.screen().scroll(rows).unwrap().y;
+        // The drag moves 500 on its own, the app 1000 more.
+        app.scroll("id:rows", px(500.0)).unwrap();
+        assert_eq!(y(&app), px(1500.0));
+        // Not past the end: 2000 on its own and 1000 from the app pass it.
+        app.scroll("id:rows", px(2000.0)).unwrap();
+        assert_eq!(y(&app), app.screen().scroll_end(rows));
     }
 
     /// A card that pans, a button, a pad listening to touches and a list
@@ -5771,6 +6058,71 @@ mod tests {
         app.press_at("id:pad", point(px(5.0), px(5.0))).unwrap();
         assert!(app.shows("Held 0 ms"), "{:?}", app.screen().texts());
         assert!(app.shows("Long presses 2 presses 2"));
+    }
+
+    /// A pad that lists, in order, the touches and presses it hears.
+    #[component]
+    fn OrderPad() -> impl IntoElement {
+        let heard = signal(Vec::<&'static str>::new());
+        let log = move |what| heard.update(|h| h.push(what));
+        view()
+            .flex_1()
+            .child(text(move || heard.get().join(" ")))
+            .child(
+                view()
+                    .test_id("pad")
+                    .h(px(80.0))
+                    .long_press_delay(300.0)
+                    .on_touch(move |e: &nsh_core::TouchEvent| match e.phase {
+                        nsh_core::TouchPhase::Start => log("down"),
+                        nsh_core::TouchPhase::End => log("lift"),
+                        _ => {}
+                    })
+                    .on_press_down(move || log("pressDown"))
+                    .on_long_press(move || log("longPress"))
+                    .on_press_up(move || log("pressUp"))
+                    .on_press(move || log("press"))
+                    .child(text("Pad")),
+            )
+    }
+
+    #[test]
+    fn a_press_ends_after_its_finger_lifts() {
+        // As platforms report a tap (macOS, iOS): the finger lifts (a
+        // responder's `onResponderRelease`), then the press ends. A view
+        // that pairs the two, as a canvas counting clicks does, sees the
+        // same order in tests as on a device.
+        type Step = fn(&mut Headless) -> Result<(), String>;
+        let steps: [(&str, Step, &str); 4] = [
+            (
+                "press",
+                |a| a.press("id:pad"),
+                "down pressDown lift pressUp press",
+            ),
+            (
+                "pressAt",
+                |a| a.press_at("id:pad", point(px(5.0), px(5.0))),
+                "down pressDown lift pressUp press",
+            ),
+            (
+                "longPress",
+                |a| a.long_press("id:pad"),
+                "down pressDown longPress lift pressUp",
+            ),
+            (
+                "longPressAt",
+                |a| a.long_press_at("id:pad", point(px(5.0), px(5.0))),
+                "down pressDown longPress lift pressUp",
+            ),
+        ];
+        for (name, step, heard) in steps {
+            let mut config = EngineConfig::new(crate::windowed_root::<OrderPad>());
+            config.clock = Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+            let mut app = Headless::start(config).unwrap();
+            app.first_render().unwrap();
+            step(&mut app).unwrap();
+            assert!(app.shows(heard), "{name}: {:?}", app.screen().texts());
+        }
     }
 
     /// A drawer's pans: one from the window's left edge across a row (a
@@ -6092,6 +6444,51 @@ mod tests {
     }
 
     #[test]
+    fn an_auto_focused_input_keeps_the_focus_over_the_calls_before_it() {
+        // A menu's trigger given the focus back, then the field its choice
+        // made (#7994).
+        let mut app = start_linux(crate::windowed_root::<DisabledRegion>());
+        app.first_render().unwrap();
+        let Pick::One(trigger) = app.screen().view(&Selector::parse("id:after").unwrap()) else {
+            panic!("one view after the region");
+        };
+        let field = 9001;
+        app.apply(&MountBatch {
+            items: vec![
+                MountItem::Command {
+                    id: trigger,
+                    command: Command::Focus,
+                },
+                MountItem::Create {
+                    id: field,
+                    kind: nsh_core::ViewKind::Input,
+                },
+                MountItem::Input {
+                    id: field,
+                    config: Box::new(nsh_core::InputConfig {
+                        auto_focus: true,
+                        ..Default::default()
+                    }),
+                },
+                MountItem::Insert {
+                    parent: ROOT_ID,
+                    child: field,
+                    before: None,
+                },
+                MountItem::Frame {
+                    id: field,
+                    frame: nsh_core::Bounds::new(
+                        nsh_core::Point::new(Points(0.0), Points(0.0)),
+                        nsh_core::Size::new(Points(120.0), Points(30.0)),
+                    ),
+                },
+            ],
+        });
+        assert_eq!(app.screen().focused(), Some(field));
+        assert_eq!(app.screen().key_focus(), None);
+    }
+
+    #[test]
     fn a_closed_dialog_gives_no_focus_back_into_a_view_that_turned_disabled() {
         let mut app = start_linux(crate::windowed_root::<DisabledRegion>());
         app.first_render().unwrap();
@@ -6165,6 +6562,96 @@ mod tests {
         assert_eq!(focus(&app), None);
         app.press_key("return").unwrap();
         assert_eq!(app.screen().count("text:presses 0"), Ok(1));
+    }
+
+    /// A pane with a button and an input: F1 toggles its `visibility`, F2
+    /// its `display`. The text says how often what it holds was blurred.
+    #[component]
+    fn HidingPane() -> impl IntoElement {
+        let unseen = signal(false);
+        let gone = signal(false);
+        let blurs = signal(0_u32);
+        on_key("f1", move |_| unseen.update(|h| *h = !*h));
+        on_key("f2", move |_| gone.update(|h| *h = !*h));
+        view()
+            .flex_1()
+            .child(text(move || format!("blurs {}", blurs.get())))
+            .child(
+                view()
+                    .style_when(move || unseen.get(), |s| s.invisible())
+                    .style_when(move || gone.get(), |s| s.hidden())
+                    .child(
+                        view()
+                            .test_id("inner")
+                            .h(px(20.0))
+                            .on_press(|| {})
+                            .on_blur(move || blurs.update(|n| *n += 1))
+                            .child(text("inner")),
+                    )
+                    .child(
+                        input()
+                            .test_id("field")
+                            .h(px(20.0))
+                            .on_blur(move |_: &()| blurs.update(|n| *n += 1)),
+                    ),
+            )
+    }
+
+    /// Hides [`HidingPane`]'s pane both ways with the focus on its button,
+    /// then in its input: whether the focus left each time.
+    fn focus_leaves_a_hiding_pane(os: Os, idiom: Idiom) -> [bool; 4] {
+        let mut config = EngineConfig::new(crate::windowed_root::<HidingPane>());
+        config.environment.os = os;
+        config.environment.idiom = idiom;
+        let mut app = Headless::start(config).unwrap();
+        app.first_render().unwrap();
+        let mut blurs = 0;
+        [
+            ("inner", "f1"),
+            ("inner", "f2"),
+            ("field", "f1"),
+            ("field", "f2"),
+        ]
+        .map(|(id, hide)| {
+            let Pick::One(id) = app
+                .screen()
+                .view(&Selector::parse(&format!("id:{id}")).unwrap())
+            else {
+                panic!("{id} is shown");
+            };
+            app.move_focus(Some(id));
+            app.settle();
+            app.press_key(hide).unwrap();
+            let left = app
+                .screen()
+                .focused()
+                .or(app.screen().key_focus())
+                .is_none();
+            blurs += u32::from(left);
+            let told = format!("text:blurs {blurs}");
+            assert_eq!(app.screen().count(&told), Ok(1), "{os:?} {hide}");
+            app.press_key(hide).unwrap();
+            app.move_focus(None);
+            app.settle();
+            blurs += u32::from(!left);
+            left
+        })
+    }
+
+    #[test]
+    fn a_view_that_hides_gives_up_the_focus_as_on_the_desktops_and_the_web() {
+        for os in [Os::MacOs, Os::Windows, Os::Linux, Os::Web] {
+            assert_eq!(
+                focus_leaves_a_hiding_pane(os, Idiom::Desktop),
+                [true; 4],
+                "{os:?}"
+            );
+        }
+        // UIKit keeps the first responder in a view that hides.
+        assert_eq!(
+            focus_leaves_a_hiding_pane(Os::Ios, Idiom::Phone),
+            [false; 4]
+        );
     }
 
     /// A page with two buttons and a dialog over it, open at first, with
@@ -9271,6 +9758,85 @@ mod tests {
         assert!(app.fast_forward(Duration::from_secs(1)).is_err());
         assert!(app.set_system_time(std::time::SystemTime::now()).is_err());
         assert_eq!(app.clock().now(), now);
+    }
+
+    #[component]
+    fn QuotedReply() -> impl IntoElement {
+        let selected = signal(String::new());
+        let quoted = signal(String::from("nothing"));
+        view()
+            .flex_1()
+            .items_start()
+            .child(
+                view()
+                    .selectable(true)
+                    .on_text_selection_change(move |e: &nsh_core::element::TextSelectionEvent| {
+                        selected.set(e.text.clone());
+                    })
+                    .child(text("alpha beta gamma")),
+            )
+            .child(
+                view()
+                    .on_press(move || quoted.set(selected.get_untracked()))
+                    .child(text("Reply")),
+            )
+            .child(
+                nsh_base::editor()
+                    .test_id("editor")
+                    .default_value("let x = 1;")
+                    .w(px(200.0))
+                    .h(px(60.0)),
+            )
+            .child(text("outside"))
+            .child(text(move || {
+                format!("Selected {}; quoted {}", selected.get(), quoted.get())
+            }))
+    }
+
+    #[test]
+    fn a_press_on_a_button_keeps_the_selection_it_acts_on() {
+        let mut config = EngineConfig::new(crate::windowed_root::<QuotedReply>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.first_render().unwrap();
+        let select = |app: &mut Headless| {
+            app.drag(
+                "alpha beta gamma",
+                point(px(-200.0), px(0.0)),
+                DragOptions::default(),
+            )
+            .unwrap();
+        };
+        let state = |app: &Headless| -> String {
+            let texts = app.screen().texts();
+            texts
+                .into_iter()
+                .find(|t| t.starts_with("Selected "))
+                .unwrap()
+                .to_string()
+        };
+        // A real click: the pointer goes down and up, a hair apart.
+        let click = |app: &mut Headless, target: &str| {
+            app.drag(target, point(px(1.0), px(0.0)), DragOptions::default())
+                .unwrap();
+        };
+        select(&mut app);
+        let passage = state(&app)
+            .trim_start_matches("Selected ")
+            .trim_end_matches("; quoted nothing")
+            .to_string();
+        assert!(!passage.is_empty());
+
+        click(&mut app, "Reply");
+        assert_eq!(state(&app), format!("Selected {passage}; quoted {passage}"));
+
+        // A view that takes the keyboard, and blank space, still end it.
+        click(&mut app, "text:let x = 1;");
+        assert_eq!(state(&app), format!("Selected ; quoted {passage}"));
+        select(&mut app);
+        click(&mut app, "outside");
+        assert_eq!(state(&app), format!("Selected ; quoted {passage}"));
     }
 
     #[component]

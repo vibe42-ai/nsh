@@ -16,6 +16,8 @@ struct FakeEngine {
     layouts: Cell<u32>,
     /// [`TextEngine::draws_colors_from_text`].
     colors_at_draw: bool,
+    /// [`TextEngine::shapes_across_paint_spans`].
+    shapes_across_paint_spans: bool,
     native_input: Cell<bool>,
     /// [`TextEngine::prepares_in_batches`].
     batches: bool,
@@ -85,6 +87,10 @@ impl TextEngine for FakeEngine {
 
     fn draws_colors_from_text(&self) -> bool {
         self.colors_at_draw
+    }
+
+    fn shapes_across_paint_spans(&self) -> bool {
+        self.shapes_across_paint_spans
     }
 
     fn prepares_in_batches(&self) -> bool {
@@ -471,9 +477,18 @@ fn hidden_span_ops(hidden: bool) -> Vec<Op> {
 /// their raw texts 13, 15, 17), on an engine that draws colors from the
 /// text or not; `ops` run before the block's first commit.
 fn three_words(colors_at_draw: bool, ops: Vec<Op>) -> Core<FakeEngine> {
+    three_words_with(colors_at_draw, false, ops)
+}
+
+fn three_words_with(
+    colors_at_draw: bool,
+    shapes_across_paint_spans: bool,
+    ops: Vec<Op>,
+) -> Core<FakeEngine> {
     let mut c = Core::new(
         FakeEngine {
             colors_at_draw,
+            shapes_across_paint_spans,
             ..FakeEngine::default()
         },
         size_pt(320.0, 480.0),
@@ -4067,6 +4082,8 @@ mod download_decisions;
 
 mod reconciliation_cleanup;
 
+mod renewed_views;
+
 mod component_host;
 
 mod host_children;
@@ -5573,6 +5590,7 @@ fn row_around_max_width_text(
 mod animation;
 mod events;
 mod focus;
+mod hero_links;
 mod images;
 mod inputs;
 mod layout;
@@ -5580,6 +5598,7 @@ mod lists;
 mod misc;
 mod overlays;
 mod scroll;
+mod shared_crossfade;
 mod shared_layout;
 mod shared_scope;
 mod styles;

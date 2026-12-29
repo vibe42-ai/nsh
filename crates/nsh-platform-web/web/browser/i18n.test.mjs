@@ -7,7 +7,7 @@ import { createI18n } from "./i18n.js";
 
 /** `nsh/i18n` on a stand-in graph and environment; `calls` records what
  * reaches the engine. */
-function i18n(apart) {
+function i18n(wake = () => {}, apart) {
   const calls = [];
   let locale = "en-US", languages = ["en-US"];
   const reactive = {
@@ -20,7 +20,7 @@ function i18n(apart) {
   };
   const env = { api: { locale: () => locale, localeSettings: () => ({ languages }) },
     showLocale(tag) { locale = tag; languages = [tag, ...languages]; } };
-  const created = createI18n(reactive, (op, args) => { calls.push([op, ...args]); }, env, apart);
+  const created = createI18n(reactive, (op, args) => { calls.push([op, ...args]); }, env, wake, apart);
   if (apart) {
     created.setup(JSON.stringify({ locales: ["de", "en", "zh-Hans"] }));
     return { ...created.api, calls, prefer(list) { languages = list; } };
@@ -56,7 +56,7 @@ test("text shows in the first preferred language the app has", () => {
 test("a language kept apart loads when the app first shows in it", async () => {
   const asked = [], chosen = [];
   let arrive;
-  const { t, setLocale, availableLocales, calls } = i18n({
+  const { t, setLocale, availableLocales, calls } = i18n(undefined, {
     tables: { en: { hello: "Hello" } },
     load: tag => { asked.push(tag); return new Promise(resolve => { arrive = resolve; }); },
     chosen: tag => chosen.push(tag),
@@ -144,4 +144,14 @@ test("the browser serves every export of nsh-js's nsh/i18n", async () => {
   const start = source.indexOf("pub(crate) const EXPORTS: &[Item] = &[");
   const names = [...source.slice(start).matchAll(/\(\s*"(\w+)",\s*Export::/g)].map(m => m[1]);
   assert.deepEqual(Object.keys(i18n()).filter(k => !["calls", "prefer"].includes(k)).sort(), names.sort());
+});
+
+test("setting the locale and adding translations wake the engine", () => {
+  let wakes = 0;
+  const { setLocale, addTranslations } = i18n(() => wakes++);
+  for (const write of [() => setLocale("zh-CN"), () => setLocale(null), () => addTranslations({ en: { hello: "Hi" } })]) {
+    wakes = 0;
+    write();
+    assert.equal(wakes, 1);
+  }
 });

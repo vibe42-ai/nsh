@@ -3,6 +3,11 @@
 use super::*;
 
 impl<M: TextEngine> Core<M> {
+    #[inline]
+    pub(super) fn merge_paint_spans(&self) -> bool {
+        self.text_engine.shapes_across_paint_spans()
+    }
+
     pub(super) fn text_cx(&mut self, layout: LayoutId) -> &mut TextContext<M::Prepared> {
         match self.layout.get_node_context_mut(layout) {
             Some(LeafContext::Text(cx)) => cx,
@@ -460,6 +465,7 @@ impl<M: TextEngine> Core<M> {
             .layout
             .expect("text block has layout");
         let colors_at_draw = self.text_engine.draws_colors_from_text();
+        let merge_paint_spans = self.text_engine.shapes_across_paint_spans();
         let cx = self.text_cx(layout);
         cx.deferred = deferred;
         cx.spacers = spacers;
@@ -509,8 +515,9 @@ impl<M: TextEngine> Core<M> {
         }
         cx.metadata_changed = false;
         let can_overflow = cx.text.no_wrap || text.no_wrap;
-        let same_layout =
-            cx.text.layout_eq(&text) && cx.alignments == alignments && cx.options == options;
+        let same_layout = cx.text.layout_eq_for(&text, merge_paint_spans)
+            && cx.alignments == alignments
+            && cx.options == options;
         let old_options = cx.options;
         cx.alignments = alignments;
         cx.options = options;
@@ -535,9 +542,11 @@ impl<M: TextEngine> Core<M> {
             p.reset();
         }
         if !same_layout {
-            cx.layout_hash = text_layout_hash(&cx.alignments, &cx.text, &cx.options);
-            cx.cache = None;
+            cx.layout_hash =
+                text_layout_hash(&cx.alignments, &cx.text, &cx.options, merge_paint_spans);
+            let measured_in = cx.cache.take().map(|(width, _)| width);
             cx.baseline = None;
+            cx.estimated_at = 0;
             cx.same_lines = None;
             cx.no_ahead = false;
             // A text that measures as before leaves every layout standing:
@@ -545,16 +554,14 @@ impl<M: TextEngine> Core<M> {
             // final layout, laid out again with the rest.
             let attachments =
                 !cx.alignments.is_empty() || !self.nodes[key as usize].rare().attached.is_empty();
-            let measure = leaf_measure(&self.text_engine, &mut self.measure_cache);
             // A text sized by its style never resizes its box, unless
             // `no_wrap` changes (or stays set) and alters its scrollable
             // overflow past the box.
-            if attachments
-                || !((!can_overflow && self.layout.sized_by_style(layout))
-                    || self.layout.measures_as_before(layout, measure))
-            {
+            if attachments {
                 self.layout.mark_dirty(layout);
                 self.needs_layout = true;
+            } else if can_overflow || !self.layout.sized_by_style(layout) {
+                self.remeasure.push((layout, measured_in));
             }
         }
         if let Some((hash, box_size, text, layout, measured)) = outgoing {
@@ -565,6 +572,41 @@ impl<M: TextEngine> Core<M> {
             }
         }
         true
+    }
+
+    /// Lays out again the texts [`Self::rebuild_text`] changed whose boxes
+    /// their new text resizes. They are measured once all of them are
+    /// built, so that those to typeset are prepared together
+    /// ([`Self::prepare_texts`]): the rows of a list that take other items
+    /// change every text on screen at once.
+    pub(super) fn remeasure_changed_texts(&mut self) {
+        let changed = std::mem::take(&mut self.remeasure);
+        if self.text_engine.prepares_in_batches() {
+            let mut unknown = Vec::new();
+            for &(layout, measured_in) in &changed {
+                let Some(LeafContext::Text(cx)) = self.layout.get_node_context_mut(layout) else {
+                    continue;
+                };
+                // A size known for the text (a row moved by one) needs no
+                // typesetting; a text far from the screen is estimated.
+                let known = measured_in.is_none_or(|width| {
+                    self.measure_cache
+                        .get(cx.layout_hash, width.map(Points))
+                        .is_some()
+                });
+                if !known && !cx.deferred && cx.prepared.is_none() && !cx.text.text.is_empty() {
+                    unknown.push(layout);
+                }
+            }
+            self.prepare_texts(unknown);
+        }
+        for (layout, _) in changed {
+            let measure = leaf_measure(&self.text_engine, &mut self.measure_cache);
+            if !self.layout.measures_as_before(layout, measure) {
+                self.layout.mark_dirty(layout);
+                self.needs_layout = true;
+            }
+        }
     }
 
     /// The text of `key`'s children into `out`, what it learns of their
@@ -923,6 +965,7 @@ impl<M: TextEngine> Core<M> {
             return false;
         }
         let (block_id, created, block_layout) = (block.id, block.created, block.layout);
+        let hidden = created && self.displays_none(key);
         let width = block_layout.and_then(|l| self.text_cx(l).attachment_width);
         let old = self.nodes[key as usize]
             .rare
@@ -949,11 +992,7 @@ impl<M: TextEngine> Core<M> {
             }
             if created && (dirty || new) {
                 // Its own frame follows the text; its subtree's now.
-                let children = std::mem::take(&mut self.nodes[a as usize].children);
-                for &child in &children {
-                    self.emit_frames(child);
-                }
-                self.nodes[a as usize].children = children;
+                self.emit_attachment_frames(a, hidden);
             }
         }
         // Views that left the block and were not moved natively elsewhere.
@@ -1021,11 +1060,7 @@ impl<M: TextEngine> Core<M> {
             }
             resized = true;
             if self.nodes[a as usize].created {
-                let children = std::mem::take(&mut self.nodes[a as usize].children);
-                for &child in &children {
-                    self.emit_frames(child);
-                }
-                self.nodes[a as usize].children = children;
+                self.emit_attachment_frames(a, false);
             }
         }
         self.nodes[key as usize].set_rare(attached, |r| &mut r.attached);
@@ -1042,11 +1077,46 @@ impl<M: TextEngine> Core<M> {
     /// `width`, else `width` (its content wraps). A layout root with an auto
     /// width would otherwise fill all of `width`.
     pub(super) fn layout_attachment(&mut self, layout: LayoutId, width: Option<f32>) {
-        if let Some(width) = width
-            && self.layout.style(layout).size.width.is_auto()
-        {
+        use taffy::{MaybeResolve, ResolveOrZero};
+
+        let style = self.layout.style(layout);
+        let max_w = style
+            .max_size
+            .width
+            .maybe_resolve(width, |_, _| 0.0)
+            .map(|w| w.max(0.0));
+        if style.size.width.is_auto() && (width.is_some() || max_w.is_some()) {
             self.layout_root(layout, attachment_space(None));
-            if self.layout.unrounded_layout(layout).size.width <= width {
+            let laid_width = self.layout.unrounded_layout(layout).size.width;
+            let style = self.layout.style(layout);
+            let available_w = width.map(|w| {
+                let margin_x = style
+                    .margin
+                    .resolve_or_zero(width, |_, _| 0.0)
+                    .horizontal_axis_sum();
+                (w - margin_x).max(0.0)
+            });
+            if let Some(max_w) = max_w {
+                let content_inset = if style.box_sizing == taffy::BoxSizing::ContentBox {
+                    (style.padding.resolve_or_zero(width, |_, _| 0.0)
+                        + style.border.resolve_or_zero(width, |_, _| 0.0))
+                    .horizontal_axis_sum()
+                } else {
+                    0.0
+                };
+                let min_w = style
+                    .min_size
+                    .width
+                    .maybe_resolve(width, |_, _| 0.0)
+                    .map(|w| w.max(0.0));
+                let upper = available_w.map_or(max_w, |w| max_w.min((w - content_inset).max(0.0)));
+                let cap = min_w.map_or(upper, |min| upper.max(min));
+                if laid_width >= cap + content_inset {
+                    self.layout_root_with_width(layout, cap, attachment_space(width));
+                    return;
+                }
+            }
+            if available_w.is_none_or(|w| laid_width <= w) {
                 return;
             }
         }

@@ -184,6 +184,24 @@ pub(super) fn ceil_to_pixel(value: Points, ratio: f32) -> Points {
     Points(if up < value.0 { up + 1.0 / ratio } else { up })
 }
 
+/// Restores a whole-pixel width that `f32` inset arithmetic left a hair
+/// short (`(64.0 + 32.0 + 2.0 / 1.75) - (32.0 + 2.0 / 1.75)` is
+/// `63.999996`, and `30` pixels less `padding` and `border` at `1.25` is
+/// `23.999998`), so a text measured to fit `k` pixels does not wrap in the
+/// box sized for it.
+pub(super) fn snap_to_pixel(value: Points, ratio: f32) -> Points {
+    if !value.0.is_finite() || value.0 <= 0.0 || ratio <= 0.0 {
+        return value;
+    }
+    let pixels = f64::from(value.0) * f64::from(ratio);
+    let whole = pixels.ceil();
+    if whole - pixels < 1.0e-3 {
+        Points(((whole / f64::from(ratio)) as f32).max(value.0))
+    } else {
+        value
+    }
+}
+
 /// Whether a scroll view with `behavior` centers content smaller than its
 /// viewport: a zoomable one with `centerContent` ([`ScrollState::centered`]).
 ///
@@ -646,6 +664,24 @@ pub(super) fn estimate_text(
     Size::new(Points(width.ceil()), height)
 }
 
+/// Single-character sample in `style` under `strut` used by [`line_height`]
+/// and [`estimated_baseline`] to cache per-style metrics for deferred text.
+fn line_sample(
+    style: crate::text::ResolvedTextStyle,
+    paragraph_strut: Option<crate::text::ResolvedTextStyle>,
+) -> AttributedText {
+    AttributedText {
+        text: "x".to_owned(),
+        spans: vec![crate::text::TextSpan {
+            start: 0,
+            end: 1,
+            style,
+        }],
+        paragraph_strut,
+        ..Default::default()
+    }
+}
+
 /// The height the engine sets a line of `text` at, when all of it is in
 /// one style: measured once a style on one character and kept
 /// ([`MeasureCache::line`]). A text estimated far from the screen
@@ -668,16 +704,7 @@ pub(super) fn line_height<M: TextEngine>(
         return Some(line);
     }
     let started = cache.timing.then(crate::time::Instant::now);
-    let one = AttributedText {
-        text: "x".to_owned(),
-        spans: vec![crate::text::TextSpan {
-            start: 0,
-            end: 1,
-            style: span.style,
-        }],
-        paragraph_strut: text.paragraph_strut,
-        ..Default::default()
-    };
+    let one = line_sample(span.style, text.paragraph_strut);
     cache.prepares += 1;
     let height = engine.measure(&engine.prepare(&one), None).height;
     cache.measures += 1;
@@ -688,6 +715,43 @@ pub(super) fn line_height<M: TextEngine>(
     let line = cache.on_cells(size).map_or(height, |s| s.height);
     cache.learn_line(span.style, text.paragraph_strut, line);
     Some(line)
+}
+
+/// The first-line baseline of `text` estimated from a cached one-character
+/// sample when all of `text` shares one style without inline attachments
+/// ([`MeasureCache::line_baseline`]). Computed lazily only when a deferred
+/// text is laid out inside an `items-baseline` row.
+fn estimated_baseline<M: TextEngine>(
+    engine: &M,
+    cache: &mut MeasureCache<M::Prepared>,
+    text: &AttributedText,
+) -> Option<Points> {
+    let [span] = text.spans.as_slice() else {
+        return None;
+    };
+    if !text.attachments.is_empty() {
+        return None;
+    }
+    if let Some(baseline) = cache.line_baseline(&span.style, &text.paragraph_strut) {
+        return baseline;
+    }
+    if !cache.can_cache_line(&span.style, &text.paragraph_strut) {
+        return None;
+    }
+    let started = cache.timing.then(crate::time::Instant::now);
+    let one = line_sample(span.style, text.paragraph_strut);
+    cache.prepares += 1;
+    let prepared = engine.prepare(&one);
+    let measured = engine.measure(&prepared, None);
+    cache.measures += 1;
+    let baseline = engine.first_baseline(&prepared, measured.width);
+    if let Some(started) = started {
+        cache.typeset += started.elapsed();
+    }
+    let size = Size::new(Points::ZERO, measured.height);
+    let line = cache.on_cells(size).map_or(measured.height, |s| s.height);
+    cache.learn_line_baseline(span.style, text.paragraph_strut, line, baseline);
+    baseline
 }
 
 /// The estimated advance of `run`, in `text`'s largest font: wide
@@ -724,7 +788,7 @@ pub(super) fn min_content_width<M: TextEngine>(
     }
     if cx.deferred {
         // Its longest word, estimated (not kept: measured once it is made).
-        cx.estimated = true;
+        cx.mark_estimated(cache.commit_seq);
         return cx
             .text
             .text
@@ -796,7 +860,7 @@ pub(super) fn min_content_width<M: TextEngine>(
                     part.attachments.push(attachment);
                 }
             }
-            let hash = part.layout_hash();
+            let hash = part.layout_hash_for(engine.shapes_across_paint_spans());
             let measured = cache.get(hash, None).unwrap_or_else(|| {
                 cache.prepares += 1;
                 let measured = engine.measure(&engine.prepare(&part), None);
@@ -933,6 +997,21 @@ pub(super) fn leaf_measure<'a, M: TextEngine>(
     }
 }
 
+/// The width of a leaf's content box when its style alone says it: a width
+/// in points, less the padding and border in points. It is the width its
+/// text is measured in unless its parent shrinks or grows it.
+pub(super) fn styled_content_width(style: &taffy::Style) -> Option<f32> {
+    use taffy::{MaybeResolve as _, ResolveOrZero as _};
+    let width: f32 = style.size.width.maybe_resolve(None, |_, _| 0.0)?;
+    let inset = (style.padding.resolve_or_zero(None, |_, _| 0.0)
+        + style.border.resolve_or_zero(None, |_, _| 0.0))
+    .horizontal_axis_sum();
+    Some(match style.box_sizing {
+        taffy::BoxSizing::BorderBox => (width - inset).max(0.0),
+        taffy::BoxSizing::ContentBox => width,
+    })
+}
+
 /// A leaf's layout (`taffy::compute_leaf_layout`): Taffy resolves its
 /// style's sizes, padding, border, minimums, maximums and aspect ratio;
 /// only its content (a text, an image's natural size, a native
@@ -963,8 +1042,13 @@ pub(super) fn measure_leaf<M: TextEngine>(
         let border = style
             .border
             .resolve_or_zero(input.parent_size.width, resolve);
-        let width = output.size.width - padding.left - padding.right - border.left - border.right;
-        if let Some(baseline) = text_baseline(engine, cache, cx, width.max(0.0)) {
+        let mut width =
+            (output.size.width - padding.left - padding.right - border.left - border.right)
+                .max(0.0);
+        if !cache.on_grid() {
+            width = snap_to_pixel(Points(width), cache.pixel_ratio()).0;
+        }
+        if let Some(baseline) = text_baseline(engine, cache, cx, width) {
             output.baselines.first = Some(padding.top + border.top + baseline.0);
         }
     }
@@ -972,8 +1056,10 @@ pub(super) fn measure_leaf<M: TextEngine>(
 }
 
 /// How far below the top of `cx`'s text its first line's baseline is, laid
-/// out `width` wide ([`TextEngine::first_baseline`]); none for a text
-/// measured by an estimate (`cull.rs`), which is not typeset.
+/// out `width` wide ([`TextEngine::first_baseline`]). A deferred text
+/// (`cull.rs`) is not typeset yet and returns a cached single-style sample
+/// baseline while marking itself estimated so `measure_for_real` verifies the
+/// real baseline once materialized.
 pub(super) fn text_baseline<M: TextEngine>(
     engine: &M,
     cache: &mut MeasureCache<M::Prepared>,
@@ -981,8 +1067,8 @@ pub(super) fn text_baseline<M: TextEngine>(
     width: f32,
 ) -> Option<Points> {
     if cx.deferred {
-        cx.estimated = true;
-        return None;
+        cx.mark_estimated(cache.commit_seq);
+        return estimated_baseline(engine, cache, &cx.text);
     }
     if let Some((w, baseline)) = cx.baseline
         && w == width
@@ -1071,6 +1157,7 @@ pub(super) fn measure_leaf_size<M: TextEngine>(
         inset
     };
     let image = matches!(cx, Some(LeafContext::Image(_)));
+    let input_leaf = matches!(&cx, Some(LeafContext::Text(cx)) if cx.field.is_some());
     let bounded_text = matches!(
         &cx,
         Some(LeafContext::Text(cx))
@@ -1095,6 +1182,20 @@ pub(super) fn measure_leaf_size<M: TextEngine>(
                 .width
                 .maybe_resolve(input.parent_size.width, |_, _| 0.0)
                 .is_some());
+    // Inputs clip and scroll their text inside their box (their scrollable
+    // overflow is cleared below). When an input's positive height is already
+    // assigned in `PerformLayout`, Taffy's final size and margin-collapsing
+    // flags do not read the measured text height, so restore `known.height`
+    // to avoid shaping the value solely for discarded overflow.
+    let assigned_height = input_leaf
+        && input.run_mode == taffy::RunMode::PerformLayout
+        && (input.known_dimensions.height.is_some_and(|h| h > 0.0)
+            || (input.sizing_mode == taffy::SizingMode::InherentSize
+                && style
+                    .size
+                    .height
+                    .maybe_resolve(input.parent_size.height, |_, _| 0.0)
+                    .is_some_and(|h| h > 0.0)));
     // An image with a natural size keeps its aspect ratio within its
     // minimum and maximum sizes, as CSS's replaced elements do: a 60 × 30
     // image with a 40 point maximum width is 40 × 20, not 40 × 30. Taffy
@@ -1147,7 +1248,14 @@ pub(super) fn measure_leaf_size<M: TextEngine>(
                         .then(|| available.width.into_option())
                         .flatten()
                 }),
-                height: known.height.map(|h| (h - inset.height).max(0.0)),
+                height: known
+                    .height
+                    .map(|h| (h - inset.height).max(0.0))
+                    .or_else(|| {
+                        assigned_height
+                            .then(|| available.height.into_option())
+                            .flatten()
+                    }),
             };
             if let Some(LeafContext::Image(Some(natural))) = cx {
                 return image_size(*natural, known.width, known.height, &image_limits);
@@ -1159,14 +1267,14 @@ pub(super) fn measure_leaf_size<M: TextEngine>(
             measure_content(engine, cache, cx, known, available, max)
         },
     );
-    // Images and wrapping text without inline views are drawn inside their
-    // box (only `no_wrap` text and inline views paint past it), so neither
+    // Images, inputs, and wrapping text without inline views are drawn inside
+    // their box (only `no_wrap` text and inline views paint past it), so none
     // adds scrollable overflow beyond its own border box. Taffy propagates a
     // leaf's border box independently and offsets `scrollable_overflow_rect`
     // by `border`, so clearing it to `ZERO` avoids phantom overflow from
     // `RunMode::PerformLayout` (including bordered fixed-height / `maxHeight`
-    // text and scaled images).
-    if image || bounded_text {
+    // text, inputs, and scaled images).
+    if image || bounded_text || input_leaf {
         output.scrollable_overflow_rect = taffy::ScrollableOverflow::ZERO;
     }
     output
@@ -1193,7 +1301,18 @@ pub(super) fn measure_content<M: TextEngine>(
                 size
             });
             let field_width = field.map(|size| size.width.0);
-            let max_width = match (known.width, available.width, field_width) {
+            let ratio = cache.pixel_ratio();
+            let on_grid = cache.on_grid();
+            let snap = |w: f32| {
+                if on_grid {
+                    w
+                } else {
+                    snap_to_pixel(Points(w), ratio).0
+                }
+            };
+            let known_width = known.width.map(snap);
+            let available_width = available.width.map_definite_value(snap);
+            let max_width = match (known_width, available_width, field_width) {
                 _ if cx.text.no_wrap => None,
                 (Some(known), _, _) => Some(known),
                 (None, AvailableSpace::Definite(w), Some(field)) => Some(field.min(w)),
@@ -1207,21 +1326,22 @@ pub(super) fn measure_content<M: TextEngine>(
                 (None, AvailableSpace::MaxContent, None) => None,
             };
             // A text sized by its content wraps within its maximum width.
-            let max_width = match (known.width, max.width) {
+            let max_width = match (known_width, max.width) {
                 (None, Some(limit)) if !cx.text.no_wrap => {
                     Some(max_width.map_or(limit, |w| w.min(limit)))
                 }
                 _ => max_width,
             };
             let width = known.width.or(field_width.and(max_width));
-            // A single-line input uses the field sample's width. When its font
-            // determines the line height too, shaping the edited value would
-            // change neither dimension.
+            // An input uses the field sample's width. When its height is
+            // already known, or its single-line height depends only on its
+            // text style, shaping the edited value would change neither
+            // dimension.
             let measured = match field {
                 Some(sample)
                     if width.is_some()
-                        && cx.text.max_lines == 1
-                        && engine.uniform_input_line_height() =>
+                        && (known.height.is_some()
+                            || (cx.text.max_lines == 1 && engine.uniform_input_line_height())) =>
                 {
                     sample
                 }
@@ -1413,7 +1533,7 @@ pub(super) fn measure_text<M: TextEngine>(
                 size
             }
             None => {
-                cx.estimated = true;
+                cx.mark_estimated(cache.commit_seq);
                 let line = line_height(engine, cache, &cx.text);
                 estimate_text(&cx.text, max_width, line)
             }

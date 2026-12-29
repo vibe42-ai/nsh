@@ -188,7 +188,7 @@ public final class StackPopOrderRegression extends Instrumentation {
     private void gone(int page) {
         onMain(() -> {
             require(host.screens[page].getParent() == null, "the deleted page leaves the stack once it slid off");
-            require(host.components[page].destroyed == 1, "its component is destroyed once, after the slide ("
+            require(host.components[page].destroyed == 1, "its component is destroyed once ("
                     + host.components[page].destroyed + ")");
         });
     }
@@ -220,15 +220,30 @@ public final class StackPopOrderRegression extends Instrumentation {
         require(u > l, what + ": the page drawn on top is the wrong one (child " + u + " slides over " + l + ")");
     }
 
-    /** Once the transition ends the pages that left are gone and `top`, drawn last, is shown in place. */
+    /**
+     * Once the transition ends the pages that left are gone and `top`, drawn last, is shown in place. Its last frames
+     * can place the page in place before it ends, which clears the depth cues: it is waited for itself.
+     */
     private void settled(int top) throws Exception {
         await(() -> {
             int n = host.stack.getChildCount();
             return n == host.stack.screens.size() - host.stack.popped.size() && n > 0
                     && host.stack.getChildAt(n - 1) == host.screens[top]
                     && host.screens[top].getVisibility() == android.view.View.VISIBLE
-                    && host.screens[top].getTranslationX() == 0;
+                    && host.screens[top].getTranslationX() == 0
+                    && stackTransition() == null;
         });
+    }
+
+    /** The stack's push or pop still running, if any. */
+    private android.animation.Animator stackTransition() {
+        try {
+            java.lang.reflect.Field field = StackBox.class.getDeclaredField("transition");
+            field.setAccessible(true);
+            return (android.animation.Animator) field.get(host.stack);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
     }
 
     private void await(BooleanSupplier condition) throws Exception {
@@ -287,9 +302,22 @@ public final class StackPopOrderRegression extends Instrumentation {
             FrameLayout root = new FrameLayout(this);
             stack = new StackBox(this, mounter, STACK);
             mounter.views.put(STACK, stack);
+            stacks(mounter).add(stack);
             root.addView(stack, new FrameLayout.LayoutParams(-1, -1));
             for (int id = LIST; id <= DETAIL; id++) addScreen(id);
             setContentView(root);
+        }
+
+        /** The mounter's stacks: it keeps the views deleted in a page that leaves one of them. */
+        @SuppressWarnings("unchecked")
+        private static java.util.List<StackBox> stacks(Mounter mounter) {
+            try {
+                java.lang.reflect.Field field = Mounter.class.getDeclaredField("stacks");
+                field.setAccessible(true);
+                return (java.util.List<StackBox>) field.get(mounter);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
         }
 
         void addScreen(int id) {

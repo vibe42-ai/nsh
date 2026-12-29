@@ -9,17 +9,18 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     future::Future,
+    pin::Pin,
     rc::Rc,
     sync::{Arc, Mutex},
-    task::Poll,
-    time::Duration,
+    task::{Context, Poll, Wake, Waker},
+    time::{Duration, Instant},
 };
 
 use nsh_core::{
     JsonValue,
     element::{
-        Arg, Exception, JsClass, JsError, JsHost, JsIn, JsKind, JsOwned, JsValue, PropError,
-        Registry, TsTypes,
+        Arg, CallbackRet, Exception, JsClass, JsError, JsHost, JsIn, JsKind, JsOwned, JsValue,
+        PropError, Registry, TsTypes,
     },
     host_channel::ModuleFake,
     prelude::*,
@@ -1214,7 +1215,8 @@ pub struct PasteContent {
     pub text: Option<String>,
     /// The same content as HTML, as a browser or an office suite copies it.
     pub html: Option<String>,
-    /// Paths of files whose bytes are pasted (a screenshot: an image file),
+    /// Files whose bytes are pasted (a screenshot: an image file), as
+    /// filesystem paths or `file:` URLs (`new URL("./shot.png", import.meta.url).href`),
     /// each a `File` of `onPaste`, its type from its extension.
     pub files: Option<Vec<String>>,
     /// `file:` URLs of local files, as a file manager copies them.
@@ -1226,19 +1228,43 @@ impl PasteContent {
     fn read(self) -> Result<nsh_core::PasteEvent, String> {
         let mut paste = nsh_core::PasteEvent::new(self.text.unwrap_or_default());
         paste.html = self.html.unwrap_or_default();
-        for path in self.files.unwrap_or_default() {
-            let data = std::fs::read(&path).map_err(|e| format!("paste: {path}: {e}"))?;
-            let name = std::path::Path::new(&path)
-                .file_name()
-                .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-            paste.files.push(nsh_core::PastedFile::new(
-                name.clone(),
-                mime_of(&name),
-                data,
-            ));
+        for entry in self.files.unwrap_or_default() {
+            let path = paste_file_path(&entry)?;
+            let data = std::fs::read(&path).map_err(|e| format!("paste: {entry}: {e}"))?;
+            let name = path.file_name().map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let mime = mime_of(&name);
+            paste
+                .files
+                .push(nsh_core::PastedFile::new(name, mime, data));
         }
         paste.uris = self.uris.unwrap_or_default();
         Ok(paste)
+    }
+}
+
+/// Resolves one entry of [`PasteContent::files`]: a `file:` URL becomes its
+/// local path; anything else stays a filesystem path as written.
+fn paste_file_path(entry: &str) -> Result<std::path::PathBuf, String> {
+    if entry
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+    {
+        let url =
+            url::Url::parse(entry).map_err(|e| format!("paste: {entry}: invalid file URL: {e}"))?;
+        if let Some(host) = url.host_str()
+            && !host.eq_ignore_ascii_case("localhost")
+        {
+            return Err(format!(
+                "paste: {entry}: file URL must name a local file (got host `{host}`)"
+            ));
+        }
+        url.to_file_path()
+            .map_err(|()| format!("paste: {entry}: file URL does not name a local file"))
+    } else {
+        Ok(std::path::PathBuf::from(entry))
     }
 }
 
@@ -1683,6 +1709,26 @@ impl From<crate::screen::NativeComponent> for NativeComponent {
     }
 }
 
+/// A command a registered native component was sent (`ref.command`), as
+/// `app.nativeCommands` reports it.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct NativeCommand {
+    /// The command's name.
+    pub name: String,
+    /// Its arguments, as JSON.
+    pub args: JsonValue,
+}
+
+impl From<crate::screen::NativeCommand> for NativeCommand {
+    fn from(command: crate::screen::NativeCommand) -> Self {
+        NativeCommand {
+            name: command.name.to_string(),
+            args: command.args,
+        }
+    }
+}
+
 /// Where layout placed a view (`app.layout`), in the root's points.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 #[non_exhaustive]
@@ -1752,15 +1798,6 @@ pub struct LayoutTreeNode {
     pub children: Vec<LayoutTreeNode>,
 }
 
-fn view_type(kind: nsh_core::ViewKind) -> String {
-    let name = format!("{kind:?}");
-    let mut chars = name.chars();
-    chars
-        .next()
-        .map(|c| c.to_ascii_lowercase().to_string() + chars.as_str())
-        .unwrap_or_default()
-}
-
 /// Builds the tree of [`crate::Screen::layout_nodes`], which lists every
 /// view after the view it is in.
 fn layout_tree(nodes: &[crate::screen::LayoutNode]) -> Vec<LayoutTreeNode> {
@@ -1796,7 +1833,7 @@ fn layout_tree(nodes: &[crate::screen::LayoutNode]) -> Vec<LayoutTreeNode> {
             clip
         };
         LayoutTreeNode {
-            kind: view_type(node.kind),
+            kind: crate::screen::view_kind_name(node.kind).to_owned(),
             test_id: node.test_id.as_deref().map(str::to_owned),
             frame: LayoutFrame {
                 x: f64::from(x),
@@ -2184,6 +2221,31 @@ enum HostFunction {
     Module(Callback<FakeArgs, JsonValue>),
 }
 
+/// How long a step waits for what a JS function of the test answers to a
+/// request or call made in it: as long as the headless driver waits for a
+/// route function's answer while a step settles.
+const ANSWER_WAIT: Duration = Duration::from_secs(2);
+
+/// An answer a JS function of the test still owes the app: what it gives,
+/// an error when that fails the step.
+struct Owed {
+    answer: Pin<Box<dyn Future<Output = Result<(), String>>>>,
+    /// How long the step it was asked in waits for it.
+    until: Instant,
+}
+
+/// The steps being served, woken together: those taken at the same time
+/// share the answers owed, and the one that polled them last may end first.
+#[derive(Default)]
+struct Serving(Mutex<Vec<Waker>>);
+
+impl Wake for Serving {
+    fn wake(self: Arc<Self>) {
+        let steps = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        steps.into_iter().for_each(Waker::wake);
+    }
+}
+
 /// The JS functions of an app's routes, and the requests waiting for them:
 /// answered while the app's steps run ([`serve`]).
 pub(crate) struct RouteServer {
@@ -2194,6 +2256,10 @@ pub(crate) struct RouteServer {
     /// name, and the app's calls and posts waiting for them.
     host_handlers: Vec<(String, HostFunction)>,
     host_calls: RefCell<tokio::sync::mpsc::UnboundedReceiver<(usize, HostCall)>>,
+    /// The answers still owed, in the order they were asked for: a function
+    /// may hold one past the step it was asked in.
+    owed: RefCell<Vec<Owed>>,
+    serving: Arc<Serving>,
 }
 
 impl RouteServer {
@@ -2205,55 +2271,100 @@ impl RouteServer {
             calls: RefCell::new(tokio::sync::mpsc::unbounded_channel().1),
             host_handlers: Vec::new(),
             host_calls: RefCell::new(tokio::sync::mpsc::unbounded_channel().1),
+            owed: RefCell::default(),
+            serving: Arc::default(),
         }
+    }
+
+    /// Asks the functions for what the app wants of them now and passes on
+    /// the answers they gave, waking the steps served for the next: the
+    /// first error of those that fail a step.
+    fn poll(&self, cx: &mut Context<'_>) -> Option<String> {
+        self.serving
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(cx.waker().clone());
+        let waker = Waker::from(self.serving.clone());
+        let cx = &mut Context::from_waker(&waker);
+        let mut owed = self.owed.borrow_mut();
+        let until = Instant::now() + ANSWER_WAIT;
+        while let Poll::Ready(Some(call)) = self.calls.borrow_mut().poll_recv(cx) {
+            let answer = self.answer(call);
+            owed.push(Owed { answer, until });
+        }
+        while let Poll::Ready(Some((index, call))) = self.host_calls.borrow_mut().poll_recv(cx) {
+            let answer = self.answer_host(index, call);
+            owed.push(Owed { answer, until });
+        }
+        let mut failed = None;
+        owed.retain_mut(|owed| match owed.answer.as_mut().poll(cx) {
+            Poll::Ready(answered) => {
+                if let Err(e) = answered {
+                    failed.get_or_insert(e);
+                }
+                false
+            }
+            Poll::Pending => true,
+        });
+        failed
     }
 
     /// Answers the app's call (or post) with its handler's function: what
     /// it returns resolves the call, what it throws rejects it (the app's
     /// to handle, not the test's failure).
-    async fn answer_host(&self, index: usize, mut call: HostCall) {
+    fn answer_host(
+        &self,
+        index: usize,
+        mut call: HostCall,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
         let data = call.take_data();
         let answer = match &self.host_handlers[index].1 {
-            HostFunction::Host(function) => function.call_async(data).await,
+            HostFunction::Host(function) => function.call_async(data),
             HostFunction::Module(function) => {
                 let args = match data {
                     JsonValue::Array(args) => args,
                     other => vec![other],
                 };
-                function.call_async(FakeArgs(args)).await
+                function.call_async(FakeArgs(args))
             }
         };
-        match answer {
-            Ok(value) => call.resolve(value),
-            Err(error) => call.reject(error.to_string()),
-        }
+        Box::pin(async move {
+            match answer.await {
+                Ok(value) => call.resolve(value),
+                Err(error) => call.reject(error.to_string()),
+            }
+            Ok(())
+        })
     }
 
     /// Answers `call` with its function's response: an error the step
     /// reports when the function threw or gave no response.
-    async fn answer(&self, call: RouteCall) -> Result<(), String> {
-        let key = &self.keys[call.route];
-        let given = self.handlers[call.route]
-            .call_async((&call.request).into())
-            .await
-            .map_err(|e| format!("the route `{key}` threw: {e}"))
-            .and_then(|json| {
-                stub_response(&json)
-                    .map_err(|e| format!("the route `{key}` gave no response: {}", e.0))
-            });
-        match given {
-            Ok(response) => {
-                call.reply.send(response);
-                Ok(())
-            }
-            Err(message) => {
-                call.reply.send(StubResponse {
-                    error: Some(message.clone()),
-                    ..StubResponse::default()
+    fn answer(&self, call: RouteCall) -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+        let key = self.keys[call.route].clone();
+        let answer = self.handlers[call.route].call_async((&call.request).into());
+        Box::pin(async move {
+            let given = answer
+                .await
+                .map_err(|e| format!("the route `{key}` threw: {e}"))
+                .and_then(|json| {
+                    stub_response(&json)
+                        .map_err(|e| format!("the route `{key}` gave no response: {}", e.0))
                 });
-                Err(message)
+            match given {
+                Ok(response) => {
+                    call.reply.send(response);
+                    Ok(())
+                }
+                Err(message) => {
+                    call.reply.send(StubResponse {
+                        error: Some(message.clone()),
+                        ..StubResponse::default()
+                    });
+                    Err(message)
+                }
             }
-        }
+        })
     }
 }
 
@@ -2297,7 +2408,9 @@ fn network_setup(option: Option<NetworkOption>) -> (NetworkSetup, Option<RouteSe
 }
 
 /// `future`, while `server` answers the requests of the app's routes that
-/// come meanwhile; an error when one of their functions failed.
+/// come meanwhile; an error when one of their functions failed. It goes on
+/// while a function holds its answer, and waits for those asked for in it
+/// [`ANSWER_WAIT`] at most: one held longer is passed on in a later step.
 async fn serve<T>(
     server: Option<&RouteServer>,
     future: impl Future<Output = T>,
@@ -2305,38 +2418,33 @@ async fn serve<T>(
     let Some(server) = server else {
         return Ok(future.await);
     };
-    /// What comes first: the future's end, or a call for a JS function.
-    enum Next<T> {
-        Done(T),
-        Route(RouteCall),
-        Host(usize, HostCall),
-    }
     let mut future = std::pin::pin!(future);
     let mut failed = None;
-    loop {
-        let next = std::future::poll_fn(|cx| {
-            if let Poll::Ready(value) = future.as_mut().poll(cx) {
-                return Poll::Ready(Next::Done(value));
+    let value = std::future::poll_fn(|cx| {
+        if let Some(e) = server.poll(cx) {
+            failed.get_or_insert(e);
+        }
+        future.as_mut().poll(cx)
+    })
+    .await;
+    // Answers held since an earlier step had their wait then.
+    let done = Instant::now();
+    let last = server.owed.borrow().iter().map(|o| o.until).max();
+    if let Some(last) = last.filter(|last| *last > done) {
+        let mut wait = std::pin::pin!(timer(last - done));
+        std::future::poll_fn(|cx| {
+            if let Some(e) = server.poll(cx) {
+                failed.get_or_insert(e);
             }
-            if let Poll::Ready(Some(call)) = server.calls.borrow_mut().poll_recv(cx) {
-                return Poll::Ready(Next::Route(call));
+            let asked = |o: &Owed| o.until > done && o.until <= last;
+            if !server.owed.borrow().iter().any(asked) {
+                return Poll::Ready(());
             }
-            match server.host_calls.borrow_mut().poll_recv(cx) {
-                Poll::Ready(Some((index, call))) => Poll::Ready(Next::Host(index, call)),
-                _ => Poll::Pending,
-            }
+            wait.as_mut().poll(cx)
         })
         .await;
-        match next {
-            Next::Done(value) => return failed.map_or(Ok(value), Err),
-            Next::Route(call) => {
-                if let Err(e) = server.answer(call).await {
-                    failed.get_or_insert(e);
-                }
-            }
-            Next::Host(index, call) => server.answer_host(index, call).await,
-        }
     }
+    failed.map_or(Ok(value), Err)
 }
 
 /// A response as a test writes it.
@@ -2530,10 +2638,26 @@ struct Steps {
 }
 
 /// A test's answer to the picks (`app.onPick`).
-type PickCallback = Callback<PickRequest, Option<Vec<PickFile>>>;
+type PickCallback = Callback<PickRequest, MaybeAsync<Option<Vec<PickFile>>>>;
 
 /// A test's answer to the dialogs (`app.onDialog`).
-type DialogCallback = Callback<Dialog, Option<String>>;
+type DialogCallback = Callback<Dialog, MaybeAsync<Option<String>>>;
+
+/// What a test's handler answers, or a promise of it (TS: `T | Promise<T>`):
+/// the step awaits what the handler returns ([`Callback::call_async`]), so a
+/// handler may answer later (a dialog once the sheet under it is gone).
+pub struct MaybeAsync<T>(pub T);
+
+impl<T: JsValue> CallbackRet for MaybeAsync<T> {
+    fn ts_type(types: &mut TsTypes) -> String {
+        let t = T::ts_type(types);
+        format!("{t} | Promise<{t}>")
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        T::from_js(value).map(MaybeAsync)
+    }
+}
 
 /// The manual clock of an app (`app.clock`, after `open(entry, { clock:
 /// {} })`), as Playwright's `page.clock`: its time moves only as these
@@ -2770,8 +2894,8 @@ impl App {
     /// points (positive `y`: content moves up, as DOM's `deltaY`). The
     /// nearest view there listening hears `onWheel`, with the modifier keys
     /// `keyboard.down` holds (Ctrl-wheel zoom); otherwise the scroll view
-    /// the platform's rule picks moves. Headless only for now; elsewhere it
-    /// rejects (`ERR_NSH_TEST_UNSUPPORTED`).
+    /// the platform's rule picks moves. Desktops and the web, headless and on
+    /// Windows for now; elsewhere it rejects (`ERR_NSH_TEST_UNSUPPORTED`).
     pub async fn wheel(this: Instance<Self>, selector: String, by: WheelBy) -> Result<(), JsError> {
         let delta = nsh_core::geometry::point(by.x, by.y);
         step(&this, move |app| app.wheel(&selector, delta)).await
@@ -2879,9 +3003,9 @@ impl App {
 
     /// Pastes `content` into the input `selector` names (or the first input
     /// in it), as the user's paste does with it on the clipboard: the input
-    /// takes the focus and hears `onPaste` (`files` are paths whose bytes
-    /// it gets as `File`s), then its text goes in as `pasteBehavior` says.
-    /// The machine's clipboard stays as it was.
+    /// takes the focus and hears `onPaste` (`files` are filesystem paths or
+    /// `file:` URLs whose bytes it gets as `File`s), then its text goes in
+    /// as `pasteBehavior` says. The machine's clipboard stays as it was.
     pub async fn paste(
         this: Instance<Self>,
         selector: String,
@@ -2981,7 +3105,7 @@ impl App {
             let clock_left = moved.map(|moved| timeout.saturating_sub(moved));
             let left = timeout.saturating_sub(started.elapsed());
             if left.is_zero() && clock_left.is_none_or(|l| l.is_zero()) {
-                let texts = on_app(&app, |a| a.texts()).await.map_err(step_error)?;
+                let texts = on_app(&app, |a| a.texts(None)).await.map_err(step_error)?;
                 let screen = failure::screen_texts(&texts, Some(failure::SCREEN_TEXT_LIMIT));
                 return Err(JsError::Error(format!(
                     "the condition never held in {} ms; on screen: [{screen}]",
@@ -3046,9 +3170,16 @@ impl App {
         self.with(|app| app.shows(&selector))
     }
 
-    /// The texts on screen now, in order.
-    pub fn texts(&self) -> Result<Vec<String>, JsError> {
-        self.with(|app| app.texts())
+    /// The texts on screen now, in order. With a selector, the text each
+    /// view on screen it matches shows, one string per match in `count`'s
+    /// order (`[]` when none does), as Playwright's `allInnerTexts()`: what
+    /// `texts()` lists of the view and the views inside it, joined with
+    /// nothing between, a text's inline views where they stand in it.
+    /// What does not show is not in it (`visibility: hidden`, a text's
+    /// hidden runs, what is clipped away); nothing is trimmed, no
+    /// `accessibilityLabel` read, and an input's text is `value`'s.
+    pub fn texts(&self, selector: Option<String>) -> Result<Vec<String>, JsError> {
+        self.with(|app| app.texts(selector.as_deref()))
     }
 
     /// The text of the input `selector` names, `null` when none matches.
@@ -3086,6 +3217,20 @@ impl App {
         })
     }
 
+    /// The commands the registered native component the view `selector`
+    /// names was sent (`ref.command`) since it mounted, in order: each
+    /// its `name` and `args`. Reading does not clear the log. `null` when
+    /// no view matches, and empty when it was sent none. Throws when the
+    /// view hosts no native component or the selector is ambiguous.
+    /// Headless runs only (`ERR_NSH_TEST_UNSUPPORTED` with `--target`).
+    pub fn native_commands(&self, selector: String) -> Result<Option<Vec<NativeCommand>>, JsError> {
+        self.with(|app| {
+            app.native_commands(&selector).map(|commands| {
+                commands.map(|commands| commands.into_iter().map(NativeCommand::from).collect())
+            })
+        })
+    }
+
     /// Where layout placed the view `selector` names, in the root's
     /// points: `x`, `y`, `width`, `height`, whether it is `hidden`, and
     /// whether a view around it that clips cuts it (`clipped`); `null`
@@ -3098,7 +3243,6 @@ impl App {
     /// `type`, `testID` (absent without one), `frame` in the window's
     /// points, `hidden`, `clipped` and the nodes inside it (`children`).
     /// Styles are not here: read them with `viewStyle` and `spanStyle`.
-    /// Headless runs only.
     pub fn layout_tree(&self) -> Result<Vec<LayoutTreeNode>, JsError> {
         self.with(|app| app.layout_nodes().map(|nodes| layout_tree(&nodes)))
     }
@@ -3149,10 +3293,10 @@ impl App {
 
     /// Answers the dialogs the app shows from now on (`AlertDialog.show`, action
     /// sheets): `handler` returns the text of the button to press, or
-    /// `null` to close it without one. Without a handler, a dialog's cancel
+    /// `null` to close it without one, or a promise of either. Without a handler, a dialog's cancel
     /// button is pressed, else it is closed when it can be, else the step
     /// that showed it rejects.
-    pub fn on_dialog(&mut self, #[args(dialog)] handler: Callback<Dialog, Option<String>>) {
+    pub fn on_dialog(&mut self, #[args(dialog)] handler: DialogCallback) {
         *self.steps.dialog.borrow_mut() = Some(handler);
     }
 
@@ -3160,9 +3304,9 @@ impl App {
     /// `Picker.pickFiles`; the request's `kind` says which):
     /// `handler` gets what the pick asks and returns the files the user
     /// picks, given as they are (no scaling or conversion), or `null` to
-    /// cancel. Without a handler, every pick is cancelled. Headless runs
-    /// only: a real platform shows its picker.
-    pub fn on_pick(&mut self, #[args(pick)] handler: Callback<PickRequest, Option<Vec<PickFile>>>) {
+    /// cancel, or a promise of either. Without a handler, every pick is cancelled. Works headless and
+    /// on every `--target`, without opening a system picker dialog.
+    pub fn on_pick(&mut self, #[args(pick)] handler: PickCallback) {
         *self.steps.pick.borrow_mut() = Some(handler);
     }
 
@@ -3495,8 +3639,7 @@ impl App {
     }
 
     /// The item on the clipboard now, `{ text, html? }` (`Clipboard.write`;
-    /// text alone has no `html`), `null` when it holds none. Headless tests
-    /// only.
+    /// text alone has no `html`), `null` when it holds none.
     pub fn clipboard_item(&self) -> Result<Option<ClipboardItem>, JsError> {
         self.with(|app| app.clipboard_item())
     }
@@ -3564,6 +3707,7 @@ impl Steps {
                     Some(handler) => handler
                         .call_async(PickRequest::from(&asked))
                         .await?
+                        .0
                         .unwrap_or_default()
                         .into_iter()
                         .map(PickFile::into_picked)
@@ -3579,7 +3723,7 @@ impl Steps {
             };
             let handler = dialog.borrow().clone();
             let answer = match handler {
-                Some(handler) => match handler.call_async((&shown).into()).await? {
+                Some(handler) => match handler.call_async((&shown).into()).await?.0 {
                     Some(text) => headless::DialogAnswer::Press(text),
                     None => headless::DialogAnswer::Dismiss,
                 },
@@ -3841,9 +3985,7 @@ impl Expectation {
                 error.as_ref(),
                 expected.as_ref(),
                 not,
-                "the function",
-                "to throw",
-                if not { "not.toThrow" } else { "toThrow" },
+                ThrowSource::Sync,
             )
         }))
     }
@@ -3871,10 +4013,17 @@ impl Expectation {
     /// The value is `expected`, as `Object.is` says (Jest's `toBe`): the
     /// same primitive (`NaN` is `NaN`, `0` is not `-0`), or the same object.
     pub fn to_be(&self, expected: Kept) -> Check {
+        let not = self.not;
         self.verdict("toBe", "to be", move |host, value| {
             let expected = expected.get(host)?;
             let expected = expected.get();
-            if value.same_value(expected) {
+            let same = value.same_value(expected);
+            // Describing the operands reads their members, getters included:
+            // only a failing check does it (#6673).
+            if same != not {
+                return Ok((same, None));
+            }
+            if same {
                 return Ok((
                     true,
                     Some(Want {
@@ -4111,13 +4260,7 @@ impl Rejection {
                 error.as_ref(),
                 expected.as_ref(),
                 not,
-                subject(promise),
-                "to reject",
-                if not {
-                    "rejects.not.toThrow"
-                } else {
-                    "rejects.toThrow"
-                },
+                ThrowSource::Rejects { promise },
             )
         }))
     }
@@ -4140,17 +4283,18 @@ impl Rejection {
                 Some(json) => Some(JsOwned::new(host, host.json(json).map_err(|e| e.0)?)),
                 None => None,
             };
-            let (holds, mismatch) = match &error {
+            let mismatch = match &error {
                 Some(error) => {
                     let mismatch = values::first_subset_mismatch(error.get(), subset.get())
                         .map_err(|e| e.0)?;
-                    (mismatch.is_none(), mismatch)
+                    if mismatch.is_none() != not {
+                        return Ok(());
+                    }
+                    mismatch
                 }
-                None => (false, None),
+                // A resolved promise always fails `.rejects`, even with `.not`.
+                None => None,
             };
-            if holds != not {
-                return Ok(());
-            }
             let not_ = if not { "not " } else { "" };
             let subject = subject(promise);
             let limit = crate::failure::SCREEN_TEXT_LIMIT;
@@ -4172,7 +4316,7 @@ impl Rejection {
                 None => {
                     let subset = values::shorten(&subset, limit);
                     let message = format!(
-                        "expected {subject} {not_}to reject with a value matching {subset}; it resolved"
+                        "expected {subject} to reject with a value {not_}matching {subset}; it resolved"
                     );
                     (message, Some(subset), None, None)
                 }
@@ -4284,34 +4428,71 @@ fn error_json(error: &Exception) -> JsonValue {
         .unwrap_or_else(|| serde_json::json!({ "name": "Error", "message": error.message }))
 }
 
+/// Whether [`thrown`] checks a sync function (`toThrow`) or a promise
+/// rejection (`rejects.toThrow`, where a resolved promise always fails even
+/// with `.not`).
+#[derive(Clone, Copy)]
+enum ThrowSource {
+    Sync,
+    Rejects { promise: bool },
+}
+
 /// Checks what a function threw or a promise rejected with (`error`;
-/// `None`: nothing) against `expected`; `subject` names what was checked.
+/// `None`: nothing) against `expected`.
 fn thrown(
     host: &dyn JsHost,
     error: Option<&Exception>,
     expected: Option<&ErrorMatch>,
     not: bool,
-    subject: &str,
-    what: &str,
-    matcher: &'static str,
+    source: ThrowSource,
 ) -> Result<(), String> {
-    let holds = match (error, expected) {
-        (Some(error), Some(expected)) => expected.matches(host, error)?,
-        (Some(_), None) => true,
-        (None, _) => false,
-    };
-    if holds != not {
+    let require_error = matches!(source, ThrowSource::Rejects { .. });
+    if let Some(error) = error {
+        let holds = match expected {
+            Some(expected) => expected.matches(host, error)?,
+            None => true,
+        };
+        if holds != not {
+            return Ok(());
+        }
+    } else if !require_error && not {
         return Ok(());
     }
-    let not_ = if not { "not " } else { "" };
+    let (subject, what, matcher) = match source {
+        ThrowSource::Sync => (
+            "the function",
+            "to throw",
+            if not { "not.toThrow" } else { "toThrow" },
+        ),
+        ThrowSource::Rejects { promise } => (
+            subject(promise),
+            "to reject",
+            if not {
+                "rejects.not.toThrow"
+            } else {
+                "rejects.toThrow"
+            },
+        ),
+    };
     let expected_desc = expected.map(ErrorMatch::describe);
     let wanted = expected_desc
         .as_deref()
         .map_or(String::new(), |e| format!(" {e}"));
     let actual_desc = error.map(describe_error);
-    let message = match &actual_desc {
-        Some(actual) => format!("expected {subject} {not_}{what}{wanted}; it threw {actual}"),
-        None => format!("expected {subject} {not_}{what}{wanted}; it did not"),
+    let message = match (&actual_desc, require_error) {
+        (Some(actual), _) => {
+            let not_ = if not { "not " } else { "" };
+            format!("expected {subject} {not_}{what}{wanted}; it threw {actual}")
+        }
+        (None, false) => format!("expected {subject} {what}{wanted}; it did not"),
+        (None, true) => {
+            let detail = match (not, expected_desc.as_deref()) {
+                (false, Some(e)) => format!(" {e}"),
+                (true, Some(e)) => format!(" (not {e})"),
+                (_, None) => String::new(),
+            };
+            format!("expected {subject} {what}{detail}; it resolved")
+        }
     };
     crate::run::record_assertion(crate::run::AssertionDetail {
         message: message.clone(),
@@ -4562,6 +4743,11 @@ const fails = (f, message) => {{
             expect(o).toBe(o);
             const f = () => 1;
             expect(f).toBe(f);
+            let reads = 0;
+            const lazy = { get updated() { reads++; return 1; } };
+            expect(lazy).toBe(lazy);
+            expect(lazy).not.toBe({ updated: 1 });
+            expect(reads).toBe(0);
             fails(() => expect({}).toBe({}), "expected {} to be {} (an equal value, not the same one: `toEqual` compares members)");
             fails(() => expect([1]).toBe([2]), "expected [1] to be [2]");
             fails(() => expect(1).toBe("1"), 'expected 1 to be "1"');
@@ -4736,6 +4922,8 @@ const fails = (f, message) => {{
             expect(boom).not.toThrow(new Error("not a"));
             // A string thrown is no error of any class.
             expect(() => { throw "x"; }).not.toThrow(Error);
+            expect(() => {}).not.toThrow();
+            expect(() => {}).not.toThrow("x");
             fails(() => expect(() => {}).toThrow("x"), 'expected the function to throw "x"; it did not');
             fails(
                 () => expect(() => {
@@ -4943,5 +5131,112 @@ const fails = (f, message) => {{
             stub_response(&json!({ "open": 1 })).unwrap_err().0,
             "expected a boolean, got 1"
         );
+    }
+
+    #[test]
+    fn paste_file_path_accepts_plain_paths_and_local_file_urls() {
+        assert_eq!(
+            paste_file_path("fixtures/shot 1.png").unwrap(),
+            std::path::PathBuf::from("fixtures/shot 1.png")
+        );
+        assert_eq!(
+            paste_file_path("100% real.png").unwrap(),
+            std::path::PathBuf::from("100% real.png")
+        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                paste_file_path("file:///tmp/shot%201.png").unwrap(),
+                std::path::PathBuf::from("/tmp/shot 1.png")
+            );
+            assert_eq!(
+                paste_file_path("FILE:///tmp/%E4%B8%AD%E6%96%87.txt").unwrap(),
+                std::path::PathBuf::from("/tmp/中文.txt")
+            );
+            assert_eq!(
+                paste_file_path("file://localhost/tmp/a.png").unwrap(),
+                std::path::PathBuf::from("/tmp/a.png")
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                paste_file_path("file:///C:/Users/me/shot%201.png").unwrap(),
+                std::path::PathBuf::from(r"C:\Users\me\shot 1.png")
+            );
+            assert_eq!(
+                paste_file_path("FILE:///D:/My%20Docs/%E4%B8%AD%E6%96%87.txt").unwrap(),
+                std::path::PathBuf::from(r"D:\My Docs\中文.txt")
+            );
+            assert_eq!(
+                paste_file_path("file://localhost/C:/a.png").unwrap(),
+                std::path::PathBuf::from(r"C:\a.png")
+            );
+            let missing_drive = paste_file_path("file:///tmp/a.png").unwrap_err();
+            assert!(
+                missing_drive.contains("does not name a local file"),
+                "{missing_drive}"
+            );
+        }
+        let remote = paste_file_path("file://example.com/tmp/a.png").unwrap_err();
+        assert!(remote.contains("local file"), "{remote}");
+        assert!(remote.contains("example.com"), "{remote}");
+        let malformed = paste_file_path("file://[::1").unwrap_err();
+        assert!(malformed.contains("invalid file URL"), "{malformed}");
+    }
+
+    #[test]
+    fn paste_content_read_loads_paths_and_decoded_file_urls() {
+        let dir = std::env::temp_dir().join(format!("nsh-paste-file-urls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("my shot.png");
+        let bytes = b"\x89PNG-fixture".to_vec();
+        std::fs::write(&file, &bytes).unwrap();
+        let file_url = url::Url::from_file_path(&file).unwrap().to_string();
+        assert!(file_url.contains("my%20shot.png"), "{file_url}");
+        let upper_url = file_url.replacen("file:", "FILE:", 1);
+
+        let from_path = PasteContent {
+            files: Some(vec![file.to_string_lossy().into_owned()]),
+            ..Default::default()
+        }
+        .read()
+        .unwrap();
+        assert_eq!(from_path.files.len(), 1);
+        assert_eq!(from_path.files[0].name, "my shot.png");
+        assert_eq!(from_path.files[0].mime, "image/png");
+        assert_eq!(from_path.files[0].data, bytes);
+
+        for url in [file_url, upper_url] {
+            let from_url = PasteContent {
+                files: Some(vec![url]),
+                ..Default::default()
+            }
+            .read()
+            .unwrap();
+            assert_eq!(from_url.files.len(), 1);
+            assert_eq!(from_url.files[0].name, "my shot.png");
+            assert_eq!(from_url.files[0].mime, "image/png");
+            assert_eq!(from_url.files[0].data, bytes);
+        }
+
+        let err = PasteContent {
+            files: Some(vec!["file://example.com/my%20shot.png".to_owned()]),
+            ..Default::default()
+        }
+        .read()
+        .unwrap_err();
+        assert!(err.contains("local file"), "{err}");
+
+        let err = PasteContent {
+            files: Some(vec!["file://[::1".to_owned()]),
+            ..Default::default()
+        }
+        .read()
+        .unwrap_err();
+        assert!(err.contains("invalid file URL"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

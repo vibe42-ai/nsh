@@ -986,7 +986,18 @@ fn steps(v: &str) -> Option<f32> {
 fn fraction(v: &str) -> Option<f32> {
     let (a, b) = v.split_once('/')?;
     let (a, b) = (int(a)?, int(b)?);
-    (b > 0.0).then(|| a / b)
+    (b > 0.0).then_some(a / b)
+}
+
+/// A CSS `<ratio>` (`2.39/1`, `4 / 3`, `16/9.5`): two positive finite numbers
+/// separated by `/`.
+fn arbitrary_ratio(v: &str) -> Option<f32> {
+    let (a, b) = v.split_once('/')?;
+    let a = css::number(a.trim())?;
+    let b = css::number(b.trim())?;
+    (a > 0.0 && b > 0.0)
+        .then_some(a / b)
+        .filter(|r| r.is_finite() && *r > 0.0)
 }
 
 /// A ring's width or offset in brackets, with or without its hint
@@ -1003,15 +1014,24 @@ fn class_length(theme: &Theme, value: &str) -> Option<f32> {
     class_length_literal(theme, value)
 }
 
+/// A CSS length in points, honoring `theme.rem` for `rem` values (in any
+/// ASCII case) and accepting bare numbers as [`css::length`] does.
+fn theme_length(theme: &Theme, value: &str) -> Option<f32> {
+    let value = value.trim();
+    if let Some(n) = css::strip_unit(value, "rem") {
+        return css::number(n)
+            .map(|n| n * theme.rem)
+            .filter(|n| n.is_finite());
+    }
+    css::length(value)
+}
+
 fn class_length_literal(theme: &Theme, value: &str) -> Option<f32> {
     let value = value.trim();
     if css::number(value).is_some_and(|n| n != 0.0) {
         return None;
     }
-    if let Some(n) = value.strip_suffix("rem") {
-        return css::number(n).map(|n| n * theme.rem);
-    }
-    css::length(value)
+    theme_length(theme, value)
 }
 
 /// A typed operand in a length `calc()` expression.
@@ -1446,9 +1466,9 @@ fn millis(v: &str) -> Option<f32> {
     match arbitrary(v) {
         Some(a) => {
             let a = a.trim();
-            if let Some(n) = a.strip_suffix("ms") {
+            if let Some(n) = crate::css::strip_unit(a, "ms") {
                 arbitrary_num(n)
-            } else if let Some(n) = a.strip_suffix('s') {
+            } else if let Some(n) = crate::css::strip_unit(a, "s") {
                 arbitrary_num(n).map(|s| s * 1000.0)
             } else {
                 arbitrary_num(a)
@@ -1511,6 +1531,11 @@ pub(crate) fn parse(theme: &Theme, utility: &str) -> Option<Vec<Decl>> {
         let value = value.strip_suffix(']')?;
         let decoded = arbitrary(&format!("[{value}]"))?.into_owned();
         return one(arb(K::FontFeatureSettings, &decoded)?);
+    }
+    if let Some(value) = utility.strip_prefix("[font-variation-settings:") {
+        let value = value.strip_suffix(']')?;
+        let decoded = arbitrary(&format!("[{value}]"))?.into_owned();
+        return one(arb(K::FontVariationSettings, &decoded)?);
     }
     if theme.rem != REM_SIZE.0 && utility.contains('[') && utility.contains("rem") {
         let normalized = rem_lengths(utility, theme.rem);
@@ -2138,6 +2163,8 @@ fn keyword(u: &str) -> Option<Vec<Decl>> {
         "translate-none" => Decl::Part(Part::TranslateNone),
         "scale-none" => Decl::Part(Part::ScaleNone),
         "rotate-none" => Decl::Part(Part::RotateNone),
+        "bg-clip-text" => sets(K::BackgroundClip, "text"),
+        "bg-clip-border" => sets(K::BackgroundClip, "border-box"),
         "backface-hidden" => sets(K::BackfaceVisibility, "hidden"),
         "backface-visible" => sets(K::BackfaceVisibility, "visible"),
         // NSH composes every transform alike, and flat is the default.
@@ -2172,6 +2199,11 @@ fn keyword(u: &str) -> Option<Vec<Decl>> {
         "pointer-events-auto" => Decl::Set(
             K::PointerEvents,
             PropertyValue::PointerEvents(Some(PointerEvents::Auto)),
+        ),
+        // NSH's React Native value, for the view alone (not inherited).
+        "pointer-events-box-none" => Decl::Set(
+            K::PointerEvents,
+            PropertyValue::PointerEvents(Some(PointerEvents::BoxNone)),
         ),
         // `user-select` of a text that says `auto` is its parent's: the
         // classes of the views around it reach it (`Core::rebuild_text`).
@@ -2407,7 +2439,7 @@ static PREFIXES: &[(&str, Handler)] = &[
         let r = match t.aspect.get(v) {
             Some(r) => *r,
             None => match arbitrary(v) {
-                Some(a) => fraction(&a.replace(' ', "")).or_else(|| arbitrary_num(&a))?,
+                Some(a) => arbitrary_ratio(&a).or_else(|| arbitrary_num(&a))?,
                 None => fraction(v)?,
             },
         };
@@ -2556,8 +2588,16 @@ static PREFIXES: &[(&str, Handler)] = &[
             });
         }
         let a = arbitrary(v)?;
-        if let Some(family) = arbitrary_hinted(&a, "family-name") {
+        if let Some(family) =
+            arbitrary_hinted(&a, "family-name").or_else(|| arbitrary_hinted(&a, "generic-name"))
+        {
+            if family.trim().is_empty() {
+                return None;
+            }
             return one(sets(K::FontFamily, unquote_single_family(family)));
+        }
+        if let Some(weight) = arbitrary_hinted(&a, "number") {
+            return one(setn(K::FontWeight, arbitrary_num(weight)?));
         }
         match arbitrary_num(&a) {
             Some(w) => one(setn(K::FontWeight, w)),
@@ -2666,7 +2706,10 @@ static PREFIXES: &[(&str, Handler)] = &[
         let a = arbitrary_hinted(&a, "length")
             .or_else(|| arbitrary_hinted(&a, "number"))
             .unwrap_or(&a);
-        one(setn(K::StrokeWidth, css::length(a).filter(|n| *n >= 0.0)?))
+        one(setn(
+            K::StrokeWidth,
+            theme_length(t, a).filter(|n| *n >= 0.0)?,
+        ))
     }),
     ("caret", |t, v, _| {
         if let Some(a) = current(v) {
@@ -3081,15 +3124,7 @@ static PREFIXES: &[(&str, Handler)] = &[
                 };
                 return part(Part::Spring(crate::style::spring_of(physics)?));
             }
-            None => {
-                let a = arbitrary(v)?;
-                let args = a.strip_prefix("cubic-bezier(")?.strip_suffix(')')?;
-                let n: Vec<f32> = args.split(',').map(css::number).collect::<Option<_>>()?;
-                let [a, b, c, d] = n.as_slice() else {
-                    return None;
-                };
-                [*a, *b, *c, *d]
-            }
+            None => crate::style::cubic_bezier_function(&arbitrary(v)?)?,
         };
         part(Part::Ease(e))
     }),
@@ -3554,6 +3589,21 @@ fn preset(keyframes: Keyframes) -> KeyframeAnimation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arbitrary_rem_lengths_use_the_theme_rem_in_any_case() {
+        let mut theme = Theme::default();
+        theme.rem = 10.0;
+        assert_eq!(class_length_literal(&theme, "1.5rem"), Some(15.0));
+        assert_eq!(class_length_literal(&theme, "1.5REM"), Some(15.0));
+    }
+
+    #[test]
+    fn arbitrary_durations_read_their_unit_in_any_case() {
+        assert_eq!(millis("[300ms]"), Some(300.0));
+        assert_eq!(millis("[300MS]"), Some(300.0));
+        assert_eq!(millis("[0.3S]"), Some(300.0));
+    }
 
     /// The linear prefix scan the bucketed dispatch replaces.
     fn reference(theme: &Theme, utility: &str) -> Option<Vec<Decl>> {

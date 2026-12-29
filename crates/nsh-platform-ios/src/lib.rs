@@ -75,6 +75,7 @@ mod fps;
 mod gpu;
 mod haptics;
 mod hardware_keyboard;
+mod hero;
 mod image;
 mod input;
 mod interaction;

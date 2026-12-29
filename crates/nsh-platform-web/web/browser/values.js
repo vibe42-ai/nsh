@@ -66,10 +66,15 @@ export class Values {
     this.memos = new WeakSet();
     this.mirrors = new WeakMap();
     this.depth = 0;
-    // The slots the last accounting made weak, and whether they are now
-    // (`promote` makes them strong until the next one).
-    this.weakSlots = [];
-    this.weakened = false;
+    // Weakened slots owned by a Rust class instance (`kind === 0`), keyed by
+    // instance ID so `Bindings::instance` (op 29) promotes only that instance's
+    // callbacks before Rust can clone them.
+    this.escapable = new Map();
+    this.dirty = false;
+    this.pendingStrong = 0;
+    this.releaseNode = null;
+    // Strong only since the last trace, keyed by the slot (not its recycled id).
+    this.promoted = new Map();
     this.collectTimer = 0;
     // A call into Wasm ended since the accounting that is due was last put
     // off, which was first wanted at `wantedSince`.
@@ -94,7 +99,9 @@ export class Values {
       if (!symbol) { symbol = { id: this.nextIdentity++, refs: 0 }; this.symbols.set(value, symbol); }
       symbol.refs++;
     }
-    this.slots[index] = { value, refs: 1, generation, symbol, node: this.nodeIds.get(value) ?? 0 };
+    const object = (typeof value === "object" && value !== null) || typeof value === "function";
+    if (object) this.pendingStrong++;
+    this.slots[index] = { value, refs: 1, generation, symbol, node: this.nodeIds.get(value) ?? 0, fresh: true, object };
     return ((generation << INDEX_BITS) | index) >>> 0;
   }
   slot(id) {
@@ -113,14 +120,17 @@ export class Values {
     return value;
   }
   // All Wasm entries, including pumps and finalizers, use this boundary.
-  // Temporarily promote before Rust can clone a callback into a task;
-  // only demote after conservative reference accounting, outside every
-  // entry: once for all the calls a task makes, at most every COLLECT_MS.
-  // Until then promoted values stay strong, which only keeps them longer.
-  boundary(body, trace) {
+  // Weakened slots stay weak across unrelated Wasm calls; `retain` promotes
+  // a cloned value on demand and `promoteInstance` (op 29) promotes only a
+  // class instance's callbacks when Rust borrows that instance.
+  // Invariant: Rust must clone (`retain`) a traced value before storing it
+  // outside its owner peer (DOM node or reactive accessor); class-instance
+  // callbacks are the sole exception where an internal `Rc` clone can escape
+  // without `retain`, covered by `promoteInstance` on op 29.
+  boundary(body, trace, mayMutateClasses = true) {
     if (this.closed) return body();
     const outer = this.depth++ === 0;
-    if (outer) this.promote();
+    if (mayMutateClasses && this.classPeers.size) this.dirty = true;
     try { return body(); }
     finally {
       try {
@@ -131,11 +141,11 @@ export class Values {
       } finally { this.depth--; }
     }
   }
-  promote() {
-    if (!this.weakened) return;
-    this.weakened = false;
-    for (const slot of this.weakSlots) {
-      if (slot.refs > 0) slot.value = slot.weak.deref();
+  promoteInstance(id) {
+    const slots = this.escapable.get(id);
+    if (!slots) return;
+    for (const slot of slots) {
+      if (slot.refs > 0 && slot.weak) this.promote(slot);
     }
   }
   // How long, at `now`, until the next accounting may run.
@@ -145,7 +155,7 @@ export class Values {
   schedule(trace) {
     this.trace ??= trace;
     this.busy = true;
-    if (this.collectTimer) return;
+    if (this.collectTimer || (!this.stale && !this.dirty && this.pendingStrong === 0 && !this.resting.length)) return;
     const now = pageNow();
     this.wantedSince = now;
     this.collectAfter(this.collectDelay(now), trace);
@@ -175,8 +185,7 @@ export class Values {
     for (let i = 4; i < this.slots.length; i++) {
       const slot = this.slots[i];
       if (!slot || !slot.refs || slot.refs === slot.counted) continue;
-      const { value } = slot;
-      if ((typeof value === "object" && value !== null) || typeof value === "function") return true;
+      if (slot.object) return true;
     }
     return false;
   }
@@ -189,90 +198,135 @@ export class Values {
   // through the same mirrors.
   collect(trace) {
     this.lastCollect = pageNow();
+    this.dirty = false;
+    this.pendingStrong = 0;
     this.depth++;
     try {
-      // Weak values are held through the mirrors this replaces.
-      this.promote();
       this.edges = [];
       const force = this.stale || this.recounted();
-      // Until this accounting is through: one that throws holds for nothing.
+      // A failed accounting cannot serve as the next one's baseline.
       this.stale = true;
       if (trace(force) === 0 && !force) {
-        for (const slot of this.weakSlots) {
-          if (slot.refs > 0) slot.value = undefined;
+        // Only slots retained or borrowed since the last trace became strong.
+        for (const [slot, weak] of this.promoted) {
+          if (slot.refs > 0) {
+            slot.weak = weak;
+            slot.value = undefined;
+          }
         }
-        this.weakened = this.weakSlots.length > 0;
-        this.edges = null;
+        this.promoted.clear();
         this.stale = false;
         return;
       }
-      const mirrors = new WeakMap(), counts = new Map();
+      this.promoted.clear();
+      this.escapable.clear();
+      const mirrors = new WeakMap(), counts = new Map(), classEdges = new Map();
       for (const [kind, owner, generation, id] of this.edges) {
         const peer = (kind === 0 ? this.classPeers.get(owner) : kind === 2 ? this.nodes.get(owner) : this.accessors.get(this.accessorKey(owner, generation)))?.deref();
         if (!peer) continue;
         const slot = this.slot(id);
-        if (slot.refs === Infinity || (slot.weak && slot.value === undefined)) continue;
-        const value = slot.value;
+        if (slot.refs === Infinity) continue;
+        const value = slot.weak ? slot.weak.deref() : slot.value;
+        if (value === undefined) continue;
         if ((typeof value !== "object" || value === null) && typeof value !== "function") continue;
         let held = mirrors.get(peer);
         if (!held) mirrors.set(peer, held = []);
         held.push(value);
         counts.set(id, (counts.get(id) ?? 0) + 1);
+        if (kind === 0) {
+          let peers = classEdges.get(id);
+          if (!peers) classEdges.set(id, peers = []);
+          peers.push(owner);
+        }
       }
-      this.weakSlots = [];
       for (let i = 4; i < this.slots.length; i++) {
         const slot = this.slots[i];
         if (!slot || !slot.refs) continue;
+        slot.fresh = false;
         slot.counted = slot.refs;
         const id = ((slot.generation << INDEX_BITS) | i) >>> 0;
-        if (slot.value !== undefined && counts.get(id) === slot.refs) {
-          slot.weak = new WeakRef(slot.value);
-          slot.value = undefined;
-          this.weakSlots.push(slot);
-          this.weakened = true;
-        } else if (slot.value !== undefined) {
+        if (counts.get(id) === slot.refs) {
+          if (!slot.weak && slot.value !== undefined) {
+            slot.weak = new WeakRef(slot.value);
+            slot.value = undefined;
+          }
+          const peers = classEdges.get(id);
+          if (slot.weak && peers) {
+            for (const owner of peers) {
+              let list = this.escapable.get(owner);
+              if (!list) this.escapable.set(owner, list = []);
+              list.push(slot);
+            }
+          }
+        } else if (slot.weak) {
           // An unreported/shared Rust reference remains a strong root.
+          const value = slot.weak.deref();
+          if (value !== undefined) slot.value = value;
           slot.weak = undefined;
         }
       }
       this.mirrors = mirrors;
-      this.edges = null;
       this.stale = false;
     } finally {
+      this.edges = null;
       // No call into Wasm runs now, so no frame holds a released id.
       if (this.resting.length) { this.freeSlots.push(...this.resting); this.resting.length = 0; }
       this.depth--;
       this.lastCollectCost = pageNow() - this.lastCollect;
     }
   }
-  reconcile() { if (this.trace && !this.closed) this.schedule(this.trace); }
+  reconcile() {
+    this.dirty = true;
+    if (this.trace && !this.closed) this.schedule(this.trace);
+  }
   bind(wasm) {
     this.trace = force => wasm.nsh_browser_trace(force);
     this.attachReactive(wasm, this.trace);
     return Object.fromEntries(Object.entries(wasm).map(([name, value]) => [name,
       typeof value === "function" && name !== "nsh_browser_trace"
-        ? (...args) => this.boundary(() => value(...args), this.trace) : value,
+        ? (...args) => this.boundary(() => value(...args), this.trace, name !== "nsh_browser_read" && name !== "nsh_browser_write") : value,
     ]));
   }
   attachReactive(wasm, trace) {
     if (typeof wasm.nsh_browser_read === "function") {
-      this.readSignal = (id, gen) => this.boundary(() => this.result(wasm.nsh_browser_read(id, gen)), trace);
+      this.readSignal = (id, gen) => this.boundary(() => this.result(wasm.nsh_browser_read(id, gen)), trace, false);
     }
     if (typeof wasm.nsh_browser_write === "function") {
       this.writeSignal = (id, gen, value) => this.boundary(() => {
         const vid = this.put(value);
         this.ok(wasm.nsh_browser_write(id, gen, vid));
         return value;
-      }, trace);
+      }, trace, false);
     }
   }
-  retain(id) { id >>>= 0; this.slot(id).refs++; return id; }
+  retain(id) {
+    id >>>= 0;
+    const slot = this.slot(id);
+    slot.refs++;
+    if (slot.weak) this.promote(slot);
+    return id;
+  }
+  promote(slot) {
+    this.promoted.set(slot, slot.weak);
+    slot.value = slot.weak.deref();
+    slot.weak = undefined;
+    this.dirty = true;
+  }
   release(id) {
     // Wasm passes ids as i32: from generation 2048 on they arrive negative.
     id >>>= 0;
     if (this.closed || id < 4) return;
     const slot = this.slot(id);
-    if (--slot.refs !== 0) return;
+    if (--slot.refs !== 0) {
+      if (!slot.fresh && slot.object) this.dirty = true;
+      return;
+    }
+    if (slot.fresh) {
+      slot.fresh = false;
+      if (slot.object) this.pendingStrong--;
+    } else if (slot.object) {
+      this.dirty = true;
+    }
     if (slot.symbol && --slot.symbol.refs === 0) this.symbols.delete(slot.value);
     slot.symbol = undefined;
     slot.value = undefined;
@@ -289,6 +343,7 @@ export class Values {
       // (`refs`), so their slots are never free.
       slot.generation = 0;
       this.resting.push(id & INDEX_MASK);
+      this.dirty = true;
     }
   }
   with(values, body) {
@@ -319,12 +374,16 @@ export class Values {
     cancelCollect(this.collectTimer);
     this.collectTimer = 0;
     this.slots.length = 0;
-    this.weakSlots.length = 0;
+    this.promoted.clear();
     this.freeSlots.length = 0;
     this.resting.length = 0;
     this.nodes.clear();
     this.classPeers.clear();
     this.accessors.clear();
+    this.escapable.clear();
+    this.dirty = false;
+    this.pendingStrong = 0;
+    this.releaseNode = null;
     this.mirrors = new WeakMap();
     this.nodeIds = new WeakMap();
     this.instances = new WeakMap();
@@ -450,8 +509,21 @@ export class Values {
           case 1: return typeof this.get(a) === "boolean" ? Number(this.get(a)) : NaN;
           case 2: return typeof this.get(a) === "number" ? this.get(a) : NaN;
           case 3: { const v = this.get(a); return typeof v === "string" ? v.length : NaN; }
-          // Encodes straight into Rust's buffer; -1 when it is too small.
-          case 4: { const v = this.get(a), { read, written } = encoder.encodeInto(v, bytes(b, c)); return read === v.length ? written : -1; }
+          // Encodes straight into Rust's buffer: NaN for what is no string,
+          // its length negated when the buffer is too small. Prop names and
+          // short values are ASCII: copied by hand they skip the encoder.
+          case 4: {
+            const v = this.get(a);
+            if (typeof v !== "string") return NaN;
+            const to = bytes(b, c), n = v.length;
+            if (n <= 32 && n <= c) {
+              let i = 0;
+              for (let code; i < n && (code = v.charCodeAt(i)) < 0x80; i++) to[i] = code;
+              if (i === n) return n;
+            }
+            const { read, written } = encoder.encodeInto(v, to);
+            return read === n ? written : -n;
+          }
           case 5: return ArrayBuffer.isView(this.get(a)) && Object.prototype.toString.call(this.get(a)) === "[object Uint8Array]" ? this.get(a).byteLength : NaN;
           case 6: bytes(b, c).set(this.get(a)); return 0;
           case 7: return Array.isArray(this.get(a)) ? this.get(a).length : NaN;
@@ -473,15 +545,30 @@ export class Values {
           case 18: return this.put(number);
           case 19: return this.put(text(b, c));
           case 20: return this.put(bytes(b, c).slice());
-          case 21: return this.put([]);
-          case 22: this.get(a)[b] = this.get(c); return 0;
+          // An array of the items whose handles Rust hands over.
+          case 21: {
+            const ids = new Uint32Array(memory().buffer, b, c).slice();
+            try { return this.put(Array.from(ids, id => this.get(id))); }
+            finally { for (const id of ids) if (id !== EXCEPTION) this.release(id); }
+          }
           case 23: return this.put({});
           case 24: Object.defineProperty(this.get(a), this.get(b), { value: this.get(c), writable: true, enumerable: true, configurable: true }); return 0;
           case 25: return this.put(new Date(number));
           case 26: return this.put(Reflect.apply(this.get(a), this.get(b), this.get(c)));
+          // A call without `this`, of `number` arguments.
+          case 56: {
+            const f = this.get(a);
+            return this.put(number === 0 ? f() : number === 1 ? f(this.get(b)) : f(this.get(b), this.get(c)));
+          }
+          case 57: return this.put([a, b]);
+          case 58: { const n = this.get(a)?.[b]; return typeof n === "number" ? n : NaN; }
           case 27: { const error = this.error; this.error = null; this.hasError = false; return this.put(error); }
           case 28: return this.put(this.wrap(a, b));
-          case 29: return this.instances.get(this.get(a)) ?? 0;
+          case 29: {
+            const id = this.instances.get(this.get(a)) ?? 0;
+            if (id) this.promoteInstance(id);
+            return id;
+          }
           case 48: return this.put(this.makeFunction(a));
           case 31: if (!this.hasError) { this.error = new TypeError(text(b, c)); this.hasError = true; } return EXCEPTION;
           case 32: return Number(this.get(a) === this.get(b));
@@ -543,7 +630,7 @@ export class Values {
           case 47: { const slot = this.slot(a); return Number(!slot.weak || slot.weak.deref() !== undefined); }
           // Whether a value is one an accounting can hold weakly. Never
           // throws for one that was collected.
-          case 55: { const { value, weak } = this.slot(a); return Number(!!weak || (typeof value === "object" && value !== null) || typeof value === "function"); }
+          case 59: { const { value, weak } = this.slot(a); return Number(!!weak || (typeof value === "object" && value !== null) || typeof value === "function"); }
           case 53: return this.put(JSON.parse(text(b, c)));
           case 54: {
             const v = this.get(a);
@@ -565,6 +652,7 @@ export class Values {
               if (outer) { [jsonHandle, jsonBytes] = outer; }
             }
           }
+          case 55: this.releaseNode?.(a); return 0;
           default: throw new Error(`unknown browser value operation ${op}`);
         }
       } catch (error) {

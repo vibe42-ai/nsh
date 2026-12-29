@@ -15,7 +15,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::Poll,
     time::{Duration, Instant},
@@ -544,6 +544,7 @@ fn run_file_inner(
         clocks: Mutex::new(Vec::new()),
         starts: Starts::default(),
         events: events.clone(),
+        running: AtomicBool::new(false),
     });
     let ended = drive(
         run,
@@ -574,6 +575,15 @@ fn drive(
 ) -> Result<Vec<TestResult>, String> {
     let mut ui_sets = run.ui_sets.clone();
     ui_sets.extend(crate::test_sets());
+    // The test file runs on this host: anchor relative `import.meta.url`
+    // paths at its app directory (`asset_root`), matching desktop runs.
+    let bundle = if bundle.system_paths.plugin_dir.is_none() {
+        let mut paths = bundle.system_paths.clone();
+        paths.plugin_dir = Some(asset_root.to_path_buf());
+        bundle.with_system_paths(paths)
+    } else {
+        bundle
+    };
     let config = EngineConfig {
         // The sets' fonts load as the engine starts; what the test file
         // imports is named from its app's directory.
@@ -623,6 +633,11 @@ fn drive(
             Ok(Event::Done) => return Ok(out),
             Ok(Event::Error(error)) => match error.kind {
                 AppErrorKind::Load | AppErrorKind::Stopped => return Err(error.to_string()),
+                // The file's top level threw past an `await`: it did not
+                // load, and its tests will never run.
+                AppErrorKind::Uncaught if !session.running.load(Ordering::Relaxed) => {
+                    return Err(error.to_string());
+                }
                 _ => log::error!(target: "js", "{error}"),
             },
             Err(_) => return Err("the test file's engine stopped".into()),
@@ -972,6 +987,10 @@ pub(crate) struct Session {
     /// The time platform hosts took to start.
     starts: Starts,
     events: Sender<Event>,
+    /// The file's top level ended and its tests run: before, an
+    /// exception that escapes (a rejected top-level `await open()`) means
+    /// the file did not load, and its tests never would run (#6674).
+    running: AtomicBool,
 }
 
 /// The time spent starting platform hosts, which is not the test's: how long
@@ -1043,6 +1062,7 @@ impl Session {
             return self.open_on_host(entry, &path, launch, start);
         }
         let entry_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let platform = launch.platform.unwrap_or_default();
         // A bundle's assets are named from its app's directory (an entry
         // below it, `tests/SubApp.tsx`, too); a Rust root's files are its
         // crates', by name.
@@ -1052,10 +1072,23 @@ impl Session {
                 source_map,
                 asset_root,
             } => {
-                let bundle = match source_map {
+                let mut bundle = match source_map {
                     Some(map) => bundle.with_source_map(map),
                     None => *bundle,
                 };
+                // Desktop platforms locate the app in its directory on disk
+                // (as `nsh run` and `nsh test --target` set `NSH_DEV_APP_DIR`);
+                // mobile and web apps keep `plugin_dir` unset so
+                // `import.meta.url` resolves against `asset:/`.
+                if matches!(
+                    platform,
+                    Platform::Macos | Platform::Windows | Platform::Linux
+                ) && bundle.system_paths.plugin_dir.is_none()
+                {
+                    let mut paths = bundle.system_paths.clone();
+                    paths.plugin_dir = Some(asset_root.clone());
+                    bundle = bundle.with_system_paths(paths);
+                }
                 (nsh_engine::App::Js(bundle), asset_root)
             }
             Built::Rust(root) => (nsh_engine::App::Rust(*root), entry_dir),
@@ -1092,7 +1125,6 @@ impl Session {
         let storage = MemoryStorage::new(launch.storage.0);
         let files = set_files(&self.run.ui_sets);
         let safe_area = launch.safe_area.unwrap_or_default();
-        let platform = launch.platform.unwrap_or_default();
         // Loaded before the app starts, as the page's host is: what it
         // sends meanwhile waits for the app.
         let page_host = match &self.run.page_host {
@@ -1275,6 +1307,12 @@ impl Session {
         // Its sockets and WebSockets reach the host's network only so too.
         environment.live_network = live.then_some(true);
         environment.idiom = launch_idiom(launch.platform);
+        // A size the test gave (both sides) is the size of a desktop app's
+        // first `Normal` window, overriding `<Window defaultSize>` and
+        // `nsh.json`'s `window.defaultSize`, matching headless runs. With one
+        // or neither, nothing overrides it (a missing side would otherwise
+        // come from the phone-sized default viewport).
+        environment.viewport = launch.width.zip(launch.height).map(|(w, h)| [w.0, h.0]);
         let requests = RecordingNetwork::new(inner);
         let storage: Vec<(String, String)> = launch.storage.0.into_iter().collect();
         let size = match (launch.width, launch.height) {
@@ -1376,7 +1414,7 @@ impl Session {
         let mut apps = self.apps.lock().unwrap_or_else(|e| e.into_inner());
         let screen = apps.iter().rev().find_map(|app| {
             let mut app = app.lock().unwrap_or_else(|e| e.into_inner());
-            app.as_mut()?.texts().ok()
+            app.as_mut()?.texts(None).ok()
         });
         // An app open before `mark` (a `beforeAll`'s) that stopped meanwhile
         // fails what ran too, once.
@@ -1553,6 +1591,7 @@ pub(crate) async fn run_tests() {
     let Ok(session) = Session::current() else {
         return;
     };
+    session.running.store(true, Ordering::Relaxed);
     let suite = crate::module::take_suite();
     let run = Run {
         only: suite.has_only(),
