@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { mount, Scroll, signal, Text, View } from "nsh";
 import { createNavStack, NavPage, NavStack, Input } from "nsh/base";
 
 interface Route {
@@ -22,6 +22,7 @@ const pages: Route[] = [
 // Its row sits below the editor, which keeps its place on the root page.
 const responders: Route = { ...root, name: "Responders" };
 const edgeOnly: Route = { ...root, name: "Edge only", popOnContentSwipe: false };
+const scrolls: Route = { ...root, name: "Scrolls", popOnContentSwipe: false };
 const horizontalPan: Route = { ...root, name: "Horizontal pan", headerVisible: true };
 // Each pad claims the finger; all but "open" keep native gestures out.
 const pads = [
@@ -38,6 +39,8 @@ function App() {
   const blurDuringDrag = signal(false);
   const pad = signal("idle");
   const panned = signal(0);
+  const across = signal(0);
+  const scrolled = signal(0);
   return (
     <View style={{ flex: 1, paddingTop: 64, backgroundColor: "#ffffff" }}
       onTouchStart={() => down.set(true)}
@@ -48,6 +51,7 @@ function App() {
       <Text>{`focused:${focused()} blurDuringDrag:${blurDuringDrag()}`}</Text>
       <Text>{`pad:${pad()}`}</Text>
       <Text>{`panned:${panned()}`}</Text>
+      <Text>{`scrolled:${scrolled() > 40} across:${across() > 40}`}</Text>
       <NavStack state={nav} style={{ flex: 1 }}>
         {(route) => (
           <NavPage
@@ -79,6 +83,8 @@ function App() {
                 onBlur={() => { focused.set(false); blurDuringDrag.set(down()); }} />
               <View testID="edge" style={{ position: "absolute", left: 0, top: 200, width: 4, height: 100 }} />
               <View testID="content" style={{ position: "absolute", left: 100, top: 200, width: 4, height: 100 }} />
+              {/* On the glass beside the edge: too far in for UIKit's own edge pan. */}
+              <View testID="beside-edge" style={{ position: "absolute", left: 20, top: 200, width: 4, height: 100 }} />
               <If when={route.name === "root"}>
                 <View role="button" onPress={() => nav.push(responders)} style={{ height: 50 }}>
                   <Text>{responders.name}</Text>
@@ -89,6 +95,32 @@ function App() {
                 <View role="button" onPress={() => nav.push(edgeOnly)} style={{ height: 50 }}>
                   <Text>{edgeOnly.name}</Text>
                 </View>
+                <View role="button" onPress={() => nav.push(scrolls)} style={{ height: 50 }}>
+                  <Text>{scrolls.name}</Text>
+                </View>
+              </If>
+              <If when={route.name === "root"}>
+                <Scroll style={{ position: "absolute", left: 0, bottom: 40, width: 280, height: 90 }}
+                  onScroll={(e) => scrolled.set(Math.round(e.offset.y))}>
+                  <View style={{ height: 1200, backgroundColor: "#fff1e5" }}>
+                    <View testID="root-down" style={{ position: "absolute", left: 150, top: 35, width: 4, height: 20 }} />
+                    <View testID="root-beside-down" style={{ position: "absolute", left: 20, top: 35, width: 4, height: 20 }} />
+                  </View>
+                </Scroll>
+              </If>
+              <If when={route.name === scrolls.name}>
+                <Scroll horizontal style={{ position: "absolute", left: 0, top: 320, width: 280, height: 60 }}
+                  onScroll={(e) => across.set(Math.round(e.offset.x))}>
+                  <View style={{ width: 900, height: 60, backgroundColor: "#ddf4ff" }}>
+                    <View testID="beside-across" style={{ position: "absolute", left: 20, width: 4, height: 60 }} />
+                  </View>
+                </Scroll>
+                <Scroll style={{ position: "absolute", left: 0, top: 400, width: 280, height: 200 }}
+                  onScroll={(e) => scrolled.set(Math.round(e.offset.y))}>
+                  <View style={{ height: 1200, backgroundColor: "#fff1e5" }}>
+                    <View testID="beside-down" style={{ position: "absolute", left: 20, top: 150, width: 4, height: 20 }} />
+                  </View>
+                </Scroll>
               </If>
               <If when={route.name === horizontalPan.name}>
                 <View
@@ -103,6 +135,7 @@ function App() {
                   onPanStart={() => panned.update((n) => n + 1)}
                 >
                   <View testID="edge-pan" style={{ width: 4, height: 60 }} />
+                  <View testID="beside-pan" style={{ position: "absolute", left: 20, width: 4, height: 60 }} />
                 </View>
                 <View
                   style={{ position: "absolute", left: 0, top: 500, width: 280, height: 60, backgroundColor: "#ddf4ff" }}

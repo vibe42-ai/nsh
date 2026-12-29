@@ -46,13 +46,15 @@ use objc2_ui_kit::{
     UIInterfaceOrientationMask, UIMenu, UIMenuElement, UIMenuElementAttributes, UIMenuElementState,
     UIMenuOptions, UIModalPresentationStyle, UIModalTransitionStyle, UINavigationBar,
     UINavigationBarAppearance, UINavigationController, UINavigationControllerDelegate,
-    UINavigationItem, UINavigationItemLargeTitleDisplayMode, UIPresentationController, UIResponder,
-    UIScrollView, UISheetPresentationController, UISheetPresentationControllerDelegate,
-    UISheetPresentationControllerDetent, UISheetPresentationControllerDetentIdentifierLarge,
+    UINavigationItem, UINavigationItemLargeTitleDisplayMode, UIPanGestureRecognizer,
+    UIPresentationController, UIResponder, UIScrollView, UISheetPresentationController,
+    UISheetPresentationControllerDelegate, UISheetPresentationControllerDetent,
+    UISheetPresentationControllerDetentIdentifierLarge,
     UISheetPresentationControllerDetentIdentifierMedium,
-    UISheetPresentationControllerDetentResolutionContext, UITransitionContextFromViewControllerKey,
-    UIUserInterfaceLayoutDirection, UIView, UIViewAutoresizing, UIViewController,
-    UIViewControllerTransitionCoordinator, UIViewControllerTransitionCoordinatorContext,
+    UISheetPresentationControllerDetentResolutionContext, UITouch,
+    UITransitionContextFromViewControllerKey, UIUserInterfaceLayoutDirection, UIView,
+    UIViewAutoresizing, UIViewController, UIViewControllerTransitionCoordinator,
+    UIViewControllerTransitionCoordinatorContext,
 };
 
 use crate::{
@@ -999,6 +1001,16 @@ fn content_back_swipe(nav: &UINavigationController) -> Option<Retained<UIGesture
         .flatten()
 }
 
+/// Whether `recognizer` is the content swipe of the stack whose view it is on.
+fn is_content_back_swipe(recognizer: &UIGestureRecognizer) -> bool {
+    recognizer
+        .view()
+        .and_then(|view| controller_of(&view))
+        .and_then(|c| c.downcast::<UINavigationController>().ok())
+        .and_then(|nav| content_back_swipe(&nav))
+        .is_some_and(|r| std::ptr::eq::<UIGestureRecognizer>(&*r, recognizer))
+}
+
 /// The recognizers of `nav`'s swipe back: the screen edge's and, since
 /// iOS 26, the content's, which can take an edge drag too.
 pub(crate) fn back_swipes(nav: &UINavigationController) -> Vec<Retained<UIGestureRecognizer>> {
@@ -1006,6 +1018,39 @@ pub(crate) fn back_swipes(nav: &UINavigationController) -> Vec<Retained<UIGestur
         .into_iter()
         .chain(content_back_swipe(nav))
         .collect()
+}
+
+/// How near the leading edge (points) a finger lands to swipe back "from the
+/// edge". UIKit's own edge pan takes only a finger that comes in over the
+/// bezel; one that lands on the glass beside it and slides, which users mean
+/// the same way, is iOS 26's content swipe here.
+const EDGE_STRIP: CGFloat = 32.0;
+
+/// Whether the finger of `nav`'s content swipe went down in the strip along
+/// the leading edge ([`EDGE_STRIP`]): it goes back as an edge swipe does,
+/// ahead of what the page does with the drag and whatever the page says of
+/// swipes from its content.
+fn content_swipe_from_edge(nav: &UINavigationController) -> bool {
+    content_back_swipe(nav).is_some_and(|r| {
+        // SAFETY: a getter every gesture recognizer has.
+        let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*r, delegate] };
+        delegate
+            .and_then(|d| d.downcast::<StackDelegate>().ok())
+            .is_some_and(|d| d.ivars().from_edge.get())
+    })
+}
+
+/// Whether a finger at `touch` is in the strip along the leading edge of
+/// its window ([`EDGE_STRIP`]).
+fn in_edge_strip(touch: &UITouch) -> bool {
+    let Some(window) = touch.window() else {
+        return false;
+    };
+    let x = touch.locationInView(None).x;
+    match back_direction(&window) {
+        nsh_core::PanDirection::Left => x >= window.bounds().size.width - EDGE_STRIP,
+        _ => x <= EDGE_STRIP,
+    }
 }
 
 /// The way a drag goes back in `view`.
@@ -1055,7 +1100,8 @@ impl BackSwipe {
 /// Whether `recognizer` is a stack's `swipe` and `other` a descendant
 /// view's pan, not one from an edge, that a drag in the swipe's direction
 /// can start: the content's swipe waits for that pan to fail, and that pan
-/// waits for the edge's, which fails at once for a drag from elsewhere.
+/// waits for the edge's, which fails at once for a drag from elsewhere, and
+/// for the content's when its finger went down beside the edge.
 fn swipe_meets_pan(
     swipe: BackSwipe,
     recognizer: &UIGestureRecognizer,
@@ -1077,11 +1123,17 @@ fn swipe_meets_pan(
     else {
         return false;
     };
-    let own = match swipe {
-        BackSwipe::Edge => nav.interactivePopGestureRecognizer(),
-        BackSwipe::Content => content_back_swipe(&nav),
+    let is = |own: Option<Retained<UIGestureRecognizer>>| {
+        own.is_some_and(|r| std::ptr::eq::<UIGestureRecognizer>(&*r, recognizer))
     };
-    if !own.is_some_and(|r| std::ptr::eq::<UIGestureRecognizer>(&*r, recognizer)) {
+    let from_edge = content_swipe_from_edge(&nav);
+    let own = match swipe {
+        BackSwipe::Edge => {
+            is(nav.interactivePopGestureRecognizer()) || from_edge && is(content_back_swipe(&nav))
+        }
+        BackSwipe::Content => !from_edge && is(content_back_swipe(&nav)),
+    };
+    if !own {
         return false;
     }
     let back_dir = back_direction(&nav_view);
@@ -1090,6 +1142,11 @@ fn swipe_meets_pan(
     }
     if let Some(gate) = other.downcast_ref::<crate::touch::PanGate>() {
         return activation_competes_with_content_pop(gate.activation(), back_dir);
+    }
+    // A native view's own pan (a scroll view's, an island's) lets a swipe
+    // from the edge go first.
+    if swipe == BackSwipe::Edge && other.downcast_ref::<UIPanGestureRecognizer>().is_some() {
+        return true;
     }
     is_plain_horizontal_pan()
 }
@@ -1135,12 +1192,19 @@ pub(crate) fn edge_swipe_goes_first(view: &UIView, activation: nsh_core::PanActi
         Err(_) => controller.navigationController(),
     };
     while let Some(n) = nav {
-        if n.interactivePopGestureRecognizer().is_some_and(|r| {
-            use objc2_ui_kit::UIGestureRecognizerState as State;
-            r.isEnabled()
-                && r.numberOfTouches() > 0
-                && matches!(r.state(), State::Possible | State::Began | State::Changed)
-        }) {
+        let content = content_swipe_from_edge(&n)
+            .then(|| content_back_swipe(&n))
+            .flatten();
+        if n.interactivePopGestureRecognizer()
+            .into_iter()
+            .chain(content)
+            .any(|r| {
+                use objc2_ui_kit::UIGestureRecognizerState as State;
+                r.isEnabled()
+                    && r.numberOfTouches() > 0
+                    && matches!(r.state(), State::Possible | State::Began | State::Changed)
+            })
+        {
             return true;
         }
         nav = n.navigationController();
@@ -1576,6 +1640,8 @@ pub(crate) struct StackDelegateIvars {
     mounter: SharedMounter,
     /// An accepted gesture ended editing; return it if the same page wins.
     editor: RefCell<Option<Weak<UIView>>>,
+    /// The content swipe's finger went down beside the leading edge.
+    from_edge: Cell<bool>,
     /// The page on top after the last transition (`didShow`): the one that
     /// leaves when the next shows a page below it.
     top: RefCell<Option<Weak<UIViewController>>>,
@@ -1704,19 +1770,25 @@ define_class!(
     }
 
     unsafe impl UIGestureRecognizerDelegate for StackDelegate {
+        /// Where the finger went down decides what a content swipe is
+        /// ([`content_swipe_from_edge`]); UIKit asks this before any
+        /// recognizer hears of the touch.
+        #[unsafe(method(gestureRecognizer:shouldReceiveTouch:))]
+        fn receives_touch(&self, recognizer: &UIGestureRecognizer, touch: &UITouch) -> bool {
+            if recognizer.numberOfTouches() == 0 && is_content_back_swipe(recognizer) {
+                self.ivars().from_edge.set(in_edge_strip(touch));
+            }
+            true
+        }
+
         /// Swipe back: only with something to go back to, if the top
         /// screen allows it.
         #[unsafe(method(gestureRecognizerShouldBegin:))]
         fn should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
             let stack = self.ivars().stack;
             let mtm = self.mtm();
-            let content = recognizer
-                .view()
-                .and_then(|view| controller_of(&view))
-                .and_then(|c| c.downcast::<UINavigationController>().ok())
-                .and_then(|nav| content_back_swipe(&nav))
-                .is_some_and(|r| std::ptr::eq::<UIGestureRecognizer>(&*r, recognizer));
-            let swipe = if content {
+            let content = is_content_back_swipe(recognizer);
+            let swipe = if content && !self.ivars().from_edge.get() {
                 BackSwipe::Content
             } else {
                 BackSwipe::Edge
@@ -2503,6 +2575,7 @@ impl StackDelegate {
             stack,
             mounter,
             editor: RefCell::new(None),
+            from_edge: Cell::new(false),
             top: RefCell::new(None),
             pending_end: RefCell::new(None),
             ends: Cell::new(0),
