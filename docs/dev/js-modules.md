@@ -143,7 +143,7 @@ and the renames decided so far).
   show; macOS: `presenting_view`, `native_view`; Android: `activity` (with `content_uri`), `permissions`,
   `picker::prepare_image`, `with_env`, `presenting_activity`, `native_view`, `proxy` for a Java listener or callback
   and `receiver` for a broadcast, both implemented in Rust; Windows: `presenting_window`, `element_bounds` (NSH draws
-  its elements, so an element is its window and bounds there); Linux: `presenting_window`, `native_view`; every
+  its elements, so an element is its window and bounds there); Linux: `presenting_window`, `native_view`, `set_input_method`; every
   platform: `System::readable_file` for a file the app hands over), the same
   ones any third-party nshm uses; NSH's runtime gets only such
   generic hooks, never the feature itself. The native views and windows they give are for anchoring and presenting

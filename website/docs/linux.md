@@ -221,6 +221,9 @@ app's one JS runtime, so they share its signals and modules directly. Dialogs, p
 their parent window, and the window manager places every window.
 
 Native components are registered with `AppView::register_component`; see [Native components](./native-components.md#registering-on-linux-rust).
+One that takes text through a `gtk::IMContext` of its own, such as a terminal, names it with
+`nsh_platform_linux::set_input_method(&widget, Some(&context))` and calls neither `focus_in` nor `focus_out`: the
+windows of an app share one input method, and NSH gives it to the focused view of the active one.
 `set_ui_sets(sets)` sets the UI sets every engine serves: NSH's (`nsh_base::registry()`) and your crates'
 (`my_app::registry()`, which `#[native_module]` makes), so the TSX a view loads imports your Rust components and
 modules too.

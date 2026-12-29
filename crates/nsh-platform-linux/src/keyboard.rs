@@ -180,35 +180,35 @@ pub(crate) fn sync_ime(surface: &Surface, window: &gtk::Window) {
             };
             context
         };
-        // Call into GTK after dropping the RefCell borrow so synchronous
-        // signals from `focus_in` cannot re-enter with a live borrow.
+        // Call into GTK after dropping the RefCell borrow so the synchronous
+        // signals of a context that takes the input method cannot re-enter
+        // with a live borrow.
         context.set_client_widget(Some(window));
         place_ime_cursor(&context, &view, window);
-        context.focus_in();
+        crate::input_method::set_input_method(view.upcast_ref(), Some(&context));
     }
 }
 
 /// Cancels the custom composition on `surface`, if any: the context's
 /// composition ends and the end is reported exactly once.
 pub(crate) fn cancel_ime(surface: &Surface) {
-    let (context, ended_view) = {
+    let (context, previous) = {
         let mut ime = surface.keyboard.custom_ime.borrow_mut();
-        let prev = std::mem::take(&mut ime.state);
-        let ended_view = match prev {
-            CustomImeState::Composing { view, .. } => Some(view),
-            CustomImeState::Idle | CustomImeState::Focused { .. } => None,
-        };
-        (ime.context.clone(), ended_view)
+        let previous = std::mem::take(&mut ime.state);
+        (ime.context.clone(), previous)
     };
-    // Reset GTK outside the RefCell borrow: `reset()` / `focus_out()` may
-    // synchronously emit `preedit-changed` or `preedit-end`, which now see
-    // `CustomImeState::Idle` and stay silent.
+    let Some(view) = previous.view() else {
+        return;
+    };
+    // Reset GTK outside the RefCell borrow: resetting the context and taking
+    // the input method from it may synchronously emit `preedit-changed` or
+    // `preedit-end`, which now see `CustomImeState::Idle` and stay silent.
     if let Some(context) = context {
         context.reset();
-        context.focus_out();
     }
-    if let Some(view) = ended_view {
-        send_composition(surface, &view, false, "");
+    crate::input_method::set_input_method(view.upcast_ref(), None);
+    if previous.is_composing() {
+        send_composition(surface, view, false, "");
     }
 }
 

@@ -37,6 +37,7 @@ mod gpu;
 mod gtk_test;
 mod image;
 mod input;
+mod input_method;
 mod key_focus;
 mod keyboard;
 mod keymap;
@@ -93,6 +94,7 @@ pub use crate::native::set_webkit_prepare;
 pub use crate::{
     app::{AppOptions, AppSource, AppView, run_app, set_components, set_ui_sets},
     image::AssetBase,
+    input_method::set_input_method,
     links::set_exec_args,
     native::{ComponentContext, ComponentFactory, Components, NativeComponent},
     presenting::{native_view, presenting_window},
