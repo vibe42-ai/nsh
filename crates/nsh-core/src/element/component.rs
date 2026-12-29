@@ -1163,6 +1163,8 @@ pub struct Registry {
     scrollbars: Option<ScrollbarSource>,
     /// Makes the fonts of text blocks ([`Registry::block_fonts_from`]).
     block_fonts: Option<crate::BlockFontsSource>,
+    /// Fits small glyphs to the pixel grid ([`Registry::fit_glyphs_with`]).
+    glyph_fitter: Option<crate::GlyphFitter>,
     /// The UI sets served under paths of this one's specifier
     /// ([`Registry::submodule`]).
     submodules: Arc<Vec<Registry>>,
@@ -1401,6 +1403,7 @@ impl Registry {
             out.tokens = out.tokens.or(set.tokens);
             out.scrollbars = out.scrollbars.or(set.scrollbars);
             out.block_fonts = out.block_fonts.or(set.block_fonts);
+            out.glyph_fitter = out.glyph_fitter.or(set.glyph_fitter);
             Arc::make_mut(&mut out.setups).extend(set.setups.iter().cloned());
             let fakes = Arc::make_mut(&mut out.fakes);
             for (name, fake) in set.fakes.iter() {
@@ -1607,6 +1610,20 @@ impl Registry {
     /// What makes the fonts of text blocks ([`Registry::block_fonts_from`]).
     pub(crate) fn block_fonts_source(&self) -> Option<crate::BlockFontsSource> {
         self.block_fonts
+    }
+
+    /// Fits the small glyphs of grayscale text to the pixel grid with
+    /// `fitter` ([`GlyphFit`](crate::GlyphFit)), where the platform draws
+    /// glyphs by their outlines: on Windows. Of the sets a host serves, the
+    /// first that has one does.
+    pub fn fit_glyphs_with(&mut self, fitter: crate::GlyphFitter) -> &mut Self {
+        self.glyph_fitter = Some(fitter);
+        self
+    }
+
+    /// What fits small glyphs ([`Registry::fit_glyphs_with`]).
+    pub(crate) fn glyph_fitter(&self) -> Option<crate::GlyphFitter> {
+        self.glyph_fitter
     }
 
     /// Runs `f` once on each engine that serves the set, in its reactive

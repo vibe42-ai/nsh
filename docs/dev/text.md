@@ -23,7 +23,8 @@
   `em` of the node's font size; see below), `textAlignVertical` (the core moves the content box down), and `fontSmoothing`.
   `fontSmoothing` defaults to the theme's `font-smoothing` for the whole surface ([styles](styles.md)), else to
   `auto`, using platform rendering. On the web, a value set nowhere follows CSS inheritance.
-  Choose `antialiased` for grayscale antialiasing, or set `auto` explicitly to reset an inherited value.
+  Choose `antialiased` for grayscale antialiasing, `subpixel-antialiased` for ClearType on Windows (elsewhere as
+  `auto`), or set `auto` explicitly to reset an inherited value.
   The setting affects drawing only and stays out of
   `layout_eq`. macOS turns off the context's font smoothing while drawing an `antialiased` run's glyphs. The web
   encoder writes the run's `-webkit-font-smoothing` CSS, which affects rendering in browsers on macOS. Web inputs
@@ -99,6 +100,12 @@
   in, and `RunFont::raise` moves glyphs only: `ResolvedTextStyle::glyph_raise` takes part in no measurement, and the
   engines draw the run that much higher, rounded to device pixels so horizontal stems stay sharp. A baseline shift
   would have grown the line in most engines. Selection, carets, decorations and hit tests stay with the line.
+- **Small glyphs on the pixel grid** (`text/fit.rs`): an engine that draws glyphs by the share of each pixel their
+  outlines cover draws small ones soft. A UI set may bring a rule that fits them (`Registry::fit_glyphs_with`, a
+  `GlyphFitter`): asked once for a face and a size in pixels, it reads how high characters reach (`FaceHeights`) and
+  answers with a `GlyphFit`, heights and where each goes. It is drawing only and vertical only, so nothing is measured
+  again. The Windows engine follows it ([Windows](windows.md#cleartype-and-fitted-glyphs)); the others have a rule of
+  their system's.
 - **The fonts text is drawn in**: which font a character falls back to depends on the device, the language, the weight
   and the size, and only the engine knows. `TextEngine::faces` says it for a line, from the runs the engine typeset, as
   `FontFace`s: interned names of a file, its axes and synthesized styles, never of a size, which mean the same in the

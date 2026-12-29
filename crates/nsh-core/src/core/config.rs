@@ -218,6 +218,7 @@ impl<M: TextEngine> Core<M> {
             default_smoothing: None,
             cjk_font: None,
             block_fonts: None,
+            glyph_fitter: None,
             base_inherited,
             shared_passes: None,
             inheriting: Vec::new(),

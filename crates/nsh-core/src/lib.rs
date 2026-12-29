@@ -249,11 +249,12 @@ pub use crate::{
     },
     text::{
         ATTACHMENT_CHAR, Affinity, ApproxTextEngine, AttachmentAlignments, AttachmentCopyText,
-        AttributedText, BackgroundBox, BlockFonts, BlockFontsSource, FontExtent, FontFace,
-        FontProbe, LinePiece, LinkHref, PrepareRequest, ResolvedTextStyle, RunFont, SpanTestId,
-        TextAttachment, TextBackground, TextBlock, TextCoverage, TextEngine, TextFace,
-        TextGeometry, TextLayout, TextLine, TextLink, TextOptions, TextPosition, TextRun,
-        TextScript, TextSpan, font_data, font_family, keep_font,
+        AttributedText, BackgroundBox, BlockFonts, BlockFontsSource, FaceHeights, FontExtent,
+        FontFace, FontProbe, GlyphFit, GlyphFitter, LinePiece, LinkHref, PrepareRequest,
+        ResolvedTextStyle, RunFont, SpanTestId, TextAttachment, TextBackground, TextBlock,
+        TextCoverage, TextEngine, TextFace, TextGeometry, TextLayout, TextLine, TextLink,
+        TextOptions, TextPosition, TextRun, TextScript, TextSpan, font_data, font_family,
+        keep_font,
     },
     transform::{
         Decomposed, MAX_TRANSFORMS, Matrix, Transform, TransformKind, TransformOp, translation,

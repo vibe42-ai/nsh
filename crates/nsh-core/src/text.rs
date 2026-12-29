@@ -18,10 +18,12 @@ use crate::{
     },
 };
 
+mod fit;
 mod fonts;
 pub mod script;
 mod ui_scale;
 pub mod woff;
+pub use fit::{FaceHeights, GlyphFit, GlyphFitter};
 pub(crate) use fonts::{AppFonts, EngineFonts, ScriptFonts};
 pub use fonts::{
     BlockFonts, BlockFontsSource, FontFace, FontProbe, RunFont, TextBlock, TextFace, TextRun,
@@ -2266,6 +2268,14 @@ pub trait TextEngine {
         Vec::new()
     }
 
+    /// Fits small glyphs to the pixel grid with the app's `fitter`
+    /// ([`Registry::fit_glyphs_with`](crate::element::Registry::fit_glyphs_with)):
+    /// heights only, where glyphs are drawn, so nothing is laid out again.
+    /// Engines that draw glyphs their own way ignore it, as the default does.
+    fn fit_glyphs_with(&self, fitter: GlyphFitter) {
+        let _ = fitter;
+    }
+
     /// Makes the font in `data` (TrueType / OpenType) available by its
     /// family name. Fonts are registered before the text using them is
     /// measured.
@@ -2392,6 +2402,10 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
 
     fn faces(&self, text: &AttributedText) -> Vec<TextFace> {
         (**self).faces(text)
+    }
+
+    fn fit_glyphs_with(&self, fitter: GlyphFitter) {
+        (**self).fit_glyphs_with(fitter);
     }
 
     fn register_font(&self, data: &[u8]) -> Result<(), String> {

@@ -275,6 +275,10 @@ impl<M: TextEngine> TextEngine for UiScaled<M> {
         }
     }
 
+    fn fit_glyphs_with(&self, fitter: super::GlyphFitter) {
+        self.inner.fit_glyphs_with(fitter);
+    }
+
     fn hit_test(&self, layout: &TextLayout, point: Point<Points>) -> TextPosition {
         match self.scaled() {
             Some(s) => self.inner.hit_test(layout, point * s),

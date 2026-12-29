@@ -333,6 +333,7 @@ const CHAIN: &[&str] = &[
     "tokens_from",
     "scrollbars_from",
     "block_fonts_from",
+    "fit_glyphs_with",
     "setup",
     "gpu_renderer_source",
     "fake",

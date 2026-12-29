@@ -2555,6 +2555,9 @@ pub struct Core<M: TextEngine> {
     /// The app's choice of fonts for the text of a block
     /// ([`Registry::block_fonts_from`]).
     block_fonts: Option<crate::text::EngineFonts>,
+    /// What fits small glyphs ([`Registry::fit_glyphs_with`]), once the text
+    /// engine has it.
+    glyph_fitter: Option<crate::GlyphFitter>,
     /// What the root takes: the default text style.
     base_inherited: Rc<Inherited>,
     /// The last view setting something of what its children inherit that a

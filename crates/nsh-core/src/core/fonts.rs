@@ -229,9 +229,16 @@ impl<M: TextEngine> Core<M> {
         self.needs_layout = true;
     }
 
-    /// Takes the [`BlockFonts`](crate::BlockFonts) `registry` brings, if the
-    /// app has none yet.
+    /// Takes the [`BlockFonts`](crate::BlockFonts) and the
+    /// [`GlyphFitter`](crate::GlyphFitter) `registry` brings, if the app has
+    /// none yet.
     pub(super) fn set_block_fonts(&mut self, registry: &crate::element::Registry) {
+        if self.glyph_fitter.is_none()
+            && let Some(fitter) = registry.glyph_fitter()
+        {
+            self.glyph_fitter = Some(fitter);
+            self.text_engine.fit_glyphs_with(fitter);
+        }
         if self.block_fonts.is_none()
             && let Some(source) = registry.block_fonts_source()
         {
