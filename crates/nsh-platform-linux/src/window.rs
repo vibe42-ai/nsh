@@ -1082,6 +1082,10 @@ fn connect(surface: &Rc<Surface>, root: &Rc<Cell<NodeId>>, window: &gtk::Window)
         _ => glib::Propagation::Proceed,
     });
     window.add_controller(keys);
+    // An embedding app's own quit key is not NSH's.
+    if surface.standalone.get() {
+        quit_shortcut(window);
+    }
     close_shortcut(window);
     fullscreen_action(window);
     // The main window takes its windows with it.
@@ -1175,6 +1179,19 @@ pub(crate) fn close_shortcut(window: &gtk::Window) {
         })),
     ));
     window.add_controller(close);
+}
+
+/// Ctrl+Q asks the standalone app to quit (`app.quit`, [`crate::app`]), from
+/// any of its windows: a bubble-phase shortcut as F11's and Ctrl+W's, so a
+/// focused view that takes every key gets it first.
+pub(crate) fn quit_shortcut(window: &gtk::Window) {
+    let quit = gtk::ShortcutController::new();
+    quit.set_propagation_phase(gtk::PropagationPhase::Bubble);
+    quit.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Control>q"),
+        Some(gtk::NamedAction::new("app.quit")),
+    ));
+    window.add_controller(quit);
 }
 
 /// Closes `window` as the user pressing `reason` would (its policies

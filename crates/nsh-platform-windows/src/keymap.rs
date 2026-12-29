@@ -82,12 +82,7 @@ fn take(surface: &Rc<Surface>, event: &KeyEvent, in_component: bool) -> bool {
         return false;
     };
     let keystroke = keystroke(event);
-    // What the bindings match: captures know the Menu key as itself.
-    let bound = if event.vk == VK_APPS {
-        Keystroke::from_menu_key(event.modifiers.core())
-    } else {
-        keystroke
-    };
+    let bound = bound(event.vk, event.modifiers.core(), keystroke);
     // The dev host's Ctrl+R reloads, whatever the app binds.
     if cfg!(feature = "dev") && keystroke.is_some_and(|k| k.reloads(Os::Windows)) {
         return false;
@@ -162,6 +157,25 @@ fn take(surface: &Rc<Surface>, event: &KeyEvent, in_component: bool) -> bool {
         crate::input::mark_keyboard_context_menu_opened(surface);
     }
     found.consumed()
+}
+
+/// What the bindings match a key read as `stroke` as, `vk` held with
+/// `modifiers`. The Menu key is Shift+F10 to them, where captures know it
+/// as itself. A key that types with AltGr (`Modifiers::alt_graph`) is text,
+/// though Windows reports Ctrl+Alt held: AltGr+M types a character on a
+/// layout that has one there, and `ctrl+alt+m` does not take it.
+fn bound(vk: u16, modifiers: Modifiers, stroke: Option<Keystroke>) -> Option<Keystroke> {
+    if vk == VK_APPS {
+        return Keystroke::from_menu_key(modifiers);
+    }
+    stroke.filter(|stroke| !stroke.modifiers.alt_graph)
+}
+
+/// Whether the system keeps virtual key `vk` with the modifiers held now for
+/// itself ([`Keystroke::reserved`]): Alt+F4, F11, Ctrl+Q.
+pub(crate) fn reserved(vk: u16) -> bool {
+    virtual_keystroke(vk, crate::window::modifiers().core())
+        .is_some_and(|stroke| stroke.reserved(Os::Windows).is_some())
 }
 
 /// Where the keyboard focus is in `window` as a key is matched against
@@ -459,6 +473,37 @@ mod tests {
         assert!(super::typed_modifiers(m(true, true)).alt_graph);
         assert!(!super::typed_modifiers(m(true, false)).alt_graph);
         assert!(!super::typed_modifiers(m(false, true)).alt_graph);
+    }
+
+    /// A key that types from the layout's AltGr level is text, not the
+    /// Ctrl+Alt shortcut Windows reports held (AltGr+M types µ on a German
+    /// layout); the same keys held without it are the shortcut.
+    #[test]
+    fn an_altgr_character_is_no_shortcut() {
+        use nsh_core::{
+            keymap::{Keystroke, Modifiers},
+            platform::Os,
+        };
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::default()
+        };
+        let ctrl_alt_shift = Modifiers {
+            shift: true,
+            ..ctrl_alt
+        };
+        for (vk, held, keys) in [
+            (0x4D, ctrl_alt, "ctrl+alt+m"),
+            (0x31, ctrl_alt_shift, "ctrl+alt+shift+1"),
+        ] {
+            let pressed = |alt_graph| {
+                let modifiers = Modifiers { alt_graph, ..held };
+                super::bound(vk, held, super::virtual_keystroke(vk, modifiers))
+            };
+            assert_eq!(pressed(true), None, "AltGr with {keys}");
+            assert_eq!(pressed(false), Keystroke::parse(keys, Os::Windows).ok());
+        }
     }
 
     /// Secure-field key classification: typed characters (including Space,

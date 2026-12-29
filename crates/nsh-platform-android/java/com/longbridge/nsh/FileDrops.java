@@ -69,6 +69,8 @@ final class FileDrops implements View.OnDragListener {
      * do.
      */
     private boolean files;
+    /** That drag offers files, not addresses alone. How many only the drop tells: Android lists each type once. */
+    private boolean uncounted;
 
     FileDrops(Mounter mounter, View root) {
         this.mounter = mounter;
@@ -113,7 +115,8 @@ final class FileDrops implements View.OnDragListener {
     public boolean onDrag(View v, DragEvent e) {
         switch (e.getAction()) {
             case DragEvent.ACTION_DRAG_STARTED:
-                files = offersFiles(e.getClipDescription()) || offersAddress(e.getClipDescription());
+                uncounted = offersFiles(e.getClipDescription());
+                files = uncounted || offersAddress(e.getClipDescription());
                 return offersContent(e.getClipDescription());
             case DragEvent.ACTION_DRAG_ENTERED:
                 return true;
@@ -128,6 +131,7 @@ final class FileDrops implements View.OnDragListener {
             case DragEvent.ACTION_DRAG_ENDED:
                 setTarget(0, true);
                 files = false;
+                uncounted = false;
                 return true;
             default:
                 return false;
@@ -292,7 +296,7 @@ final class FileDrops implements View.OnDragListener {
             mounter.event(previous, Native.FILE_DRAG_LEAVE);
         }
         if (id != 0 && mounter.wants(id, Native.FILE_DRAG_ENTER)) {
-            mounter.fileDrop(id, Native.FILE_DRAG_ENTER, new String[0], 0, 0);
+            mounter.fileDragEnter(id, uncounted);
         }
     }
 
@@ -341,7 +345,7 @@ final class FileDrops implements View.OnDragListener {
     private void deliver(int id, List<String> uris, float x, float y) {
         // Removed or disabled meanwhile: no drop.
         if (!uris.isEmpty() && mounter.takesFileDrops(id)) {
-            mounter.fileDrop(id, Native.FILE_DROP, uris.toArray(new String[0]), x, y);
+            mounter.fileDrop(id, uris.toArray(new String[0]), x, y);
         }
         if (mounter.wants(id, Native.FILE_DRAG_LEAVE)) mounter.event(id, Native.FILE_DRAG_LEAVE);
     }

@@ -138,3 +138,5 @@ video(url)
   `UIBackgroundModes: ["audio"]`（打包应用可通过 `nsh.json` 的 `ios.infoPlist` 设置）。切回 `"default"` 后恢复系统的自动后台播放策略。
 - Android 用 MediaPlayer 在 TextureView 上播放，`controls` 使用 MediaController。视频播放时屏幕保持常亮。拔下耳机或蓝牙耳机断开时，
   正在出声的视频会暂停；`paused` 再变为 `false` 时继续播放。
+- Linux 用 GTK 的媒体流播放；`rate` 第一次不为 1 起改用 GStreamer 的 `playbin3`，音调不变。这需要[几个插件](../docs/linux.md)，
+  并且没有设置 `controls`；否则视频以 1× 播放。

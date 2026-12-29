@@ -202,6 +202,15 @@
   Tab leaves its last or first control: the backend moves NSH's focus to the stop after or before the component's
   view, as Tab from it would (WinUI `TakeFocusRequested` / `NavigateFocus`, AppKit's key view loop, Android
   `focusSearch`). GPUI keeps its own `focus_handle`.
+- **Native component keys**: a component that takes every key (a terminal, a remote screen) asks the app's `keymap`
+  first where its keys do not pass it on their own: `ComponentContext::shortcut` on Windows (its own `HWND` gets them)
+  and on macOS (for a local event monitor of its own; each event is matched once, `keyboard::shortcut`), and
+  `ComponentContext::shortcut_began` / `shortcut_ended` on iOS (its first responder gets the presses). A press the
+  component passes up the responder chain afterwards is not matched again by the surface's root
+  (`KeymapState::asked`), so a pass-through binding is reported once. `ComponentContext::reserved_key` on these three
+  names the keys the system keeps (`Keystroke::reserved`). On Linux the keymap runs in the capture phase, before any
+  component, and the window's own keys in the bubble phase, after it; on Android `NshView.dispatchKeyEvent` runs it
+  before the focused view gets the key.
 - **Watched scroll views** (`NshView.watchScroll`, `NshScrollHandle`): native UI of the host that moves with the
   app's content in every frame (a sheet the end of the content pulls up) follows a `<Scroll>` by its `nativeID`, on
   the UI thread, in the frame of the scroll: `onScroll` through JS would be a frame late. `nativeID` (not `testID`,

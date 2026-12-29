@@ -1433,6 +1433,9 @@ pub struct FileContents {
     /// The `http:` and `https:` links the drag offers, in its order
     /// ([`crate::platform::web_link`] passed each).
     pub links: Vec<String>,
+    /// The drag holds files, and the platform does not say how many before
+    /// the drop: `uris` and `mime_types` are no count then.
+    pub uncounted: bool,
 }
 
 impl FileContents {
@@ -1460,6 +1463,20 @@ impl FileContents {
     pub fn with_links(mut self, links: Vec<String>) -> Self {
         self.links = links;
         self
+    }
+
+    /// These contents as a drag's whose files the platform does not count
+    /// before the drop.
+    pub fn with_uncounted(mut self) -> Self {
+        self.uncounted = true;
+        self
+    }
+
+    /// How many files the drag offers, its links left out: `None` when the
+    /// platform does not say.
+    pub fn file_count(&self) -> Option<u32> {
+        let count = self.uris.len() + self.mime_types.len();
+        (!self.uncounted).then(|| count.try_into().unwrap_or(u32::MAX))
     }
 }
 

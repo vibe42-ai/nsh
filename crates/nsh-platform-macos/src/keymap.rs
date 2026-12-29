@@ -57,13 +57,14 @@ pub(crate) fn clear(surface: &Surface) {
 /// it; a binding passing it through is reported and the window gets it).
 #[cfg(feature = "dev")]
 pub(crate) fn fires(surface: &Rc<Surface>, event: &NSEvent) -> bool {
-    pressed(surface, event)
+    crate::keyboard::shortcut(surface, event)
 }
 
 /// Whether key-down `event` is consumed by one of the surface's bindings.
 /// A binding it fires is reported to JS, one passing the key through
-/// ([`nsh_core::keymap::KeyMatch::Notify`]) without consuming it. Runs in
-/// [`crate::keyboard`]'s monitor, before the raw key and the menus.
+/// ([`nsh_core::keymap::KeyMatch::Notify`]) without consuming it. Runs
+/// before the raw key and the menus, once for an event
+/// ([`crate::keyboard::shortcut`]).
 pub(crate) fn pressed(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     let Some(table) = surface.keymap.table.borrow().clone() else {
         return false;
@@ -399,6 +400,13 @@ fn context_menu_key(code: u16, modifiers: Modifiers) -> Option<Keystroke> {
     (code == CONTEXTUAL_MENU)
         .then(|| Keystroke::from_menu_key(modifiers))
         .flatten()
+}
+
+/// Whether the system keeps `event`'s key for itself
+/// ([`Keystroke::reserved`]): Cmd+Q, Cmd+H, Option+Cmd+H, Cmd+M,
+/// Control+Cmd+F.
+pub(crate) fn reserved(event: &NSEvent) -> bool {
+    keystroke(event).is_some_and(|keystroke| keystroke.reserved(Os::MacOs).is_some())
 }
 
 /// Whether `event` is the dev host's reload (Cmd+R): the raw keys leave it

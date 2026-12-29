@@ -875,8 +875,8 @@ pub const EVENTS: &[(EventKind, u32, &str, &str)] = &[
     (
         EventKind::FileDragEnter,
         on::ALL,
-        "(e: { uris: string[]; mimeTypes: string[]; links: string[] }) => void",
-        "A drag of local files or web links entered this destination (desktops, iOS and Android) with its offered file URLs and each one's MIME type by its name (`\"\"` when the name says none), and its `http:`/`https:` `links` (a link or an image dragged out of a web page); no file is read. GTK waits for its file-list preload; iOS, Android and the Web hand over URLs and links only on drop: before it iOS and the Web tell the files' types, Android nothing.",
+        "(e: { uris: string[]; mimeTypes: string[]; links: string[]; fileCount: number | null }) => void",
+        "A drag of local files or web links entered this destination (desktops, iOS and Android) with its offered file URLs and each one's MIME type by its name (`\"\"` when the name says none), and its `http:`/`https:` `links` (a link or an image dragged out of a web page); no file is read. GTK waits for its file-list preload; iOS, Android and the Web hand over URLs and links only on drop: before it iOS and the Web tell the files' types, Android nothing. `fileCount`: how many files the drag offers, 0 for links alone and `null` when the system tells only that there are some (Android, some browsers).",
     ),
     (
         EventKind::FileDragLeave,

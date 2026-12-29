@@ -1882,16 +1882,17 @@ test("native file drops preserve URIs, links and optional page position", { skip
     const uris = ["file:///tmp/hello.txt", "file:///tmp/world.txt"];
     const mimeTypes = ["text/plain", "text/plain"];
     assert.deepEqual(f.fileDropEvents(), [
-      { uris, mimeTypes, files: [], links: [] },
-      { uris, mimeTypes, files: [], links: [], pagePosition: { x: 30, y: 40 } },
+      { uris, mimeTypes, files: [], links: [], fileCount: 2 },
+      { uris, mimeTypes, files: [], links: [], fileCount: 2, pagePosition: { x: 30, y: 40 } },
       {
         uris: ["file:///tmp/notes.pdf"],
         mimeTypes: ["application/pdf", "image/png"],
         files: [],
         links: ["https://example.com/a.png", "http://example.org/page"],
+        fileCount: 2,
         pagePosition: { x: 12, y: 34 },
       },
-      { uris: [], mimeTypes: ["text/plain"], files: [], links: [] },
+      { uris: [], mimeTypes: ["text/plain"], files: [], links: [], fileCount: 1 },
     ]);
   } finally { f.close(); }
 });

@@ -1441,6 +1441,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_destroy(
     }
     // SAFETY: the handle came from `create` and Java drops it exactly once.
     let host = unsafe { Box::from_raw(handle as *mut Arc<Host>) };
+    crate::replace::forget(&host);
     #[cfg(feature = "dev")]
     drop(host.dev.lock().expect("dev").take());
     *host.answers.lock().expect("answers") = None;
@@ -2342,7 +2343,8 @@ extern "system" fn Java_com_longbridge_nsh_Native_textDrop(
 
 /// A file drag's enter or drop (`FileDrops.java`): `kind` is
 /// `onFileDragEnter` or `onFileDrop`, `uris` the files' `file:` URLs and
-/// the web links; a drop's point (`x`, `y`) is in the surface's points, as
+/// the web links; `uncounted`: an entering drag has files, whose number only
+/// the drop tells. A drop's point (`x`, `y`) is in the surface's points, as
 /// `pageX` / `pageY`.
 #[unsafe(no_mangle)]
 extern "system" fn Java_com_longbridge_nsh_Native_fileDrop(
@@ -2352,6 +2354,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_fileDrop(
     id: jint,
     kind: jint,
     uris: jni::objects::JObjectArray<'_>,
+    uncounted: jboolean,
     x: jfloat,
     y: jfloat,
 ) {
@@ -2378,7 +2381,11 @@ extern "system" fn Java_com_longbridge_nsh_Native_fileDrop(
         }
     }
     let payload = if kind == EventKind::FileDragEnter {
-        EventPayload::FileDrop(files)
+        let mut contents = FileContents::new(Vec::new(), Vec::new(), None)
+            .with_uris(files)
+            .with_links(links);
+        contents.uncounted = uncounted != 0;
+        EventPayload::FileContents(Box::new(contents))
     } else {
         let page_position = point(px(x), px(y));
         if !links.is_empty() {

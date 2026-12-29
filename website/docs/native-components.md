@@ -319,6 +319,24 @@ impl NativeComponent for DatePicker {
 
 On Android the Rust methods also take the `JNIEnv`, as the other methods of its trait do.
 
+### Keys the app and the system keep
+
+A component that uses every key (a terminal, a remote screen) leaves the app's shortcuts
+([`keymap`](../modules/nsh.md#keymap)) alone by asking first. On Windows its own window gets the keys, on iOS its first
+responder does, and on macOS a local event monitor of its own sees them before NSH may have:
+
+| Method | |
+|---|---|
+| Windows: `ComponentContext::shortcut(vk, repeat)`; macOS: `ComponentContext::shortcut(&event)` | Whether a shortcut takes this key down; it runs, and the component ignores the key. On macOS each event runs a shortcut once, however often it is asked about. |
+| Windows: `ComponentContext::reserved_key(vk)`; macOS: `ComponentContext::reserved_key(&event)` | Whether the system keeps this key (Cmd+Q, Cmd+H; Alt+F4, F11): pass it on to `DefWindowProcW` or AppKit. |
+
+| iOS: `ComponentContext::shortcut_began(presses)` | In `pressesBegan:withEvent:`: whether a shortcut takes these presses; it runs, and the component ignores the key. |
+| iOS: `ComponentContext::shortcut_ended(presses)` | In `pressesEnded:withEvent:` and `pressesCancelled:withEvent:`, for the keys `shortcut_began` took: their release belongs to the shortcut, and one that repeats stops. |
+| iOS: `ComponentContext::reserved_key(presses)` | Whether the system keeps one of these presses (Cmd+Q, Cmd+H, Cmd+M): pass it on to `super`. |
+
+Call them on the main thread. On iOS, ask nothing while the component composes text: those keys are the input method's. A
+character typed with AltGr is no shortcut. On Linux and Android shortcuts run before the component gets a key.
+
 ## Registering on iOS (Swift)
 
 Implement `NshComponent` and register a factory on the `NshAppView`:

@@ -115,9 +115,17 @@ pub const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// because the app asked to restart; the new process inherits the
 /// environment and the working directory.
 pub fn spawn_after_exit() -> io::Result<()> {
+    spawn_after_exit_with(std::env::args_os().skip(1).collect(), false)
+}
+
+/// [`spawn_after_exit`] with `args` in place of the arguments this process
+/// was started with. With `background` the new process does not come to the
+/// front: on macOS an app in a bundle opens without being activated
+/// (`open -g`). Elsewhere a process is not brought forward by being started,
+/// and `background` changes nothing.
+pub fn spawn_after_exit_with(args: Vec<OsString>, background: bool) -> io::Result<()> {
     let exe = program_path()?;
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let mut command = command(&exe, &args, std::process::id());
+    let mut command = command(&exe, &args, background, std::process::id());
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -133,9 +141,9 @@ pub fn spawn_after_exit() -> io::Result<()> {
 }
 
 /// The command that starts `exe` with `args` again once process `pid` has
-/// exited.
+/// exited, `background` as in [`spawn_after_exit_with`].
 #[cfg(unix)]
-fn command(exe: &Path, args: &[OsString], pid: u32) -> Command {
+fn command(exe: &Path, args: &[OsString], background: bool, pid: u32) -> Command {
     // `$0` is the process to wait for, `"$@"` the program and its
     // arguments. The wait ends after at most `WAIT_LIMIT`.
     let tries = WAIT_LIMIT.as_millis() / 100;
@@ -147,7 +155,7 @@ fn command(exe: &Path, args: &[OsString], pid: u32) -> Command {
         .arg("-c")
         .arg(script)
         .arg(pid.to_string())
-        .args(program(exe, args));
+        .args(program(exe, args, background));
     command
 }
 
@@ -167,7 +175,7 @@ const RUNNING: &str =
 /// The command that starts `exe` with `args` at once, naming process `pid`
 /// for the new process' runner to wait for.
 #[cfg(not(unix))]
-fn command(exe: &Path, args: &[OsString], pid: u32) -> Command {
+fn command(exe: &Path, args: &[OsString], _background: bool, pid: u32) -> Command {
     let mut command = Command::new(exe);
     command.args(args).env(WAIT_FOR_ENV, pid.to_string());
     command
@@ -178,13 +186,18 @@ fn command(exe: &Path, args: &[OsString], pid: u32) -> Command {
 /// Services (`open -n`), which activates it and gives it its Dock icon as
 /// opening it from the Finder does; elsewhere `exe` itself. Without `-n`,
 /// `open` would only bring forward another instance that runs, or the old
-/// process when it hangs as it exits, and start nothing.
+/// process when it hangs as it exits, and start nothing. `background` keeps
+/// the bundle from being activated (`-g`).
 #[cfg(unix)]
-fn program(exe: &Path, args: &[OsString]) -> Vec<OsString> {
+fn program(exe: &Path, args: &[OsString], background: bool) -> Vec<OsString> {
     if cfg!(target_os = "macos")
         && let Some(bundle) = app_bundle(exe)
     {
-        let mut program: Vec<OsString> = vec!["/usr/bin/open".into(), "-n".into(), bundle.into()];
+        let mut program: Vec<OsString> = vec!["/usr/bin/open".into(), "-n".into()];
+        if background {
+            program.push("-g".into());
+        }
+        program.push(bundle.into());
         if !args.is_empty() {
             program.push("--args".into());
             program.extend(args.iter().cloned());
@@ -251,7 +264,7 @@ mod tests {
     fn the_program_starts_again_with_its_arguments() {
         let args = [OsString::from("--lang"), OsString::from("en")];
         let exe = Path::new("/Applications/WTT.app/Contents/MacOS/wtt");
-        let program = strings(program(exe, &args));
+        let program = strings(program(exe, &args, false));
         if cfg!(target_os = "macos") {
             assert_eq!(
                 program,
@@ -265,14 +278,25 @@ mod tests {
                 ]
             );
             assert_eq!(
-                strings(super::program(exe, &[])),
+                strings(super::program(exe, &[], false)),
                 ["/usr/bin/open", "-n", "/Applications/WTT.app"]
+            );
+            assert_eq!(
+                strings(super::program(exe, &args[..1], true)),
+                [
+                    "/usr/bin/open",
+                    "-n",
+                    "-g",
+                    "/Applications/WTT.app",
+                    "--args",
+                    "--lang"
+                ]
             );
         } else {
             assert_eq!(program, [exe.to_str().unwrap(), "--lang", "en"]);
         }
         assert_eq!(
-            strings(super::program(Path::new("/opt/app/run"), &args)),
+            strings(super::program(Path::new("/opt/app/run"), &args, true)),
             ["/opt/app/run", "--lang", "en"]
         );
     }
@@ -292,6 +316,7 @@ mod tests {
         let mut waiter = command(
             Path::new("/bin/sh"),
             &["-c".into(), format!("touch '{}'", marker.display()).into()],
+            false,
             old.id(),
         )
         .spawn()
@@ -319,6 +344,7 @@ mod tests {
         let restart = command(
             Path::new("/usr/bin/touch"),
             &[marker.clone().into()],
+            false,
             old.id(),
         );
         let lookup = "/usr/bin/lsappinfo find pid=\"$0\"";

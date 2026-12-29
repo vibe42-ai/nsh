@@ -687,7 +687,10 @@ The paths below keep their existing behavior:
   come before raw keys and capture rules, menus' key equivalents, the field editor's key bindings and the root's keys
   (Escape going back, Tab, scrolling); a match is consumed and reported as the root's `KeyCommand`. Quit, Hide, Hide
   Others, Minimize and Full Screen cannot be bound (`Keystroke::reserved`), so the app menu keeps them; Cmd+W, the
-  Edit menu's keys give way to a binding; built with `dev`, Cmd+R is never matched
+  Edit menu's keys give way to a binding. A native component that takes keys in a local monitor of its own asks
+  `ComponentContext::shortcut` first, and leaves the keys `ComponentContext::reserved_key` names to AppKit. AppKit
+  promises no order between monitors, so an event is matched once and its answer kept (`keyboard::shortcut`): whichever
+  monitor comes second gets it, and no binding fires twice. Built with `dev`, Cmd+R is never matched
   (`Keystroke::reloads`), so the dev host's reload monitor gets it. The Menu key of a PC keyboard (virtual key code 110)
   is matched as Shift+F10 (`context_menu_key`). An auto-repeat (`isARepeat`) of a binding without
   `repeat` is consumed silently. A surface takes the key while the
@@ -949,7 +952,8 @@ application lifecycle. `WindowRef::close()` (TS `WindowRef.close()`) remains a w
 request; an Exit or restart uses `quit_app()` from the host, or the app's
 `quit()` (TS: `Application.quit()`), which takes the same path. `restart()` (TS: `Application.restart()`) takes it
 too (`app.rs` `restart_app`) and marks the run; once `app.run()` returns, `run_app` calls
-`nsh_core::restart::spawn_after_exit`, whose shell waits for the process to exit and for Launch Services to drop it
+`nsh_core::restart::spawn_after_exit` (a host that restarts itself with other arguments or without coming to the front
+has `spawn_after_exit_with`), whose shell waits for the process to exit and for Launch Services to drop it
 (an instance started before that gets a second Dock icon) before `open -n` starts the bundle again (the executable
 itself outside a bundle). A development host (feature `dev`) only quits: `nsh run` ends with
 its host and stops the dev server, so a host started again would be cut off from both.

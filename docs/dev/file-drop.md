@@ -32,7 +32,7 @@ the read files in `files` or classified web links in `links` at the drop, and
 ## Contract
 
 - `Interactive::on_file_drag_enter(listener)` receives
-  `FileDragEvent { uris, mime_types, links }` for the active drop destination
+  `FileDragEvent { uris, mime_types, links, file_count }` for the active drop destination
   (unit listeners still work); `on_file_drag_leave(listener)` receives a unit
   event.
 - `Interactive::on_file_drop(listener)` receives
@@ -57,6 +57,13 @@ the read files in `files` or classified web links in `links` at the drop, and
   reference URLs (`file:///.file/id=…`) to the path's URL
   (`file_drop::local_file_uri`), for drops, pastes and `Clipboard.readFiles`
   alike.
+- `file_count` (TSX `fileCount`, on entry) is how many files the drag offers:
+  the length of the decoded `mime_types`, links left out, so 0 for links alone.
+  `FileContents::uncounted` makes it `None` where the platform tells before the
+  drop only that there are files: Android's `ClipDescription` lists each type
+  once, however many files have it, and a browser may list no items
+  (`nsh.js` sends `uncounted` when the types hold `Files` and no item is one).
+  An Android drag whose types tell of an address alone counts as links (0).
 - Web links (`http:` and `https:`) travel in `links` (always present, empty
   when none). Every backend classifies candidate URLs through
   `nsh_core::platform::web_link(&str) -> Option<String>`, which accepts only

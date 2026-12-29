@@ -147,3 +147,5 @@ web; a relative path plays only on the web, as the page's.
 - Android plays with MediaPlayer on a TextureView, with a MediaController for `controls`. The screen stays on while a video
   plays. A video that is heard pauses when the headphones are unplugged or a Bluetooth headset disconnects; it plays again
   when `paused` changes to `false`.
+- Linux plays with GTK's media stream, and with GStreamer's `playbin3` from the first `rate` other than 1: the sound
+  keeps its pitch. That needs [a few plug-ins](../docs/linux.md) and no `controls`; otherwise the video plays at 1×.

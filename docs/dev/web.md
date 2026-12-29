@@ -1015,6 +1015,8 @@ browsers' touches into what phones report:
   nearest snap point). Phones and tablets keep the browser's own overlay scroll bars.
 - **Keys** (`keyDown` / `keyUp`), in this order: the app's shortcuts (`nsh`'s `keymap`: the mounted `MountItem::Keymap` stays in
   Rust, `nsh_key` matches a key on the spot with `Keymap::find` and `nsh_key_command` reports the binding.
+  A key that types from the layout's AltGr level is not matched (`shortcut`); Option on a Mac, which Firefox reports as
+  AltGraph, is Alt.
   Its `f64` result preserves the full `u32` ID range, including Rust shortcuts and overlay Escape, apart from
   the `-1` (unmatched) and `-2` (held repeat) sentinels. Those matches use the canonical shortcut key: the character
   typed without modifiers, else the US layout's character of their `code`; `mod` was resolved by the browser's
@@ -1277,7 +1279,8 @@ browsers' touches into what phones report:
 - **File and link drops** (`installFileDrop`, `nsh_file_drop`, `event::file_drop`): drags whose `DataTransfer.types`
   include `Files` or `text/uri-list` are accepted with `dropEffect = "copy"` over the nearest
   `onFileDrop` destination. Because browsers hide drag data until the drop, hover acceptance of `text/uri-list` is
-  provisional and `onFileDragEnter` reports only file item MIME types and no links. A drop carrying `Files` takes the
+  provisional and `onFileDragEnter` reports only file item MIME types and no links; when the types hold `Files` but no
+  item is a file (Safari lists none), it reports `uncounted`, whose `fileCount` is `null`. A drop carrying `Files` takes the
   file path and delivers files only (no links), because `DataTransfer` ties no URL to a file (an image dragged out of a
   page can offer both its `File` and URL); a drop without `Files` forwards non-comment lines of `text/uri-list` to
   Rust, where `event::file_drop` classifies them with `nsh_core::platform::web_link`. When a `text/uri-list` drop

@@ -398,6 +398,7 @@ fn file_drag_enter_reports_types_only_and_no_links() {
         panic!("drag enter always produces a FileDragEnter payload");
     };
     assert_eq!(enter_files.mime_types, ["image/png"]);
+    assert_eq!(enter_files.file_count(), Some(1));
     assert!(enter_files.links.is_empty());
     assert!(enter_files.page_position.is_none());
 
@@ -409,6 +410,18 @@ fn file_drag_enter_reports_types_only_and_no_links() {
     assert!(enter_links.mime_types.is_empty());
     assert!(enter_links.links.is_empty());
     assert!(enter_links.page_position.is_none());
+    assert_eq!(enter_links.file_count(), Some(0));
+
+    let Some((EventKind::FileDragEnter, EventPayload::FileContents(hidden))) =
+        crate::event::file_drop(
+            true,
+            &json!({ "mimeTypes": [], "files": [], "uncounted": true }),
+            Vec::new(),
+        )
+    else {
+        panic!("a drag whose files are not listed enters too");
+    };
+    assert_eq!(hidden.file_count(), None);
 }
 
 #[test]

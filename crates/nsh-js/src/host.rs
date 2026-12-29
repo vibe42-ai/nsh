@@ -1935,6 +1935,7 @@ fn payload_object<'js>(cx: &Ctx<'js>, payload: &EventPayload) -> rquickjs::Resul
             // Contents come only where there are no paths (the Web, macOS file promises).
             obj.set("files", rquickjs::Array::new(cx.clone())?)?;
             obj.set("links", rquickjs::Array::new(cx.clone())?)?;
+            obj.set("fileCount", uris.len() as f64)?;
             if let EventPayload::FileDropAt { page_position, .. } = payload {
                 obj.set("pagePosition", point_object(cx, *page_position)?)?;
             }
@@ -1957,6 +1958,11 @@ fn payload_object<'js>(cx: &Ctx<'js>, payload: &EventPayload) -> rquickjs::Resul
                 links.set(index, link.as_str())?;
             }
             obj.set("links", links)?;
+            // `null` when the platform does not count them, as declared.
+            match drop.file_count() {
+                Some(count) => obj.set("fileCount", count)?,
+                None => obj.set("fileCount", Value::new_null(cx.clone()))?,
+            }
             let files = rquickjs::Array::new(cx.clone())?;
             for (index, file) in drop.files.iter().enumerate() {
                 let entry = rquickjs::Object::new(cx.clone())?;
@@ -3625,6 +3631,13 @@ const report = (v) => text(String(v));
                 ["text/plain"]
             );
             assert_eq!(obj.get::<_, Vec<String>>("links").unwrap(), links);
+            assert_eq!(obj.get::<_, u32>("fileCount").unwrap(), 1);
+            let uncounted =
+                nsh_core::FileContents::new(Vec::new(), Vec::new(), None).with_uncounted();
+            let value =
+                payload_object(&cx, &EventPayload::FileContents(Box::new(uncounted))).unwrap();
+            let count: Value = value.as_object().unwrap().get("fileCount").unwrap();
+            assert!(count.is_null());
             let local = payload_object(&cx, &EventPayload::FileDrop(uris.clone())).unwrap();
             let none: Vec<String> = local.as_object().unwrap().get("links").unwrap();
             assert!(none.is_empty());

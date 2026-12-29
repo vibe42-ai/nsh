@@ -536,22 +536,22 @@ define_class!(
     impl ModalController {
         #[unsafe(method(preferredStatusBarStyle))]
         fn preferred_status_bar_style(&self) -> objc2_ui_kit::UIStatusBarStyle {
-            crate::system::preferred_status_bar_style()
+            crate::system::screen_of(self).status_bar_style()
         }
 
         #[unsafe(method(prefersStatusBarHidden))]
         fn prefers_status_bar_hidden(&self) -> bool {
-            crate::system::prefers_status_bar_hidden()
+            crate::system::screen_of(self).status_bar_hidden()
         }
 
         #[unsafe(method(prefersHomeIndicatorAutoHidden))]
         fn prefers_home_indicator_auto_hidden(&self) -> bool {
-            crate::system::prefers_home_indicator_auto_hidden()
+            crate::system::screen_of(self).full_screen()
         }
 
         #[unsafe(method(preferredStatusBarUpdateAnimation))]
         fn preferred_status_bar_update_animation(&self) -> objc2_ui_kit::UIStatusBarAnimation {
-            crate::system::status_bar_animation()
+            crate::system::screen_of(self).status_bar_animation()
         }
 
         #[unsafe(method(supportedInterfaceOrientations))]

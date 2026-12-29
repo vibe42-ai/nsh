@@ -17,7 +17,8 @@
 //! [`install`] makes this file the notification center's delegate before
 //! the app finishes launching, so a press that starts the app is not lost
 //! (it waits in `PRESSES` until the app listens), and banners show while
-//! the app is in front. An embedding app that has a delegate of its own keeps
+//! the app is in front. Where several engines listen (one per window), the
+//! last one to that still runs hears a press. An embedding app that has a delegate of its own keeps
 //! it: its notifications and their presses stay its own, and presses of the
 //! ones NSH showed go to that delegate.
 //!
@@ -68,8 +69,9 @@ const MARKER: &str = "nsh";
 const DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
 
 thread_local! {
-    /// The engine that listens to presses, once the app does.
-    static LISTENER: RefCell<Option<EngineControl>> = const { RefCell::new(None) };
+    /// The engines that listen to presses, once their apps do, the last one
+    /// to at the end. Those that stopped go with the next press.
+    static LISTENERS: RefCell<Vec<EngineControl>> = const { RefCell::new(Vec::new()) };
     /// Presses before the app listens.
     static PRESSES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The handler of the notifications NSH did not show
@@ -460,7 +462,11 @@ pub fn command(control: &EngineControl, command: &NotificationCommand) {
         }
         NotificationCommand::Listen => {
             install();
-            LISTENER.with(|l| *l.borrow_mut() = Some(control.clone()));
+            LISTENERS.with(|l| {
+                let mut listeners = l.borrow_mut();
+                listeners.retain(|other| !other.same_engine(control));
+                listeners.push(control.clone());
+            });
             for id in PRESSES.with(|p| std::mem::take(&mut *p.borrow_mut())) {
                 pressed(id);
             }
@@ -719,16 +725,26 @@ fn set_badge(count: u32) {
     }
 }
 
-/// Reports a press to the app, or keeps it until the app listens.
+/// Reports a press to the app's newest listener that runs, or keeps it until
+/// the app listens.
 fn pressed(id: String) {
-    let listener = LISTENER.with(|l| l.borrow().clone());
-    match listener {
-        Some(control) => control.dispatch_event(
-            ROOT_ID,
-            EventKind::Notification,
-            EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(id))]),
-        ),
-        None => PRESSES.with(|p| p.borrow_mut().push(id)),
+    let heard = LISTENERS.with(|l| {
+        let mut listeners = l.borrow_mut();
+        while let Some(control) = listeners.last() {
+            let press = PayloadValue::Str(id.clone());
+            if control.deliver_event(
+                ROOT_ID,
+                EventKind::Notification,
+                EventPayload::Map(vec![(NotificationEvent::PRESSED, press)]),
+            ) {
+                return true;
+            }
+            listeners.pop();
+        }
+        false
+    });
+    if !heard {
+        PRESSES.with(|p| p.borrow_mut().push(id));
     }
 }
 

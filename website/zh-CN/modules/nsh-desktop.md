@@ -774,6 +774,9 @@ Rust 代码 await `nsh_core::prelude` 的 `next_second_instance()`，得到带 `
 | macOS | Launch Services 对一个应用包只运行一份，再次打开时激活它，因此不报告 `secondInstance`；文件通过 `openFiles`、链接通过 `UrlScheme` 送达 |
 | iOS、Android、Web | 系统只运行一份应用；不报告 `secondInstance` |
 
+Rust 宿主用自己的参数启动自己的程序时（任务栏任务、桌面动作），用 `nsh_core::single_instance::set_launch_filter`
+接下这些启动，在应用运行之前调用：过滤函数返回 `true` 的启动，应用既收不到 `secondInstance`，也收不到 `reopen`。
+
 `nsh package` 构建的发布运行器读取这个设置；`nsh run` 仍按原样启动开发宿主。
 
 ### 登录时打开

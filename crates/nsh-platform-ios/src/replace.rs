@@ -1,7 +1,7 @@
 //! Replacing the standalone app's code while it runs ([`replace_app`]):
-//! the engine is replaced as [`crate::AppView::load`] does it (a development
-//! reload), with a picture of the old app over the window until the next
-//! one's first frame.
+//! the engine of each window is replaced as [`crate::AppView::load`] does it
+//! (a development reload), with a picture of the old app over the window until
+//! the next one's first frame.
 
 use std::{
     cell::{Cell, RefCell},
@@ -10,7 +10,7 @@ use std::{
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use nsh_engine::Bundle;
-use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject, sel};
+use objc2::{Message, msg_send, rc::Retained, runtime::AnyObject, sel};
 use objc2_ui_kit::{UIGestureRecognizerState, UIView, UIWindow};
 
 use crate::image::AssetBase;
@@ -24,19 +24,26 @@ const SETTLE_POLL_MS: u64 = 100;
 const ABANDONED_MS: u64 = 15_000;
 
 thread_local! {
-    /// The picture of the replaced app, over the standalone window.
-    static COVER: RefCell<Option<Retained<UIView>>> = const { RefCell::new(None) };
+    static COVERS: RefCell<Vec<Cover>> = const { RefCell::new(Vec::new()) };
     static SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
+/// The picture of the replaced app over a window.
+struct Cover {
+    window: Retained<UIWindow>,
+    picture: Retained<UIView>,
+    /// The replacement it was last put up for ([`ABANDONED_MS`]).
+    serial: u64,
+}
+
 /// Replaces the app [`crate::run_app`] runs with `bundle`, its assets in
-/// `asset_base`, while the process and its window stay: the running engine
-/// stops (its state is lost, its storage is flushed), and `bundle` starts
-/// as at launch. The window shows a picture of the old content until the
-/// next app's first frame.
+/// `asset_base`, while the process and its windows stay: the running engines
+/// stop (their state is lost, their storage is flushed), and `bundle` starts
+/// in each window as at launch. A window shows a picture of the old content
+/// until its next app's first frame.
 ///
-/// `on_start` runs on the main thread between the two: the old app's code
-/// no longer runs, the new one's has not begun.
+/// `on_start` runs on the main thread, once, between the two: the old app's
+/// code no longer runs in any window, the new one's has not begun.
 ///
 /// May be called from any thread; it waits (a few seconds at most) for a
 /// composition or a gesture under way to end. Verify a downloaded package
@@ -60,7 +67,7 @@ pub fn replace_app(
 /// long.
 fn settle(since: Instant, f: impl FnOnce() + Send + 'static) {
     let waited = since.elapsed().as_millis() as u64;
-    if waited < SETTLE_MS && crate::app::window().is_some_and(|window| busy(&window)) {
+    if waited < SETTLE_MS && crate::app::windows().iter().any(|window| busy(window)) {
         after(SETTLE_POLL_MS, move || settle(since, f));
     } else {
         f();
@@ -107,29 +114,44 @@ fn composes(view: &UIView) -> bool {
 /// Puts a picture of `window` over it, unless one is there: the app under
 /// it has shown nothing yet.
 pub(crate) fn cover(window: &UIWindow) {
-    COVER.with_borrow_mut(|cover| {
-        if cover.is_none()
-            && let Some(picture) = window.snapshotViewAfterScreenUpdates(false)
-        {
-            picture.setFrame(window.bounds());
-            window.addSubview(&picture);
-            *cover = Some(picture);
-        }
-    });
     let serial = SERIAL.get() + 1;
     SERIAL.set(serial);
-    after(ABANDONED_MS, move || {
-        if SERIAL.get() == serial {
-            uncover();
+    COVERS.with_borrow_mut(|covers| {
+        if let Some(cover) = covers.iter_mut().find(|cover| *cover.window == *window) {
+            cover.serial = serial;
+        } else if let Some(picture) = window.snapshotViewAfterScreenUpdates(false) {
+            picture.setFrame(window.bounds());
+            window.addSubview(&picture);
+            covers.push(Cover {
+                window: window.retain(),
+                picture,
+                serial,
+            });
         }
     });
+    after(ABANDONED_MS, move || remove(|cover| cover.serial == serial));
 }
 
-/// The app's first frame is mounted: in the same transaction, the picture
-/// goes.
-pub(crate) fn uncover() {
-    if let Some(cover) = COVER.with_borrow_mut(Option::take) {
-        debug_assert!(MainThreadMarker::new().is_some());
-        cover.removeFromSuperview();
+/// The first frame of the app of surface `view` is mounted: in the same
+/// transaction, the picture over its window goes.
+pub(crate) fn uncover(view: &UIView) {
+    if COVERS.with_borrow(Vec::is_empty) {
+        return;
+    }
+    if let Some(window) = crate::app::window_of(view) {
+        uncover_window(&window);
+    }
+}
+
+/// Takes the picture over `window` off, if there is one.
+pub(crate) fn uncover_window(window: &UIWindow) {
+    remove(|cover| *cover.window == *window);
+}
+
+fn remove(gone: impl Fn(&Cover) -> bool) {
+    let removed: Vec<Cover> =
+        COVERS.with_borrow_mut(|covers| covers.extract_if(.., |cover| gone(cover)).collect());
+    for cover in removed {
+        cover.picture.removeFromSuperview();
     }
 }

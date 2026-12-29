@@ -118,6 +118,7 @@ mod video;
 mod view;
 mod visual;
 mod web;
+pub mod windows;
 mod zoom;
 
 pub use nsh_engine::{Bundle, ByteSize, CacheLocation, CacheOptions, CachePolicy, Root};

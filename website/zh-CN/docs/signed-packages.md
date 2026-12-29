@@ -377,8 +377,11 @@ replace_app(bundle, Some(AssetBase::Directory(package.assets)), || {
 - 如果正在进行文字组字、按压或手势，最多会等三秒。
 - 包运行失败时会通知它的 `trial`；这时用要退回的包再次调用 `replace_app`。
 
+在 iPad 和 Android 上，应用有多个窗口时每个窗口各有一个引擎：所有窗口的旧代码都停下后，新代码再在各窗口里启动，闭包在两者之间只调用一次。
+
 在 Android 上，资源是一个目录（`None` 表示 APK 自带的资源），`loadAssetBundle` 启动时运行什么由
-`nsh_platform_android::set_launch` 决定。
+`nsh_platform_android::set_launch` 决定。每个视图都会询问一次；`nsh_platform_android::running_apps()` 是已经在运行这个应用的
+视图数，启动时为 0。
 
 完整 API：[GPUI](./gpui.md#嵌入-gpui-应用)、[嵌入 iOS 应用](./ios.md)、
 [嵌入 Android 应用](./android.md)。

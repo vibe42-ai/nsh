@@ -818,10 +818,15 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> glib::ExitCode {
             let cwd = cwd
                 .map(|cwd| cwd.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let launch = nsh_core::single_instance::SecondInstance::new(args, cwd);
+            // The host's own launch: the app hears nothing of it.
+            if nsh_core::single_instance::taken_by_host(&launch) {
+                return gtk::glib::ExitCode::SUCCESS;
+            }
             view.surface.event(
                 nsh_core::ROOT_ID,
                 nsh_core::EventKind::SecondInstance,
-                nsh_core::single_instance::SecondInstance::new(args, cwd).to_payload(),
+                launch.to_payload(),
             );
             for url in urls {
                 view.open_url(&url);
@@ -1184,8 +1189,13 @@ fn data_dirs_to_fill(
 }
 
 /// GNOME's window shortcuts: Ctrl+W closes the window, Ctrl+Q quits, F11
-/// toggles full screen. Accelerators also match the keys of the layout's
+/// toggles full screen. Their triggers also match the keys of the layout's
 /// Latin group, so they work under Cyrillic or Greek layouts too.
+///
+/// Shortcuts of the window in the bubble phase rather than application
+/// accelerators: those run before everything, and the app may bind Ctrl+W
+/// itself (`nsh/keymap`, e.g. to close a tab), and a focused view that takes
+/// every key (a remote screen, a shortcut recorder) may take each of them.
 fn install_shortcuts(
     app: &gtk::Application,
     window: &gtk::ApplicationWindow,
@@ -1204,10 +1214,7 @@ fn install_shortcuts(
         }
     });
     app.add_action(&quit);
-    app.set_accels_for_action("app.quit", &["<Control>q"]);
-    // GtkWindow's own action. Not an application accelerator: those run
-    // before everything, and an app may bind Ctrl+W itself (`nsh/keymap`,
-    // e.g. to close a tab); this one comes last.
+    crate::window::quit_shortcut(window.upcast_ref());
     crate::window::close_shortcut(window.upcast_ref());
     crate::window::fullscreen_action(window.upcast_ref());
 }

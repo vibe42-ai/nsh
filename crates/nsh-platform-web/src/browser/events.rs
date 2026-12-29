@@ -210,6 +210,7 @@ pub(super) fn payload(host: &Bindings, payload: &EventPayload) -> Result<Value, 
             ("mimeTypes", strings(&file_mime_types(uris))?),
             ("files", Value::array(Vec::new())?),
             ("links", Value::array(Vec::new())?),
+            ("fileCount", number(uris.len() as f64)),
         ])?,
         EventPayload::FileDropAt {
             uris,
@@ -219,6 +220,7 @@ pub(super) fn payload(host: &Bindings, payload: &EventPayload) -> Result<Value, 
             ("mimeTypes", strings(&file_mime_types(uris))?),
             ("files", Value::array(Vec::new())?),
             ("links", Value::array(Vec::new())?),
+            ("fileCount", number(uris.len() as f64)),
             ("pagePosition", point(*page_position)?),
         ])?,
         // `PickedFile`s: each read one's `File` shares the dropped bytes.
@@ -252,6 +254,12 @@ pub(super) fn payload(host: &Bindings, payload: &EventPayload) -> Result<Value, 
                 ("mimeTypes", strings(&mime_types)?),
                 ("files", Value::array(files)?),
                 ("links", strings(&drop.links)?),
+                (
+                    "fileCount",
+                    // `null`, as `PayloadValue::Null`.
+                    drop.file_count()
+                        .map_or(Value(1), |count| number(f64::from(count))),
+                ),
             ])?;
             if let Some(at) = drop.page_position {
                 out.set("pagePosition", &point(at)?)?;

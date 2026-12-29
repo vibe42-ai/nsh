@@ -309,7 +309,10 @@ is consumed silently.
 Keys are matched by virtual key code (letters and digits on every layout, punctuation by the US `VK_OEM_*` keys); a
 focused text field counts as editing (`when`). The Menu key (`VK_APPS`) is matched as `shift+f10`
 (`Keystroke::from_menu_key`), also when a native component asks for it (`ComponentContext::shortcut`); a capture rule
-still knows it as itself. `DefWindowProc` turns that key's release into a `WM_CONTEXTMENU`, which the window answers
+still knows it as itself. A key that types with AltGr (Ctrl and the right Alt, `keyboard::alt_graph`) is text and
+matches no binding, whoever asks: AltGr+Q types `@` on a German layout though `ctrl+alt+q` is bound.
+`ComponentContext::reserved_key` says which keys no binding can have (`Keystroke::reserved`), for a component that
+takes all the others. `DefWindowProc` turns that key's release into a `WM_CONTEXTMENU`, which the window answers
 itself after a binding took the press, as after a press that opened a context menu
 (`input::keyboard_context_menu_opened`). With feature `dev`, Ctrl+R is never matched (the dev host reloads).
 A focused secure text field (`secureTextEntry`, NSH's windowless RichEdit; hosted child `HWND`s receive their

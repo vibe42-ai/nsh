@@ -3346,6 +3346,8 @@ A binding made inside a `<Window>` is window-scoped: it fires only while that wi
 
 Shortcuts work on macOS, Windows, Linux and in browsers (the browser's own keys, such as Ctrl+T or Cmd+W, never reach the page), and on iOS and Android with a hardware keyboard: an iPad's, a Mac's running an iPad app, a tablet's or a Chromebook's, the simulator's and the emulator's. The same code runs everywhere; without a keyboard, no key fires the bindings.
 
+A character typed with AltGr (right Alt on the layouts that have it) is text and fires no binding: AltGr+Q types `@` on a German keyboard, also when `ctrl+alt+q` is bound.
+
 ### Actions and the JSON keymap
 
 An **action** is a named command, `namespace::Name` (`editor::Rename`, `menu::SelectNext`). The keymap maps keystrokes to actions, and the code that does the work handles the action, not the key. Users and apps can then change a key without touching that code.

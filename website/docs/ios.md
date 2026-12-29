@@ -466,6 +466,45 @@ app.onOpenURL = { url in
 }
 ```
 
+## Several windows
+
+An app run with `run_app` can have several windows on an iPad. Set two keys in its Info.plist:
+
+```xml
+<key>UIApplicationSupportsMultipleScenes</key>
+<true/>
+<key>NSUserActivityTypes</key>
+<array><string>nsh.window</string></array>
+```
+
+The user then opens windows from the system, and Rust code with `nsh_platform_ios::windows`, on the main thread:
+
+| Function | |
+|---|---|
+| `open(key)` | Opens a window named `key`, or brings the one with that key to the front. `false` where the app has one window only, as on an iPhone. |
+| `focus(key)`, `close(key)` | Brings the window to the front, or closes it for good. `false` when there is none. |
+| `keys()` | The keys of the app's windows, those the system took out of memory included. |
+
+Each window runs an engine of its own, so the windows share no JS state. The app reads the key of its window as
+`host.params.window` (`nsh/host`); a window the user opened gets a new one. The key stays the same when the system brings
+a window back and after the app is launched again, so it can name what the window shows.
+
+```rust
+use std::sync::Arc;
+use nsh_platform_ios::{AppOptions, AppSource, run_app};
+
+let options = AppOptions {
+    // What a further window runs; without it, what the first one does.
+    next_window: Some(Arc::new(|| load_bundle())),
+    // A window is gone for good, or one asked for did not open.
+    window_closed: Some(Arc::new(|key| forget_window(&key))),
+    ..AppOptions::default()
+};
+run_app(AppSource::Bundle(bundle), options);
+```
+
+Links reach the window whose scene the system gave them to, and a pressed notification the window that listened last.
+
 ## Presenting from Rust
 
 Rust code that shows a system view controller (the camera, a share sheet) presents it over the surface whose code

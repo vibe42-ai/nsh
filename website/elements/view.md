@@ -180,7 +180,7 @@ view()
 | `onMouseUp` | `.on_mouse_up` | `MouseEvent` | A mouse button was released over the view (or a view inside it): `button`, `position`, `pagePosition` and `modifiers`; desktops, the terminal and the web, never iOS or Android. A release outside the view is not reported (no pointer capture). |
 | `onAuxClick` | `.on_aux_click` | `AuxClickEvent` | A non-primary mouse button was pressed and released within 10 points without an existing action taking either transition: `button` (with `nativeButton` when `"other"`), `position`, `pagePosition` and `modifiers`; dispatched after `onMouseUp` from the nearest live shared ancestor ([auxiliary clicks](./index.md#auxiliary-clicks)). Desktops, the terminal and the web, never iOS or Android. |
 | `onContextMenu` | `.on_context_menu` | `ContextMenuEvent` | A context menu was asked for over the view: the secondary button, the keyboard in the browser or a screen reader on macOS and Windows ([context menus](./index.md#context-menus)). |
-| `onFileDragEnter` | `.on_file_drag_enter` | `{ uris: string[], mimeTypes: string[], links: string[] }` (`FileDragEvent`) | A drag of local files or web links entered the active destination with its offered files, types and links. |
+| `onFileDragEnter` | `.on_file_drag_enter` | `{ uris: string[], mimeTypes: string[], links: string[], fileCount: number \| null }` (`FileDragEvent`) | A drag of local files or web links entered the active destination with its offered files, types, links and number of files. |
 | `onFileDragLeave` | `.on_file_drag_leave` | none | A drag of local files or web links left the active destination. |
 | `onFileDrop` | `.on_file_drop` | `{ uris: string[], mimeTypes: string[], links: string[], pagePosition? }` (`FileDropEvent`) | Local files, directories or web links were dropped on the destination (desktops, iOS, Android and the Web). |
 | `onTextDrop` | `.on_text_drop` | `{ text: string, html: string, pagePosition }` (`TextDrop`) | Text dragged from another app or view was dropped on the view (desktops, iOS, Android and the Web; [dropped text](#dropped-text)). |
@@ -213,6 +213,11 @@ again at drop time. AppKit resolves Finder file references to path URLs. GTK rep
 file-list preload finishes, including when the pointer stays still, and ignores completion after leave or reset.
 Moving between destinations reports leave then entry with the same offered list. `onFileDragLeave` clears the
 preview. Rust entry handlers receive `&FileDragEvent`; existing `||`, `|_: &()|` and `Listener<()>` handlers work too.
+
+`onFileDragEnter` also gives `fileCount` (Rust: `file_count`), the number of files the drag offers on every platform,
+whichever field describes them. Links are not counted: it is `0` for a drag of links alone. It is `null` (`None` in
+Rust) when the system tells before the drop only that the drag has files, as Android and Safari do: say that files can
+be dropped, without a number.
 
 On AppKit, a drag that carries no file URLs but promises files, such as an image dragged out of a page in Safari or
 Chrome or an attachment from Mail, is taken as well. Its files are only written once dropped, so `onFileDragEnter`

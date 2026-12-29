@@ -212,6 +212,28 @@ impl ComponentContext {
         self.focus_beside(true);
     }
 
+    /// Whether one of the app's shortcuts (`nsh`'s `keymap`) takes key-down
+    /// `event`: the component then leaves the key alone. The window's keys
+    /// go through the shortcuts before any view gets them, so only a
+    /// component that takes keys earlier (in a local event monitor of its
+    /// own) has to ask. An event is matched once, whoever sees it first: a
+    /// shortcut never fires twice. On the main thread only: false elsewhere,
+    /// and for any other event.
+    pub fn shortcut(&self, event: &NSEvent) -> bool {
+        event.r#type() == NSEventType::KeyDown
+            && Surface::with_key(self.surface)
+                .is_some_and(|surface| crate::keyboard::shortcut(&surface, event))
+    }
+
+    /// Whether the system keeps key `event`'s keystroke for itself (Cmd+Q,
+    /// Cmd+H, Option+Cmd+H, Cmd+M, Control+Cmd+F), which no shortcut can
+    /// bind: a component that takes every key passes such a one on to AppKit,
+    /// whose menus act on it. False for an event that is no key's.
+    pub fn reserved_key(&self, event: &NSEvent) -> bool {
+        matches!(event.r#type(), NSEventType::KeyDown | NSEventType::KeyUp)
+            && crate::keymap::reserved(event)
+    }
+
     /// On the main queue's next turn: the component may call from any
     /// thread, and from its own callbacks.
     fn focus_beside(&self, backward: bool) {

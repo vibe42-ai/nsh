@@ -56,6 +56,10 @@ pub(crate) struct KeymapState {
     /// Bumped by every press and release: a repeat timer of an older
     /// generation stops.
     generation: Cell<u64>,
+    /// The presses a native component asked about last ([`component_began`]),
+    /// by HID usage and time: those it passes up the responder chain are
+    /// matched once.
+    asked: RefCell<Vec<(isize, f64)>>,
 }
 
 impl KeymapState {
@@ -444,6 +448,31 @@ pub(crate) fn input_ended(view: &UIView, presses: &NSSet<UIPress>) -> bool {
     crate::input::target_of(view).is_some_and(|target| ended(&target, presses))
 }
 
+/// `presses`' keys by HID usage, each with the time it went down.
+fn marks(presses: &NSSet<UIPress>, mtm: MainThreadMarker) -> Vec<(isize, f64)> {
+    presses
+        .iter()
+        .filter_map(|press| Some((code(&*press.key(mtm)?), press.timestamp())))
+        .collect()
+}
+
+/// `pressesBegan:withEvent:` of a native component's own responder, which
+/// asks before it uses the keys (`ComponentContext::shortcut_began`): whether
+/// the table consumed `presses`.
+pub(crate) fn component_began(target: &EventTarget, presses: &NSSet<UIPress>) -> bool {
+    let mtm = MainThreadMarker::from(target);
+    *target.keymap().asked.borrow_mut() = marks(presses, mtm);
+    began(target, presses, true, false)
+}
+
+/// Whether one of `presses` is a keystroke the system keeps
+/// ([`Keystroke::reserved`]).
+pub(crate) fn reserved(presses: &NSSet<UIPress>, mtm: MainThreadMarker) -> bool {
+    keys(presses, mtm).iter().any(|key| {
+        keystroke(key).is_some_and(|stroke| stroke.reserved(nsh_core::platform::Os::Ios).is_some())
+    })
+}
+
 /// `pressesBegan:withEvent:` of the surface's root view, which gets the
 /// presses no responder inside it handled: whether the table consumed
 /// them. The app's text inputs and focusable views matched theirs already;
@@ -453,6 +482,12 @@ pub(crate) fn root_began(target: &EventTarget, presses: &NSSet<UIPress>) -> bool
     use objc2::ProtocolType;
 
     let mtm = MainThreadMarker::from(target);
+    // A native component asked for these and passes on what no binding took.
+    let marks = marks(presses, mtm);
+    let asked = target.keymap().asked.take();
+    if !marks.is_empty() && marks.iter().all(|mark| asked.contains(mark)) {
+        return false;
+    }
     keyboard_input(target, presses, mtm);
     let responder = presses.iter().find_map(|press| press.responder(mtm));
     let editing = match responder.as_deref() {

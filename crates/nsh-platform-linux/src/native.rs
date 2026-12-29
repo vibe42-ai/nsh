@@ -9,8 +9,13 @@
 //! - **Videos** play through GTK's media support (`gtk::MediaFile`, which
 //!   GTK backs with GStreamer): a `gtk::Picture` showing the stream, or a
 //!   `gtk::Video` with GTK's playback controls when `controls` is set.
-//!   GTK streams have no playback rate, so `rate` is ignored (warned once);
-//!   a looping stream starts over without ending, so `onEnd` only comes
+//!   GTK streams have no playback rate: the first `rate` other than 1 hands
+//!   the video, where it is, to a GStreamer pipeline of NSH's own
+//!   (`gst_player`), which plays it from then on, back at 1 too. That needs
+//!   the feature `sound`, `gtk4paintablesink`, `scaletempo` and, without a
+//!   picture, `fakevideosink`; with one missing, and with `controls`, which
+//!   take GTK's stream, the video plays at 1× (warned once).
+//!   A looping video starts over without ending, so `onEnd` only comes
 //!   for videos that do not loop.
 //!   A stream GStreamer cannot play (no plug-in for its container or
 //!   codec) reports `onError` (logged once, with a hint) and stops; it
@@ -50,6 +55,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{image::AssetBase, surface::Surface, view::NshView};
 
+// Without GStreamer of our own (the feature `sound`), a stand-in that opens
+// nothing.
+#[cfg_attr(not(feature = "sound"), path = "native/gst_player_off.rs")]
+mod gst_player;
+use gst_player::RatePlayer;
 #[cfg(feature = "webview")]
 mod web;
 #[cfg(feature = "webview")]
@@ -959,6 +969,14 @@ fn locate(source: &str, base: Option<&AssetBase>) -> Option<Location> {
     }
 }
 
+/// The file a video plays; `None` for an asset with nowhere to look for it.
+fn file(source: &str, base: Option<&AssetBase>) -> Option<gio::File> {
+    Some(match locate(source, base)? {
+        Location::Uri(uri) => gio::File::for_uri(&uri),
+        Location::Path(path) => gio::File::for_path(path),
+    })
+}
+
 /// Sends a control's events to JS, when JS listens to them.
 #[derive(Clone)]
 struct Emitter {
@@ -988,7 +1006,11 @@ impl Emitter {
 /// What a video reported so far.
 #[derive(Default)]
 struct Status {
+    /// The player is ready: what was asked of it before is done then. Again
+    /// for the player a new rate opens.
     loaded: Cell<bool>,
+    /// The app heard the load of this source.
+    reported: Cell<bool>,
     failed: Cell<bool>,
     buffering: Cell<bool>,
     /// Playing was asked for (applied again once the stream is prepared).
@@ -1018,14 +1040,150 @@ struct VideoHost {
     media: Option<gtk::Widget>,
     /// The image shown until the first frame.
     poster: Option<gtk::Picture>,
-    stream: Option<gtk::MediaFile>,
+    player: Rc<RefCell<Option<Player>>>,
+    /// No player at another speed opened for this source: it plays at 1×.
+    one_speed: bool,
     status: Rc<Status>,
     /// The props applied (`None` before the first).
     props: Option<VideoProps>,
     /// Reports `onProgress`.
     progress: Option<glib::SourceId>,
-    /// The stream's signal handlers, disconnected when it closes.
+}
+
+/// What plays a video.
+enum Player {
+    /// GTK's stream, at the video's own speed.
+    Gtk(GtkPlayer),
+    /// A pipeline of our own, at any.
+    Rate(Rc<RatePlayer>),
+}
+
+impl Player {
+    fn paintable(&self) -> Option<gtk::gdk::Paintable> {
+        match self {
+            Player::Gtk(player) => Some(player.stream.clone().upcast()),
+            Player::Rate(player) => player.paintable().cloned(),
+        }
+    }
+
+    /// Whether playing is asked of it and it has not ended.
+    fn is_playing(&self) -> bool {
+        match self {
+            Player::Gtk(player) => player.stream.is_playing(),
+            Player::Rate(player) => player.is_playing(),
+        }
+    }
+
+    fn is_ended(&self) -> bool {
+        match self {
+            Player::Gtk(player) => player.stream.is_ended(),
+            Player::Rate(player) => player.is_ended(),
+        }
+    }
+
+    fn set_playing(&self, playing: bool) {
+        match self {
+            Player::Gtk(player) => player.stream.set_playing(playing),
+            Player::Rate(player) => player.set_playing(playing),
+        }
+    }
+
+    fn set_audio(&self, p: &VideoProps) {
+        let volume = f64::from(p.volume.clamp(0.0, 1.0));
+        match self {
+            Player::Gtk(player) => {
+                player.stream.set_muted(p.muted);
+                player.stream.set_volume(volume);
+                player.stream.set_loop(p.repeat);
+            }
+            Player::Rate(player) => player.set_audio(p.muted, volume, p.repeat),
+        }
+    }
+
+    /// Goes to `time` (microseconds). Whether it can.
+    fn seek(&self, time: i64) -> bool {
+        match self {
+            Player::Gtk(player) if player.stream.is_seekable() => player.stream.seek(time),
+            Player::Gtk(_) => return false,
+            Player::Rate(player) => player.seek(time),
+        }
+        true
+    }
+
+    /// Where it is, in microseconds.
+    fn timestamp(&self) -> i64 {
+        match self {
+            Player::Gtk(player) => player.stream.timestamp(),
+            Player::Rate(player) => player.timestamp(),
+        }
+    }
+
+    /// How long it is, in microseconds; 0 when unknown.
+    fn duration(&self) -> i64 {
+        match self {
+            Player::Gtk(player) => player.stream.duration(),
+            Player::Rate(player) => player.duration(),
+        }
+    }
+}
+
+/// A GTK media stream and its signal handlers.
+struct GtkPlayer {
+    stream: gtk::MediaFile,
     handlers: Vec<glib::SignalHandlerId>,
+}
+
+impl GtkPlayer {
+    /// Stops hearing the stream: another player reports from now on.
+    fn disconnect(&mut self) {
+        for handler in self.handlers.drain(..) {
+            self.stream.disconnect(handler);
+        }
+    }
+}
+
+/// Stops and drops the stream, or keeps it paused where dropping it would
+/// stop the window drawing.
+impl Drop for GtkPlayer {
+    fn drop(&mut self) {
+        self.stream.set_playing(false);
+        self.disconnect();
+        if closing_ends_gtk_egl() {
+            std::mem::forget(self.stream.clone());
+        } else {
+            self.stream.clear();
+        }
+    }
+}
+
+/// The stream a [`RatePlayer`] takes over from, and the picture showing it.
+type Replaced = Rc<RefCell<Option<(GtkPlayer, Option<gtk::Picture>)>>>;
+
+/// What a [`RatePlayer`] opens.
+#[cfg_attr(not(feature = "sound"), allow(dead_code))]
+struct RateOptions<'a> {
+    uri: &'a str,
+    /// Whether it may have a picture: `false` for what is known to be sound
+    /// alone.
+    video: bool,
+    rate: f64,
+    /// Where it starts, in microseconds.
+    position: i64,
+    /// It played to its end there: playing starts over.
+    ended: bool,
+}
+
+/// What a [`RatePlayer`] tells its video.
+#[cfg_attr(not(feature = "sound"), allow(dead_code))]
+enum RateEvent {
+    /// It is ready and its picture is there. Once.
+    Shown,
+    /// Whether it waits for data, once shown.
+    Buffering(bool),
+    /// It played to its end, and does not loop.
+    Ended,
+    /// It cannot play (GStreamer's message), and does nothing any more.
+    Failed(String),
 }
 
 /// Whether freeing a stream that has made its video sink would end GTK's own
@@ -1057,11 +1215,11 @@ impl VideoHost {
             widget: None,
             media: None,
             poster: None,
-            stream: None,
+            player: Rc::default(),
+            one_speed: false,
             status: Rc::default(),
             props: None,
             progress: None,
-            handlers: Vec::new(),
         }
     }
 
@@ -1077,34 +1235,40 @@ impl VideoHost {
         let old = old.unwrap_or_default();
         let reopened = first || p.source != old.source;
         if reopened {
-            self.open(p.source.as_deref(), base);
+            self.open(p, base);
+        } else if p.controls && self.at_any_rate() {
+            // GTK's controls take GTK's stream.
+            self.play_with_gtk(p, base);
         }
         if reopened || p.controls != old.controls {
             self.show(view, p.controls);
+        }
+        if !reopened && self.wants_rate(p) && !self.at_any_rate() && !self.status.failed.get() {
+            self.play_at_rate(p, base);
         }
         if reopened || p.poster != old.poster {
             self.clear_poster();
             self.load_poster(surface, p.poster.as_deref(), p.resize_mode);
         }
-        if p.rate != 1.0 {
-            static WARNED: AtomicBool = AtomicBool::new(false);
-            if !WARNED.swap(true, Ordering::Relaxed) {
-                log::warn!(target: "js", "Video `rate` is not supported on Linux: it plays at 1×");
-            }
+        if p.rate != 1.0 && p.controls {
+            warn_one_speed("GTK's playback controls have no other");
         }
-        if let Some(stream) = &self.stream {
-            stream.set_muted(p.muted);
-            stream.set_volume(p.volume.clamp(0.0, 1.0) as f64);
-            stream.set_loop(p.repeat);
+        if let Some(player) = &*self.player.borrow() {
+            player.set_audio(p);
+            if let Player::Rate(player) = player {
+                player.set_rate(rate_of(p));
+            }
             // `paused` is acted on when it changes (or for a new source): a
             // stream that ended, or that `gtk::Video`'s controls paused,
             // stays so when another prop (the volume, say) changes.
             if reopened || p.paused != old.paused {
                 self.status.playing.set(!p.paused);
-                stream.set_playing(!p.paused && !self.status.failed.get());
+                player.set_playing(!p.paused && !self.status.failed.get());
             }
-            let waiting = !p.paused && !self.status.loaded.get() && !self.status.failed.get();
-            self.status.set_buffering(&self.emitter, waiting);
+            if !self.status.reported.get() {
+                let waiting = !p.paused && !self.status.failed.get();
+                self.status.set_buffering(&self.emitter, waiting);
+            }
         }
         if let Some(media) = &self.media {
             if let Some(picture) = media.downcast_ref::<gtk::Picture>() {
@@ -1124,81 +1288,203 @@ impl VideoHost {
         self.props = Some(p.clone());
     }
 
-    /// Opens `source` (or nothing).
-    fn open(&mut self, source: Option<&str>, base: Option<&AssetBase>) {
+    /// Whether `p` asks for another speed than GTK's streams have, and a
+    /// player may give it.
+    fn wants_rate(&self, p: &VideoProps) -> bool {
+        p.rate != 1.0 && !p.controls && !self.one_speed
+    }
+
+    /// Whether a [`RatePlayer`] plays it.
+    fn at_any_rate(&self) -> bool {
+        matches!(&*self.player.borrow(), Some(Player::Rate(_)))
+    }
+
+    /// Opens `p`'s source (or nothing).
+    fn open(&mut self, p: &VideoProps, base: Option<&AssetBase>) {
         self.close();
         self.status = Rc::default();
-        let Some(source) = source else { return };
-        let file = match locate(source, base) {
-            Some(Location::Uri(uri)) => gio::File::for_uri(&uri),
-            Some(Location::Path(path)) => gio::File::for_path(path),
-            None => {
-                self.status.failed.set(true);
-                let message = format!("{source}: no asset directory to resolve it from");
-                self.emitter.emit(EventKind::Error, || error(message));
-                return;
-            }
+        self.one_speed = false;
+        let Some(source) = p.source.as_deref() else {
+            return;
         };
-        let stream = gtk::MediaFile::for_file(&file);
+        let Some(file) = file(source, base) else {
+            self.status.failed.set(true);
+            let message = format!("{source}: no asset directory to resolve it from");
+            self.emitter.emit(EventKind::Error, || error(message));
+            return;
+        };
         self.emitter
             .emit(EventKind::LoadStart, || EventPayload::None);
+        let mut player = None;
+        if self.wants_rate(p) {
+            let options = RateOptions {
+                uri: &file.uri(),
+                video: true,
+                rate: rate_of(p),
+                position: 0,
+                ended: false,
+            };
+            player = self.open_at_rate(options, source, None);
+        }
+        let player = player.unwrap_or_else(|| self.open_with_gtk(&file, source));
+        *self.player.borrow_mut() = Some(player);
+    }
+
+    /// Hands what GTK's stream plays to a [`RatePlayer`], from where it is
+    /// and playing or paused as it is. The stream's picture stays until the
+    /// player has its own.
+    fn play_at_rate(&mut self, p: &VideoProps, base: Option<&AssetBase>) {
+        let Some(source) = p.source.as_deref() else {
+            return;
+        };
+        let Some(file) = file(source, base) else {
+            return;
+        };
+        let Some(Player::Gtk(old)) = self.player.take() else {
+            return;
+        };
+        let loaded = self.status.loaded.get();
+        let (playing, ended) = (old.stream.is_playing(), old.stream.is_ended());
+        let mut position = if loaded { old.stream.timestamp() } else { 0 };
+        if ended {
+            // There is no frame at the very end.
+            position -= 100_000;
+        }
+        old.stream.set_playing(false);
+        let options = RateOptions {
+            uri: &file.uri(),
+            video: !loaded || old.stream.has_video(),
+            rate: rate_of(p),
+            position,
+            ended,
+        };
+        let picture = self
+            .media
+            .as_ref()
+            .and_then(|media| media.downcast_ref::<gtk::Picture>())
+            .cloned();
+        let old = Rc::new(RefCell::new(Some((old, picture))));
+        let player = match self.open_at_rate(options, source, Some(old.clone())) {
+            Some(player) => {
+                if let Some((old, _)) = &mut *old.borrow_mut() {
+                    old.disconnect();
+                }
+                self.status.loaded.set(false);
+                player.set_playing(playing);
+                player
+            }
+            None => {
+                let Some((old, _)) = old.take() else { return };
+                old.stream.set_playing(playing);
+                Player::Gtk(old)
+            }
+        };
+        *self.player.borrow_mut() = Some(player);
+    }
+
+    /// Hands what a [`RatePlayer`] plays back to a stream of GTK's, for its
+    /// controls.
+    fn play_with_gtk(&mut self, p: &VideoProps, base: Option<&AssetBase>) {
+        let Some(source) = p.source.as_deref() else {
+            return;
+        };
+        let Some(file) = file(source, base) else {
+            return;
+        };
+        let Some(old) = self.player.take() else {
+            return;
+        };
+        if old.is_ended() {
+            // It stays there: the controls start it over.
+            self.status.playing.set(false);
+        }
+        self.status.loaded.set(false);
+        if self.status.seek_to.get().is_none() {
+            let position = old.timestamp() as f64 / 1e6;
+            self.status.seek_to.set(Some(position));
+        }
+        drop(old);
+        let player = self.open_with_gtk(&file, source);
+        player.set_playing(self.status.playing.get() && !self.status.failed.get());
+        *self.player.borrow_mut() = Some(player);
+    }
+
+    /// Opens a player at `options`' rate, which takes over from `old` once it
+    /// shows; `None` where there can be none: the video plays at 1×.
+    fn open_at_rate(
+        &mut self,
+        options: RateOptions<'_>,
+        source: &str,
+        old: Option<Replaced>,
+    ) -> Option<Player> {
         let (emitter, status) = (self.emitter.clone(), self.status.clone());
-        self.handlers
+        let name = source.to_owned();
+        let opened = RatePlayer::open(options, move |player, event| match event {
+            RateEvent::Shown => {
+                let old = old.as_ref().and_then(|old| old.take());
+                if let Some((_, Some(picture))) = &old {
+                    picture.set_paintable(player.paintable());
+                }
+                drop(old);
+                shown(player, &emitter, &status);
+            }
+            RateEvent::Buffering(buffering) => status.set_buffering(&emitter, buffering),
+            RateEvent::Ended => emitter.emit(EventKind::End, || EventPayload::None),
+            RateEvent::Failed(message) => failed(&name, &message, &emitter, &status),
+        });
+        match opened {
+            Ok(player) => Some(Player::Rate(player)),
+            Err(reason) => {
+                self.one_speed = true;
+                warn_one_speed(&reason);
+                None
+            }
+        }
+    }
+
+    /// Opens `file`, named `source` by the app, as a stream of GTK's.
+    fn open_with_gtk(&self, file: &gio::File, source: &str) -> Player {
+        let stream = gtk::MediaFile::for_file(file);
+        let mut handlers = Vec::new();
+        let (emitter, status) = (self.emitter.clone(), self.status.clone());
+        handlers
             .push(stream.connect_prepared_notify(move |stream| loaded(stream, &emitter, &status)));
         // The picture's size is known with the first frame, which may come
         // after `prepared`.
         let (emitter, status) = (self.emitter.clone(), self.status.clone());
-        self.handlers
-            .push(stream.connect_invalidate_size(move |stream| {
-                if let Some(stream) = stream.downcast_ref::<gtk::MediaFile>() {
-                    loaded(stream, &emitter, &status);
-                }
-            }));
+        handlers.push(stream.connect_invalidate_size(move |stream| {
+            if let Some(stream) = stream.downcast_ref::<gtk::MediaFile>() {
+                loaded(stream, &emitter, &status);
+            }
+        }));
         let emitter = self.emitter.clone();
-        self.handlers
-            .push(stream.connect_ended_notify(move |stream| {
-                if stream.is_ended() {
-                    emitter.emit(EventKind::End, || EventPayload::None);
-                }
-            }));
+        handlers.push(stream.connect_ended_notify(move |stream| {
+            if stream.is_ended() {
+                emitter.emit(EventKind::End, || EventPayload::None);
+            }
+        }));
         let (emitter, status) = (self.emitter.clone(), self.status.clone());
         let name = source.to_owned();
-        self.handlers
-            .push(stream.connect_error_notify(move |stream| {
-                let Some(err) = stream.error() else { return };
-                if status.failed.replace(true) {
-                    return;
-                }
-                // Nothing plays: no progress, and the app hears it stopped.
-                stream.set_playing(false);
-                let message = media_error(err.message());
-                log::warn!(target: "js", "video {name}: {message}");
-                status.set_buffering(&emitter, false);
-                emitter.emit(EventKind::Error, || error(message));
-            }));
-        self.stream = Some(stream);
+        handlers.push(stream.connect_error_notify(move |stream| {
+            let Some(err) = stream.error() else { return };
+            if status.failed.get() {
+                return;
+            }
+            // Nothing plays: no progress, and the app hears it stopped.
+            stream.set_playing(false);
+            failed(&name, err.message(), &emitter, &status);
+        }));
+        Player::Gtk(GtkPlayer { stream, handlers })
     }
 
-    /// Stops and drops the stream, or keeps it paused where dropping it would
-    /// stop the window drawing.
+    /// Stops and drops the player.
     fn close(&mut self) {
         self.clear_poster();
-        let handlers = std::mem::take(&mut self.handlers);
-        let Some(stream) = self.stream.take() else {
-            return;
-        };
-        stream.set_playing(false);
-        for handler in handlers {
-            stream.disconnect(handler);
-        }
-        if closing_ends_gtk_egl() {
-            std::mem::forget(stream);
-        } else {
-            stream.clear();
-        }
+        let player = self.player.take();
+        drop(player);
     }
 
-    /// Shows the stream with or without GTK's controls.
+    /// Shows the player's picture, with or without GTK's controls.
     fn show(&mut self, view: &NshView, controls: bool) {
         if let Some(old) = self.widget.take() {
             view.remove_native(&old);
@@ -1207,12 +1493,15 @@ impl VideoHost {
             let video = gtk::Video::new();
             // nsh drives playback (`paused`), not the widget.
             video.set_autoplay(false);
-            video.set_media_stream(self.stream.as_ref());
+            if let Some(Player::Gtk(player)) = &*self.player.borrow() {
+                video.set_media_stream(Some(&player.stream));
+            }
             video.upcast()
         } else {
             let picture = gtk::Picture::new();
             picture.set_can_shrink(true);
-            picture.set_paintable(self.stream.as_ref());
+            let paintable = self.player.borrow().as_ref().and_then(Player::paintable);
+            picture.set_paintable(paintable.as_ref());
             // Touches go to the view (presses, gestures).
             picture.set_can_target(false);
             picture.upcast()
@@ -1278,20 +1567,23 @@ impl VideoHost {
         if let Some(id) = self.progress.take() {
             id.remove();
         }
-        let Some(stream) = self.stream.as_ref().map(|s| s.downgrade()) else {
+        if self.player.borrow().is_none() {
             return;
-        };
-        let emitter = self.emitter.clone();
+        }
+        // Whichever player plays it then.
+        let player = Rc::downgrade(&self.player);
+        let (emitter, status) = (self.emitter.clone(), self.status.clone());
         let interval = Duration::from_millis(interval_ms.max(16.0) as u64);
         self.progress = Some(glib::timeout_add_local(interval, move || {
-            if let Some(stream) = stream.upgrade()
-                && stream.is_playing()
-                && stream.is_prepared()
+            if status.loaded.get()
+                && let Some(player) = player.upgrade()
+                && let Some(player) = &*player.borrow()
+                && player.is_playing()
             {
                 emitter.emit(EventKind::Progress, || {
                     EventPayload::Map(vec![
-                        ("currentTime", seconds(stream.timestamp())),
-                        ("duration", seconds(stream.duration())),
+                        ("currentTime", seconds(player.timestamp())),
+                        ("duration", seconds(player.duration())),
                     ])
                 });
             }
@@ -1300,17 +1592,17 @@ impl VideoHost {
     }
 
     fn seek(&self, seconds: f64) {
-        let Some(stream) = &self.stream else { return };
+        let player = self.player.borrow();
+        let Some(player) = &*player else { return };
         if !self.status.loaded.get() {
             // It can seek only once it is prepared (`loaded`).
             self.status.seek_to.set(Some(seconds));
-        } else if stream.is_seekable() {
-            stream.seek(micros(seconds));
+        } else if player.seek(micros(seconds)) {
             // A stream that ended stopped playing: a seek on one the app
             // has not paused plays it on from there, as the other
             // platforms do.
-            if self.status.playing.get() && !stream.is_playing() && !self.status.failed.get() {
-                stream.set_playing(true);
+            if self.status.playing.get() && !player.is_playing() && !self.status.failed.get() {
+                player.set_playing(true);
             }
         }
     }
@@ -1328,7 +1620,11 @@ impl Drop for VideoHost {
             .as_ref()
             .and_then(|w| w.downcast_ref::<gtk::Picture>())
         {
-            let still = picture.paintable().map(|p| p.current_image());
+            let own = self.at_any_rate();
+            let still = picture.paintable().and_then(|p| match own {
+                true => gst_player::still(&p),
+                false => Some(p.current_image()),
+            });
             picture.set_paintable(still.as_ref());
         }
         self.close();
@@ -1350,9 +1646,6 @@ fn loaded(stream: &gtk::MediaFile, emitter: &Emitter, status: &Status) {
         return;
     }
     status.loaded.set(true);
-    if let Some(poster) = status.poster.take() {
-        poster.set_visible(false);
-    }
     // A seek and playing asked for before the pipeline was ready.
     if let Some(seconds) = status.seek_to.take()
         && stream.is_seekable()
@@ -1363,13 +1656,68 @@ fn loaded(stream: &gtk::MediaFile, emitter: &Emitter, status: &Status) {
         stream.set_playing(true);
     }
     status.set_buffering(emitter, false);
+    report_load(stream.duration(), (width, height), emitter, status);
+}
+
+/// A [`RatePlayer`] is ready: what was asked of the video meanwhile is done.
+fn shown(player: &RatePlayer, emitter: &Emitter, status: &Status) {
+    status.loaded.set(true);
+    if let Some(seconds) = status.seek_to.take() {
+        player.seek(micros(seconds));
+    }
+    if status.playing.get() && !player.is_playing() && !player.is_ended() {
+        player.set_playing(true);
+    }
+    status.set_buffering(emitter, player.is_buffering());
+    report_load(player.duration(), player.size(), emitter, status);
+}
+
+/// The first frame is there: the poster goes, and the app hears the load,
+/// once for a source.
+fn report_load(duration: i64, (width, height): (i32, i32), emitter: &Emitter, status: &Status) {
+    if let Some(poster) = status.poster.take() {
+        poster.set_visible(false);
+    }
+    if status.reported.replace(true) {
+        return;
+    }
     emitter.emit(EventKind::Load, || {
         EventPayload::Map(vec![
-            ("duration", seconds(stream.duration())),
+            ("duration", seconds(duration)),
             ("width", PayloadValue::Number(width as f64)),
             ("height", PayloadValue::Number(height as f64)),
         ])
     });
+}
+
+/// The video `source` cannot play, says GStreamer's `message`.
+fn failed(source: &str, message: &str, emitter: &Emitter, status: &Status) {
+    if status.failed.replace(true) {
+        return;
+    }
+    let message = media_error(message);
+    log::warn!(target: "js", "video {source}: {message}");
+    status.set_buffering(emitter, false);
+    emitter.emit(EventKind::Error, || error(message));
+}
+
+/// `p`'s rate for a [`RatePlayer`]: its own speed for one that is none.
+fn rate_of(p: &VideoProps) -> f64 {
+    let rate = f64::from(p.rate);
+    if rate.is_finite() && rate > 0.0 {
+        rate.clamp(0.1, 16.0)
+    } else {
+        1.0
+    }
+}
+
+/// A video plays at 1× though the app asks for another `rate`: `reason`,
+/// said once.
+fn warn_one_speed(reason: &str) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        log::warn!(target: "js", "Video `rate` has no effect here, it plays at 1×: {reason}");
+    }
 }
 
 /// A time to seek to, in GTK's microseconds.
@@ -1593,7 +1941,10 @@ mod tests {
     fn stands_at(surface: &Surface) -> f64 {
         let (stream, status) = match surface.native.hosts.borrow().get(&2) {
             Some(Host::Video(video)) => (
-                video.stream.clone().expect("a stream"),
+                match &*video.player.borrow() {
+                    Some(Player::Gtk(player)) => player.stream.clone(),
+                    _ => panic!("the video has no stream of GTK's"),
+                },
                 video.status.clone(),
             ),
             _ => panic!("node 2 is no video"),

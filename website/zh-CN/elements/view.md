@@ -162,7 +162,7 @@ view()
 | `onMouseUp` | `.on_mouse_up` | `MouseEvent` | 鼠标按键在视图（或其内部的视图）上松开：`button`、`position`、`pagePosition` 和 `modifiers`；桌面平台、终端和 Web 支持，iOS 和 Android 不报告。视图外松开不会报告（没有指针捕获）。 |
 | `onAuxClick` | `.on_aux_click` | `AuxClickEvent` | 非主鼠标按键在 10 点阈值内按下并松开、且未被既有动作消费：`button`（为 `"other"` 时附带 `nativeButton`）、`position`、`pagePosition` 和 `modifiers`；在 `onMouseUp` 之后从最近存活共享祖先触发（见[辅助按键点击](./index.md#auxiliary-clicks)）。桌面平台、终端和 Web 支持，iOS 和 Android 不报告。 |
 | `onContextMenu` | `.on_context_menu` | `ContextMenuEvent` | 在视图上请求了上下文菜单：辅助按钮、浏览器中的键盘，或 macOS 和 Windows 上的读屏软件（见[上下文菜单](./index.md#上下文菜单)）。 |
-| `onFileDragEnter` | `.on_file_drag_enter` | `{ uris: string[], mimeTypes: string[], links: string[] }`（`FileDragEvent`） | 本地文件或网页链接进入当前拖放目标，附带文件列表、类型和链接。 |
+| `onFileDragEnter` | `.on_file_drag_enter` | `{ uris: string[], mimeTypes: string[], links: string[], fileCount: number \| null }`（`FileDragEvent`） | 本地文件或网页链接进入当前拖放目标，附带文件列表、类型、链接和文件数量。 |
 | `onFileDragLeave` | `.on_file_drag_leave` | 无 | 本地文件或网页链接离开当前拖放目标。 |
 | `onFileDrop` | `.on_file_drop` | `{ uris: string[], mimeTypes: string[], links: string[], pagePosition? }`（`FileDropEvent`） | 拖放目标收到本地文件、目录或网页链接（桌面、iOS、Android 与 Web）。 |
 | `onTextDrop` | `.on_text_drop` | `{ text: string, html: string, pagePosition }`（`TextDrop`） | 从其他应用或其他视图拖来的文字放到该视图上（桌面、iOS、Android 与 Web，见[拖入的文字](#拖入的文字)）。 |
@@ -183,6 +183,8 @@ view()
 `onFileDrop` 还给出 `pagePosition`：文件松手的位置，坐标与鼠标事件的 `pagePosition` 相同（窗口根视图中的位置，单位为点），编辑器可以据此把文件生成的内容放在松手处，而不是光标处。AppKit、GTK、Win32、iOS、Android 和 Web 都会给出；GPUI 后端上没有（Rust 中为 `None`）。
 
 进入时的列表可用于预告文件名、数量与类型（“松开添加 2 张图片”），只传元数据；松手后仍需重新校验文件。AppKit 把 Finder 文件引用解析为路径 URL。GTK 等异步文件列表预加载完成后报告进入，鼠标停住也会通知；离开或重置后的迟到通知会被忽略。跨目标移动时先报告离开，再携同一列表报告进入；`onFileDragLeave` 用于清除预告。Rust 进入回调接收 `&FileDragEvent`，原有的 `||`、`|_: &()|` 和 `Listener<()>` 仍可使用。
+
+`onFileDragEnter` 还给出 `fileCount`（Rust 中为 `file_count`）：这次拖动提供的文件数量，各平台都有，与文件由哪个字段描述无关。链接不计入，只拖链接时为 `0`。系统在松手前只说明带有文件、不说明数量时为 `null`（Rust 中为 `None`），Android 和 Safari 就是这样：此时只提示可以放下文件，不写数字。
 
 在 AppKit 上，不带文件 URL、只承诺提供文件（file promise）的拖动也会被接收，例如从 Safari 或 Chrome 网页里拖出的图片、从邮件拖出的附件。这些文件要松手后才写出，所以 `onFileDragEnter` 给出 `uris: []` 和承诺文件的 `mimeTypes`；`onFileDrop` 给出 `uris: []`，文件内容在 `files` 里（与 Web 和 `Picker.pickFiles` 相同的 `{ file, name, type, size, status }`），顺序与拖动项一致，并带 `pagePosition`。NSH 把它们写到临时目录，读取后删除该目录。同时带文件 URL 的拖动（例如截图缩略图）仍按上文给出 `uris`。
 

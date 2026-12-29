@@ -3159,6 +3159,8 @@ interface KeyBindingOptions {
 
 快捷键在 macOS、Windows、Linux 和浏览器中可用（浏览器自己的按键，比如 Ctrl+T 或 Cmd+W，不会传给页面），在接了硬件键盘的 iOS 和 Android 上也可用：iPad 的键盘、在 Mac 上运行的 iPad 应用、平板或 Chromebook 的键盘，以及模拟器的键盘。同一份代码在所有平台上运行；没有键盘时，不会有按键触发这些绑定。
 
+用 AltGr（有这一层的键盘布局上的右 Alt）输入的字符是文字，不触发任何绑定：德语键盘上 AltGr+Q 输入 `@`，即使绑定了 `ctrl+alt+q` 也一样。
+
 ### Action 与 JSON keymap
 
 **Action** 是有名字的命令，写作 `namespace::Name`（`editor::Rename`、`menu::SelectNext`）。keymap 把按键映射到 Action，真正做事的代码只处理 Action，不关心按键。这样用户和应用改按键时不用动这段代码。

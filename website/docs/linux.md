@@ -30,7 +30,9 @@ from `nsh_core::element::desktop` in Rust ([Desktop title bars](./rust.md#deskto
   (desktops have them), and the plug-ins for the video and audio formats your app plays. Without GStreamer an app
   still starts; loading a sound then fails with an error naming the missing library. `nsh package` leaves sounds (the
   runtime's Cargo feature `sound`) out of a TSX app's runner when the app imports no `Sound`; video and `AudioPlayer`
-  play through GTK either way.
+  play through GTK either way. A video's [`rate`](../elements/video.md) other than 1 needs that feature, the plug-in
+  with `gtk4paintablesink` (`gstreamer1.0-gtk4` on Debian and Ubuntu, `gst-plugin-gtk4` on Arch) and the good and bad
+  plug-ins; without them the video plays at 1×.
 
 ## Running an app
 
@@ -261,7 +263,7 @@ scrolls both ways while zoomed.
 | Ctrl+R | Reloads the latest build (`nsh run`) |
 
 The app's own shortcuts ([`keymap`](../modules/nsh.md#keymap)) are a window-wide shortcut controller; Ctrl+Q and
-F11 cannot be bound.
+F11 cannot be bound. A focused view with `captureKeys="all"` gets both, and Ctrl+W, before the window does.
 
 Shortcuts work with any keyboard layout (on a Cyrillic or Greek one, Ctrl+C is the key that types C on a US layout).
 A return that commits an input method's composition (Chinese, Japanese, ...) never submits. `onKeyPress` reports
@@ -277,7 +279,8 @@ frames: an `iframe` of a host your app was not granted stays empty. Escape in a 
 
 Not supported:
 
-- **Video `rate`**: GTK plays at normal speed only. `onEnd` only comes for videos that do not loop.
+- **Video `rate` with `controls`**: GTK's controls play at normal speed only. `onEnd` only comes for videos that do not
+  loop.
 - **`mixBlendMode` and `backdropFilter`** (the background color still draws). Backdrop blur is not implemented;
   experiments using GTK 4.22's copy and paste nodes are not part of the renderer.
 - **Window `backdrop`**: no system material is drawn; the window keeps its own background.

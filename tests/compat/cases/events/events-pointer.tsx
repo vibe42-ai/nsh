@@ -46,7 +46,7 @@ function App() {
         testID="drop"
         style={{ height: 40 }}
         onFileDragEnter={(e) =>
-          drop.set(`enter ${e.uris.length}: ${e.uris.join(" ")} [${e.mimeTypes.join(" ")}]${linked(e.links)}`)
+          drop.set(`enter ${e.fileCount}: ${e.uris.join(" ")} [${e.mimeTypes.join(" ")}]${linked(e.links)}`)
         }
         onFileDragLeave={() => drop.set(drop() + " leave")}
         onFileDrop={(e) =>

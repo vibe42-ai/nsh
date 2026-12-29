@@ -281,6 +281,10 @@ unsafe extern "system" fn link_proc(
                     .ok()
                     .and_then(|json| nsh_core::single_instance::SecondInstance::from_json(&json));
                 if let Some(launch) = launch {
+                    // The host's own launch: the app hears nothing of it.
+                    if nsh_core::single_instance::taken_by_host(&launch) {
+                        return LRESULT(1);
+                    }
                     received(hwnd, |surface| relaunched(surface, launch));
                     return LRESULT(1);
                 }

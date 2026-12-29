@@ -13735,9 +13735,12 @@ class Player {
    * does not repeat, -1 for none, `-3 - id` for binding `id` that passes the
    * key through (reported, then the key goes on). `control`: a control
    * that Return and Space press has the focus, so they fire only the
-   * focus' own bindings (`Keymap::find_at`).
+   * focus' own bindings (`Keymap::find_at`). A key that types from the
+   * layout's AltGr level fires none; Option (Firefox calls it AltGraph)
+   * is Alt, as on the native Apple backends.
    */
   shortcut(e, editing, control = false) {
+    if (!APPLE && e.getModifierState?.("AltGraph") && typedText(e)) return -1;
     const code = composes(e) ? -1 : keyCode(e);
     if (code < 0) return -1;
     const mods = (e.ctrlKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.shiftKey ? 4 : 0) | (e.metaKey ? 8 : 0);
@@ -15102,7 +15105,9 @@ class Player {
         if (el?._events.has("onFileDragEnter")) {
           // Only the file types: the browser hides dragged files and links until the drop.
           const mimeTypes = [...e.dataTransfer.items].filter((i) => i.kind === "file").map((i) => i.type);
-          this.fileDrop(el, 0, { mimeTypes, files: [] }, []);
+          // Some browsers list no items before it: the drag then says only that it has files.
+          const uncounted = hasFiles(e) && !mimeTypes.length;
+          this.fileDrop(el, 0, uncounted ? { mimeTypes, files: [], uncounted } : { mimeTypes, files: [] }, []);
         }
       }
       if (el?._events.has("onFileDrop")) {

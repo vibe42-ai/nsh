@@ -1,33 +1,62 @@
-//! The part of GStreamer [`crate::sound`] uses, loaded at run time
+//! The part of GStreamer [`crate::sound`] and the player of videos at another
+//! speed (`native/gst_player.rs`) use, loaded at run time
 //! (`dlopen`) rather than linked: an app builds without GStreamer's
 //! development files and starts without GStreamer installed; only a sound
-//! needs it, and its load then fails naming the library missing.
+//! or such a video needs it, and its load then fails naming the library
+//! missing.
 //!
 //! [`api`] loads `libgstreamer-1.0.so.0` and `libgstapp-1.0.so.0` once and
 //! starts GStreamer. The rest is thin, owning wrappers over the C calls
 //! made: [`Object`] (an element, a pad, a bus), [`Caps`], [`Buffer`],
-//! [`Sample`], [`Message`]. Properties are set from strings
+//! [`Sample`], [`Message`], [`BusMessage`]. Properties are set from strings
 //! (`gst_util_set_object_arg`), as `gst-launch` does, so no `GValue` is
 //! needed; GLib itself comes with GTK.
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
+    marker::PhantomData,
     ptr::{self, NonNull},
     sync::OnceLock,
 };
 
 use gtk4::glib::{
+    self,
     ffi::{GError, GQuark, g_error_free, g_free},
     gobject_ffi,
+    translate::from_glib_full,
 };
 
 /// `GstClockTime` none.
 pub(crate) const CLOCK_TIME_NONE: u64 = u64::MAX;
+/// `GST_MESSAGE_EOS`.
+pub(crate) const MESSAGE_EOS: c_uint = 1 << 0;
 /// `GST_MESSAGE_ERROR`.
 pub(crate) const MESSAGE_ERROR: c_uint = 1 << 1;
-/// `GST_STATE_NULL`, `GST_STATE_PLAYING`.
+/// `GST_MESSAGE_BUFFERING`.
+pub(crate) const MESSAGE_BUFFERING: c_uint = 1 << 5;
+/// `GST_MESSAGE_STATE_CHANGED`.
+pub(crate) const MESSAGE_STATE_CHANGED: c_uint = 1 << 6;
+/// `GST_MESSAGE_CLOCK_LOST`.
+pub(crate) const MESSAGE_CLOCK_LOST: c_uint = 1 << 10;
+/// `GST_MESSAGE_ASYNC_DONE`.
+pub(crate) const MESSAGE_ASYNC_DONE: c_uint = 1 << 21;
+/// `GST_STATE_NULL`, `GST_STATE_READY`, `GST_STATE_PAUSED`,
+/// `GST_STATE_PLAYING`.
 pub(crate) const STATE_NULL: c_int = 1;
+pub(crate) const STATE_READY: c_int = 2;
+pub(crate) const STATE_PAUSED: c_int = 3;
 pub(crate) const STATE_PLAYING: c_int = 4;
+/// `GST_STATE_VOID_PENDING`.
+const STATE_VOID_PENDING: c_int = 0;
+/// `GST_STATE_CHANGE_FAILURE`, `GST_STATE_CHANGE_NO_PREROLL`.
+const STATE_CHANGE_FAILURE: c_int = 0;
+const STATE_CHANGE_NO_PREROLL: c_int = 3;
+/// `GST_FORMAT_TIME`.
+const FORMAT_TIME: c_int = 3;
+/// `GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE`.
+const SEEK_FLUSH_ACCURATE: c_int = (1 << 0) | (1 << 1);
+/// `GST_SEEK_TYPE_SET`.
+const SEEK_TYPE_SET: c_int = 1;
 /// `GST_STREAM_ERROR_CODEC_NOT_FOUND`, `GST_CORE_ERROR_MISSING_PLUGIN`.
 const STREAM_ERROR_CODEC_NOT_FOUND: c_int = 6;
 const CORE_ERROR_MISSING_PLUGIN: c_int = 12;
@@ -69,6 +98,8 @@ struct RawBuffer {
 struct RawMessage {
     mini_object: MiniObject,
     type_: c_uint,
+    timestamp: u64,
+    src: Ptr,
 }
 
 macro_rules! api {
@@ -124,6 +155,9 @@ api! {
         gst_element_sync_state_with_parent: fn(Ptr) -> c_int;
         gst_element_get_bus: fn(Ptr) -> Ptr;
         gst_element_get_current_running_time: fn(Ptr) -> u64;
+        gst_element_seek: fn(Ptr, f64, c_int, c_int, c_int, i64, c_int, i64) -> c_int;
+        gst_element_query_position: fn(Ptr, c_int, *mut i64) -> c_int;
+        gst_element_query_duration: fn(Ptr, c_int, *mut i64) -> c_int;
         gst_pad_link: fn(Ptr, Ptr) -> c_int;
         gst_pad_unlink: fn(Ptr, Ptr) -> c_int;
         gst_pad_is_linked: fn(Ptr) -> c_int;
@@ -139,6 +173,8 @@ api! {
         gst_sample_get_buffer: fn(Ptr) -> Ptr;
         gst_bus_pop_filtered: fn(Ptr, c_uint) -> Ptr;
         gst_bus_add_watch_full: fn(Ptr, c_int, unsafe extern "C" fn(Ptr, Ptr, Ptr) -> c_int, Ptr, Option<unsafe extern "C" fn(Ptr)>) -> c_uint;
+        gst_message_parse_buffering: fn(Ptr, *mut c_int);
+        gst_message_parse_state_changed: fn(Ptr, *mut c_int, *mut c_int, *mut c_int);
         gst_message_parse_error: fn(Ptr, *mut *mut GError, *mut *mut c_char);
         gst_stream_error_quark: fn() -> GQuark;
         gst_core_error_quark: fn() -> GQuark;
@@ -244,6 +280,38 @@ impl Object {
         unsafe { (loaded().gst_util_set_object_arg)(self.as_ptr(), name.as_ptr(), value.as_ptr()) }
     }
 
+    /// Sets `name` to an object; the property takes its own reference.
+    pub(crate) fn set_object(&self, name: &str, value: &Object) {
+        let name = cstring(name);
+        // SAFETY: live objects, a property of an object type and a
+        // NULL-terminated list.
+        unsafe {
+            gobject_ffi::g_object_set(
+                self.as_ptr() as *mut _,
+                name.as_ptr(),
+                value.as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        }
+    }
+
+    /// The object property `name`, `None` when it is unset.
+    pub(crate) fn object(&self, name: &str) -> Option<glib::Object> {
+        let name = cstring(name);
+        let mut value: *mut gobject_ffi::GObject = ptr::null_mut();
+        // SAFETY: a live object, a property of an object type and a
+        // NULL-terminated list; the value comes with a reference of its own.
+        unsafe {
+            gobject_ffi::g_object_get(
+                self.as_ptr() as *mut _,
+                name.as_ptr(),
+                &mut value,
+                ptr::null::<c_char>(),
+            );
+            from_glib_full(value)
+        }
+    }
+
     /// The 64-bit integer property `name`.
     #[cfg(test)]
     pub(crate) fn int64(&self, name: &str) -> i64 {
@@ -304,11 +372,56 @@ impl Object {
 
     /// Sets the element's state: `Err` when it failed.
     pub(crate) fn set_state(&self, state: c_int) -> Result<(), ()> {
-        // SAFETY: a live element. `GST_STATE_CHANGE_FAILURE` is 0.
+        self.change_state(state).map(|_| ())
+    }
+
+    /// Sets the element's state: `Err` when it failed, else whether it has
+    /// no data to wait for while paused (a live source).
+    pub(crate) fn change_state(&self, state: c_int) -> Result<bool, ()> {
+        // SAFETY: a live element.
         match unsafe { (loaded().gst_element_set_state)(self.as_ptr(), state) } {
-            0 => Err(()),
-            _ => Ok(()),
+            STATE_CHANGE_FAILURE => Err(()),
+            change => Ok(change == STATE_CHANGE_NO_PREROLL),
         }
+    }
+
+    /// Plays on from `position` (nanoseconds) at `rate`, dropping what is
+    /// queued. Whether the pipeline took it.
+    pub(crate) fn seek(&self, rate: f64, position: i64) -> bool {
+        // SAFETY: a live element. The stop time -1 (`GST_CLOCK_TIME_NONE`)
+        // is the end.
+        unsafe {
+            (loaded().gst_element_seek)(
+                self.as_ptr(),
+                rate,
+                FORMAT_TIME,
+                SEEK_FLUSH_ACCURATE,
+                SEEK_TYPE_SET,
+                position,
+                SEEK_TYPE_SET,
+                -1,
+            ) != 0
+        }
+    }
+
+    /// Where the pipeline plays, in nanoseconds, once it knows.
+    pub(crate) fn position(&self) -> Option<i64> {
+        let mut value = -1i64;
+        // SAFETY: a live element and a local out value.
+        let known = unsafe {
+            (loaded().gst_element_query_position)(self.as_ptr(), FORMAT_TIME, &mut value)
+        };
+        (known != 0 && value >= 0).then_some(value)
+    }
+
+    /// How long what the pipeline plays is, in nanoseconds, when it is known.
+    pub(crate) fn duration(&self) -> Option<i64> {
+        let mut value = -1i64;
+        // SAFETY: a live element and a local out value.
+        let known = unsafe {
+            (loaded().gst_element_query_duration)(self.as_ptr(), FORMAT_TIME, &mut value)
+        };
+        (known != 0 && value >= 0).then_some(value)
     }
 
     pub(crate) fn sync_state_with_parent(&self) -> Result<(), String> {
@@ -427,13 +540,22 @@ impl Object {
     /// Calls `f` with each error posted on this bus, on the main loop,
     /// until the returned source is removed.
     pub(crate) fn watch_errors(&self, f: impl Fn(ErrorInfo) + 'static) -> Option<Watch> {
-        type F = Box<dyn Fn(ErrorInfo)>;
+        self.watch(move |message| {
+            if message.kind() == MESSAGE_ERROR {
+                f(message.error());
+            }
+        })
+    }
+
+    /// Calls `f` with each message posted on this bus, on the main loop,
+    /// until the returned source is removed.
+    pub(crate) fn watch(&self, f: impl Fn(BusMessage<'_>) + 'static) -> Option<Watch> {
+        type F = Box<dyn Fn(BusMessage<'_>)>;
         unsafe extern "C" fn call(_bus: Ptr, message: Ptr, data: Ptr) -> c_int {
             // SAFETY: the box below, alive until `free`.
             let f = unsafe { &*(data as *const F) };
-            // SAFETY: a message GStreamer lends us.
-            if unsafe { (*(message as *const RawMessage)).type_ } == MESSAGE_ERROR {
-                f(parse_error(message));
+            if let Some(message) = NonNull::new(message) {
+                f(BusMessage(message, PhantomData));
             }
             1
         }
@@ -712,6 +834,60 @@ impl Drop for Message {
     fn drop(&mut self) {
         // SAFETY: the reference this holds.
         unsafe { (loaded().gst_mini_object_unref)(self.0.as_ptr()) }
+    }
+}
+
+/// A message a bus watch is lent ([`Object::watch`]).
+pub(crate) struct BusMessage<'a>(NonNull<c_void>, PhantomData<&'a ()>);
+
+impl BusMessage<'_> {
+    fn raw(&self) -> &RawMessage {
+        // SAFETY: a live message, lent for the call.
+        unsafe { &*(self.0.as_ptr() as *const RawMessage) }
+    }
+
+    /// Its type (`GST_MESSAGE_*`).
+    pub(crate) fn kind(&self) -> c_uint {
+        self.raw().type_
+    }
+
+    /// Whether `object` posted it, not an element inside it.
+    pub(crate) fn is_from(&self, object: &Object) -> bool {
+        self.raw().src == object.as_ptr()
+    }
+
+    /// An error message's error.
+    pub(crate) fn error(&self) -> ErrorInfo {
+        parse_error(self.0.as_ptr())
+    }
+
+    /// A buffering message's fill, 0 to 100.
+    pub(crate) fn buffering(&self) -> i32 {
+        let mut percent = 100;
+        if self.kind() == MESSAGE_BUFFERING {
+            // SAFETY: a buffering message and a local out value.
+            unsafe { (loaded().gst_message_parse_buffering)(self.0.as_ptr(), &mut percent) };
+        }
+        percent
+    }
+
+    /// The state a state change message says is reached, `None` on the way
+    /// to another.
+    pub(crate) fn reached(&self) -> Option<c_int> {
+        if self.kind() != MESSAGE_STATE_CHANGED {
+            return None;
+        }
+        let (mut old, mut new, mut pending) = (0, 0, 0);
+        // SAFETY: a state change message and local out values.
+        unsafe {
+            (loaded().gst_message_parse_state_changed)(
+                self.0.as_ptr(),
+                &mut old,
+                &mut new,
+                &mut pending,
+            )
+        };
+        (pending == STATE_VOID_PENDING).then_some(new)
     }
 }
 

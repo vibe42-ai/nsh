@@ -5824,11 +5824,18 @@ final class Mounter {
         Native.paste(handle, id, text, h.names, h.types, h.fds, h.offsets, h.lengths, maxBytes, uris);
     }
 
-    /** A file drag's enter or drop for {@code id} ({@link FileDrops}); a drop's point in the surface's pixels. */
-    void fileDrop(int id, int kind, String[] uris, float x, float y) {
+    /** A file drag's enter for {@code id} ({@link FileDrops}); {@code files}: it offers files, not addresses alone. */
+    void fileDragEnter(int id, boolean files) {
         long handle = handle();
         if (handle == 0) return;
-        Native.fileDrop(handle, id, kind, uris, x / density, y / density);
+        Native.fileDrop(handle, id, Native.FILE_DRAG_ENTER, new String[0], files, 0, 0);
+    }
+
+    /** A drop of {@code uris} on {@code id} ({@link FileDrops}); its point in the surface's pixels. */
+    void fileDrop(int id, String[] uris, float x, float y) {
+        long handle = handle();
+        if (handle == 0) return;
+        Native.fileDrop(handle, id, Native.FILE_DROP, uris, false, x / density, y / density);
     }
 
     /** A drop of {@code text} (and {@code html}) on {@code id} ({@link FileDrops}); its point in the surface's pixels. */

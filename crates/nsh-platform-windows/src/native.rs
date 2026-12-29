@@ -498,7 +498,8 @@ impl ComponentContext {
     /// auto-repeat with `repeat`), with the modifiers held now. The window
     /// the component is in never hears those keys, so a component that
     /// takes the keyboard asks before it uses one. It counts as a focused
-    /// text input (`when`). On the UI thread only: false elsewhere.
+    /// text input (`when`). A key that types with AltGr is no shortcut. On
+    /// the UI thread only: false elsewhere.
     pub fn shortcut(&self, vk: u16, repeat: bool) -> bool {
         let Some(surface) = Surface::by_key(self.surface) else {
             return false;
@@ -508,6 +509,14 @@ impl ComponentContext {
         };
         let window = crate::app_window::window_of(&surface, &view);
         crate::keymap::component_key(&surface, window, vk, repeat)
+    }
+
+    /// Whether the system keeps virtual key `vk`, with the modifiers held
+    /// now, for itself (Alt+F4, F11, Ctrl+Q), which no shortcut can bind: a
+    /// component that takes every key passes such a one to `DefWindowProcW`.
+    /// On the UI thread only: false elsewhere.
+    pub fn reserved_key(&self, vk: u16) -> bool {
+        Surface::by_key(self.surface).is_some() && crate::keymap::reserved(vk)
     }
 
     /// The cursor the component shows changed

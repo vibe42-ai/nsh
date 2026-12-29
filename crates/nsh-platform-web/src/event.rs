@@ -433,7 +433,9 @@ fn with_pointer(event: nsh_core::MouseEvent, value: &serde_json::Value) -> nsh_c
 
 /// The event of a file or web-link drag (`enter`: `onFileDragEnter`) or drop
 /// (`onFileDrop`) from `nsh_file_drop`'s JSON `{ mimeTypes, x, y, files,
-/// links?, entered? }` and the read files' bytes in order.
+/// links?, entered?, uncounted? }` and the read files' bytes in order.
+/// `uncounted`: the drag has files, and the browser lists none before the
+/// drop.
 ///
 /// Candidate `links` are classified only with [`nsh_core::platform::web_link`].
 /// Browsers hide dragged data until the drop, so drag entry carries no links.
@@ -490,7 +492,8 @@ pub(crate) fn file_drop(
         .filter_map(|m| m.as_str().map(str::to_owned))
         .collect();
     if enter {
-        let contents = nsh_core::FileContents::new(files, mime_types, None);
+        let mut contents = nsh_core::FileContents::new(files, mime_types, None);
+        contents.uncounted = value.get("uncounted").and_then(|v| v.as_bool()) == Some(true);
         return Some((
             EventKind::FileDragEnter,
             EventPayload::FileContents(Box::new(contents)),

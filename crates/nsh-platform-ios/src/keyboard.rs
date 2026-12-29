@@ -737,14 +737,16 @@ pub(crate) fn titled_key_commands(
 /// Whether a text input or hosted view has the keyboard, whose keys are its
 /// own ([`crate::keymap::began`]'s `editing`).
 fn edits(root: &UIView) -> bool {
-    fn responder(view: &UIView) -> Option<Retained<UIView>> {
-        if view.isFirstResponder() {
-            return Some(view.retain());
-        }
-        view.subviews().iter().find_map(|sub| responder(&sub))
-    }
-    responder(root)
+    first_responder(root)
         .is_some_and(|view| !is_root_focus(&view) && view.downcast_ref::<NshView>().is_none())
+}
+
+/// The first responder at or below `view`, if any.
+pub(crate) fn first_responder(view: &UIView) -> Option<Retained<UIView>> {
+    if view.isFirstResponder() {
+        return Some(view.retain());
+    }
+    view.subviews().iter().find_map(|sub| first_responder(&sub))
 }
 
 /// The `UIKeyCommand.input` of `key`; `None` for a key left to its press.
