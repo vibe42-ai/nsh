@@ -66,10 +66,10 @@ const MAX_VOICES: usize = 32;
 const OUTPUTS: &[&str] = &["autoaudiosink", "pulsesink", "pipewiresink", "alsasink"];
 /// How much the output buffers. The mixer always runs, so this much is
 /// queued ahead of every play: with GStreamer's default, 200 ms, a sound
-/// is heard about 180 ms late, with this about 100. It has to span the
-/// sound server's cycles: it does PipeWire's 1024 frames (21 ms), and
-/// drops out where they are forced to 2048 (43 ms).
-const OUTPUT_BUFFER: Duration = Duration::from_millis(60);
+/// is heard about 170 ms late, with this about 125. It has to span the
+/// sound server's cycles: 60 ms (100 ms late) held at PipeWire's 1024
+/// frames (21 ms), but crackled where they are forced to 2048 (43 ms).
+const OUTPUT_BUFFER: Duration = Duration::from_millis(100);
 
 /// A decoded sound: interleaved 32-bit float frames, little-endian, at
 /// [`RATE`]. Cloning shares the samples.
