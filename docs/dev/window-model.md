@@ -412,7 +412,8 @@ open windows if it wants session restoration.
 
 One application keymap table, as today, with a window field per binding:
 
-- a binding made inside a window component defaults to that window;
+- a binding made inside a window component, or by an event handler of a view
+  in one, defaults to that window;
 - a binding made in the app root is application-wide;
 - `keymap.bind(keystroke, handler, { scope: "window" | "app" })` makes the
   choice explicit; `"window"` uses the window the binding is made in;

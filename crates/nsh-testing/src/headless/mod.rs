@@ -3355,6 +3355,8 @@ impl Headless {
         if self.screen.input(id).is_some_and(|i| !i.config.editable) {
             return Err(format!("the input `{selector}` is not editable"));
         }
+        // The native drivers press the field, which activates its window.
+        self.activate_window_of(id);
         if self.screen.focused() != Some(id) {
             if let Some(old) = self.screen.focused() {
                 self.set_focused_state(old, false);
