@@ -1,17 +1,28 @@
 //! A UI set that chooses the language, fonts and heights of text blocks
-//! (`Registry::block_fonts_from`).
+//! (`Registry::block_fonts_from`), and fits small glyphs to the pixel grid
+//! (`Registry::fit_glyphs_with`).
 
 use std::{collections::BTreeSet, sync::Mutex};
 
 use nsh_core::{
-    AttributedText, BlockFonts, FontFace, FontFamily, FontProbe, ResolvedTextStyle, RunFont,
-    TextBlock, TextRun, TextScript, platform::Locale, prelude::*,
+    AttributedText, BlockFonts, FaceHeights, FontFace, FontFamily, FontProbe, GlyphFit,
+    ResolvedTextStyle, RunFont, TextBlock, TextRun, TextScript, geometry::ScaledPixels,
+    platform::Locale, prelude::*,
 };
 
 #[native_module("app/native")]
 fn native(registry: &mut Registry) {
     registry.module::<Asked>();
     registry.block_fonts_from(|| Box::new(Fonts));
+    registry.fit_glyphs_with(fit);
+}
+
+/// Lowercase letters end on a whole pixel.
+fn fit(face: &FaceHeights<'_>, size: ScaledPixels) -> Option<GlyphFit> {
+    let (_, top) = face.of('x')?;
+    let top = ScaledPixels(top * size.0);
+    let zero = ScaledPixels(0.0);
+    GlyphFit::new(vec![(zero, zero), (top, ScaledPixels(top.0.round()))])
 }
 
 /// What the runs of text blocks were.

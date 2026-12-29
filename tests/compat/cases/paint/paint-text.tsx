@@ -164,6 +164,7 @@ function App() {
       <Text style={{ fontSmoothing: "antialiased" }}>
         Lighter <Text class="subpixel-antialiased">default</Text>
       </Text>
+      <Text style={{ fontSmoothing: "subpixel-antialiased" }}>Subpixels</Text>
       <Text testID="features-class" class="font-features-['liga'_off,'ss01'_2]">
         Class features
       </Text>
