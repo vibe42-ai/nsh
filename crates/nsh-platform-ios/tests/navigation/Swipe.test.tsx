@@ -148,3 +148,55 @@ for (const id of ["edge-pan", "edge-responder"]) {
     expect(app.shows("text:pad:idle")).toBe(true);
   });
 }
+
+// A finger that lands on the glass beside the edge, not over the bezel:
+// UIKit's edge pan refuses it, and it goes back all the same.
+for (const [page, id] of [["Edge only", "beside-edge"], ["Horizontal pan", "beside-pan"], ["Scrolls", "beside-edge"]] as const) {
+  test(`a drag from beside the edge pops a page (${page}, ${id})`, async () => {
+    const app = await open("./App.tsx");
+    await app.press(`text:${page}`);
+    await app.waitFor("text:depth:2");
+    await app.wait(800);
+    await app.drag(`id:${id}`, { x: 280, y: 0 });
+    await app.waitFor("text:depth:1");
+    expect(app.shows("text:dismissed:1")).toBe(true);
+    expect(app.shows("text:panned:0")).toBe(true);
+  });
+}
+
+test("a drag from beside the edge respects a page that keeps the swipe off", async () => {
+  const app = await open("./App.tsx");
+  await app.press("text:Swipe disabled");
+  await app.waitFor("text:depth:2");
+  await app.wait(800);
+  await app.drag("id:beside-edge", { x: 280, y: 0 });
+  await app.wait(800);
+  expect(app.shows("text:depth:2")).toBe(true);
+});
+
+test("a vertical drag from beside the edge scrolls", async () => {
+  const app = await open("./App.tsx");
+  await app.press("text:Scrolls");
+  await app.waitFor("text:depth:2");
+  await app.wait(800);
+  await app.drag("id:beside-down", { x: 0, y: -120 });
+  await app.waitFor("text:scrolled:true across:false");
+  expect(app.shows("text:depth:2")).toBe(true);
+});
+
+test("a leftward drag from beside the edge scrolls across", async () => {
+  const app = await open("./App.tsx");
+  await app.press("text:Scrolls");
+  await app.waitFor("text:depth:2");
+  await app.wait(800);
+  await app.drag("id:beside-across", { x: -120, y: 0 });
+  await app.waitFor("text:scrolled:false across:true");
+  expect(app.shows("text:depth:2")).toBe(true);
+});
+
+test("a vertical drag from beside the edge scrolls the root page", async () => {
+  const app = await open("./App.tsx");
+  await app.drag("id:root-beside-down", { x: 0, y: -120 });
+  await app.waitFor("text:scrolled:true across:false");
+  expect(app.shows("text:depth:1")).toBe(true);
+});
