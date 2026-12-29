@@ -244,6 +244,24 @@ impl Object {
         unsafe { (loaded().gst_util_set_object_arg)(self.as_ptr(), name.as_ptr(), value.as_ptr()) }
     }
 
+    /// The 64-bit integer property `name`.
+    #[cfg(test)]
+    pub(crate) fn int64(&self, name: &str) -> i64 {
+        let name = cstring(name);
+        let mut value = 0i64;
+        // SAFETY: a live object, a property of that type and a
+        // NULL-terminated list.
+        unsafe {
+            gobject_ffi::g_object_get(
+                self.as_ptr() as *mut _,
+                name.as_ptr(),
+                &mut value,
+                ptr::null::<c_char>(),
+            )
+        };
+        value
+    }
+
     /// A new pipeline.
     pub(crate) fn pipeline() -> Object {
         // SAFETY: plain constructor.
@@ -451,6 +469,27 @@ impl Object {
         }
     }
 
+    /// Calls `f` with each element added to this bin (`element-added`).
+    pub(crate) fn on_element_added(&self, f: impl Fn(Object) + Send + Sync + 'static) {
+        type F = Box<dyn Fn(Object) + Send + Sync>;
+        unsafe extern "C" fn call(_bin: Ptr, element: Ptr, data: Ptr) {
+            // SAFETY: the box connected, alive while the bin is.
+            let f = unsafe { &*(data as *const F) };
+            if let Some(element) = Object::borrowed(element) {
+                f(element);
+            }
+        }
+        let handler: unsafe extern "C" fn(Ptr, Ptr, Ptr) = call;
+        // SAFETY: `element-added`'s signature is (bin, element, data).
+        unsafe {
+            self.connect_raw(
+                "element-added",
+                handler as *const (),
+                Box::new(Box::new(f) as F),
+            )
+        }
+    }
+
     /// Calls `f` with the caps name of each stream this `decodebin` found
     /// no plug-in for (`unknown-type`).
     pub(crate) fn on_unknown_type(&self, f: impl Fn(Option<String>) + Send + Sync + 'static) {
@@ -497,7 +536,7 @@ impl Object {
         }
     }
 
-    /// Wraps a pad a signal lends, taking a reference.
+    /// Wraps an object a signal lends, taking a reference.
     pub(crate) fn borrowed(ptr: Ptr) -> Option<Object> {
         let ptr = NonNull::new(ptr)?;
         // SAFETY: a live object lent to us.
