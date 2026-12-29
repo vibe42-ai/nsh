@@ -2264,15 +2264,17 @@ fn font_variation_settings_inherit_as_a_whole_and_reset() {
 #[test]
 fn font_smoothing_defaults_to_platform_rendering_and_a_span_can_use_auto() {
     assert_eq!(crate::FontSmoothing::default(), crate::FontSmoothing::Auto);
-    // Only `auto` and `antialiased`: CSS's `subpixel-antialiased` draws as
-    // `auto`, and `none` would do nothing outside macOS.
-    for value in ["none", "subpixel-antialiased"] {
-        assert_eq!(
-            crate::StyleKey::FontSmoothing.parse_value(StyleValue::Str(value)),
-            Err(crate::StyleError::InvalidValue),
-            "{value}"
-        );
-    }
+    // `none` would do nothing outside macOS.
+    assert_eq!(
+        crate::StyleKey::FontSmoothing.parse_value(StyleValue::Str("none")),
+        Err(crate::StyleError::InvalidValue)
+    );
+    assert_eq!(
+        crate::StyleKey::FontSmoothing.parse_value(StyleValue::Str("subpixel-antialiased")),
+        Ok(crate::PropertyValue::FontSmoothing(Some(
+            crate::FontSmoothing::SubpixelAntialiased
+        )))
+    );
     let mut c = core();
     view_with_classes(&mut c, 2, "");
     apply(

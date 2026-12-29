@@ -132,7 +132,7 @@
   preflight). `font-cjk`, `cjk-size-adjust` and `cjk-size-adjust-min` give the Chinese and Japanese clusters of text in
   the system font, `font-sans` or `font-mono` runs of their own as the core builds the text (`CjkFont`,
   `AttributedText::push_with_fonts`), so every engine draws them alike; `cjk-weight-<100 to 900>` gives those runs, and
-  Hangul's, their weights ([Text](text.md)). `font-smoothing` (`auto` or `antialiased`, a keyword:
+  Hangul's, their weights ([Text](text.md)). `font-smoothing` (`auto`, `antialiased` or `subpixel-antialiased`, a keyword:
   `Tokens::font_smoothing`, which no class or `token()` names) is the `fontSmoothing` the root's text style starts
   from (`Core::base_text_style`), as `-webkit-font-smoothing` on a page's `html`: every window, popup, overlay and
   input of the surface inherits it, from its first frame, and a view's own `fontSmoothing` wins below it. The numbers `radius-<step>` and `text-<step>` are the values of the steps of the same names of the
@@ -364,7 +364,8 @@
   letter spacing and unitless line heights (multiples), and `fontSmoothing` (CSS's `-webkit-font-smoothing`).
   Text defaults to the theme's `font-smoothing`, else to `auto`, using platform rendering. On the web, a value set
   nowhere follows CSS inheritance. Explicit
-  `auto` (or the `subpixel-antialiased` class) resets an inherited value. The web encoder writes explicit smoothing
+  `auto` (or the class `subpixel-antialiased`, which is Tailwind's name for it) resets an inherited value. The value
+  `subpixel-antialiased` is ClearType on Windows ([Windows](windows.md#cleartype-and-fitted-glyphs)). The web encoder writes explicit smoothing
   values as CSS for each run, and macOS turns off `CGContextSetShouldSmoothFonts` for `antialiased` runs. The browser
   setting takes effect on macOS. Other native backends use their platform's
   text rendering. Translations by a fraction of the size (`translate-x-1/2`) are resolved by

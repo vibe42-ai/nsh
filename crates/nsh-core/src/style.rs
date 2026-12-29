@@ -752,8 +752,8 @@ pub fn decoration_strokes<'a, T, K: PartialEq>(
 }
 
 /// How glyph edges are smoothed (`fontSmoothing`, CSS's
-/// `-webkit-font-smoothing`). Only macOS smooths fonts, so elsewhere both
-/// values draw alike, as in browsers.
+/// `-webkit-font-smoothing`). Only macOS darkens stems, so elsewhere the first
+/// two draw alike, as in browsers; subpixels are Windows' alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum FontSmoothing {
@@ -762,6 +762,9 @@ pub enum FontSmoothing {
     Auto,
     /// Grayscale antialiasing without stem darkening: lighter strokes on macOS.
     Antialiased,
+    /// Antialiasing on the subpixels of the display where the system has it:
+    /// ClearType as the user tuned it on Windows. Elsewhere as [`Self::Auto`].
+    SubpixelAntialiased,
 }
 
 /// Case changes applied to text (`textTransform`).
@@ -2681,7 +2684,7 @@ style_keys! {
     TextDecorationStyle = "textDecorationStyle": Text "\"solid\" | \"double\" | \"dotted\" | \"dashed\" | \"wavy\"",
     TextDecorationThickness = "textDecorationThickness": Text "number | \"auto\" | \"from-font\"",
     TextUnderlineOffset = "textUnderlineOffset": Text "number | \"auto\"",
-    FontSmoothing = "fontSmoothing": Text "\"auto\" | \"antialiased\"" "How glyph edges are smoothed (CSS's `-webkit-font-smoothing`, classes `antialiased` / `subpixel-antialiased`). The default is the theme's `font-smoothing`, else `\"auto\"`, which uses the platform's own text rendering. `\"antialiased\"` uses grayscale antialiasing with lighter strokes on macOS.",
+    FontSmoothing = "fontSmoothing": Text "\"auto\" | \"antialiased\" | \"subpixel-antialiased\"" "How glyph edges are smoothed (CSS's `-webkit-font-smoothing`, classes `antialiased` / `subpixel-antialiased`). The default is the theme's `font-smoothing`, else `\"auto\"`, which uses the platform's own text rendering. `\"antialiased\"` uses grayscale antialiasing with lighter strokes on macOS. `\"subpixel-antialiased\"` is ClearType on Windows, and `\"auto\"` elsewhere.",
     GridTemplateColumns = "gridTemplateColumns": Layout "string" "CSS grid tracks: `\"repeat(3, 1fr)\"`, `\"200px 1fr\"`, `minmax()`, `auto-fill` / `auto-fit`, line names (`\"[full-start] 1fr [content-start] 2fr [content-end full-end]\"`).",
     GridTemplateRows = "gridTemplateRows": Layout "string",
     GridAutoColumns = "gridAutoColumns": Layout "string" "Tracks of implicitly created columns.",
@@ -4548,6 +4551,7 @@ impl StyleKey {
                 None => None,
                 Some("auto") => Some(FontSmoothing::Auto),
                 Some("antialiased") => Some(FontSmoothing::Antialiased),
+                Some("subpixel-antialiased") => Some(FontSmoothing::SubpixelAntialiased),
                 Some(_) => return Err(StyleError::InvalidValue),
             }),
             K::TextDecorationThickness => PropertyValue::OptPoints(match value {

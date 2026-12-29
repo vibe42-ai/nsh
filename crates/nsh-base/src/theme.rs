@@ -15,7 +15,7 @@
 //! family lists; a number keeps whether it was written without a length
 //! unit, [`Tokens::is_unitless`], so a unitless `text-sm--line-height` is a
 //! multiple of the size, as in CSS; `font-smoothing` alone is a keyword,
-//! `auto` or `antialiased`, which [`Tokens::font_smoothing`] keeps). An app's
+//! the `fontSmoothing` keyword [`Tokens::font_smoothing`] keeps). An app's
 //! (`nsh.json` `"theme"`) goes over the default ([`DEFAULT_THEME`], shadcn's
 //! `neutral`); names it adds (`surface`, `up`, `radius-card`) are the app's
 //! own tokens, as variables a CSS theme adds are.
@@ -728,7 +728,7 @@ fn apply_css_vars(
                 match font_smoothing(value) {
                     Some(smoothing) => tokens.set_font_smoothing(smoothing),
                     None => ignored.push(format!(
-                        "`{name}`: {value} is neither `auto` nor `antialiased`"
+                        "`{name}`: {value} is not `auto`, `antialiased` or `subpixel-antialiased`"
                     )),
                 }
             }
@@ -1625,6 +1625,10 @@ mod tests {
         };
         assert_eq!(read("antialiased"), (Some(FontSmoothing::Antialiased), 0));
         assert_eq!(read("auto"), (Some(FontSmoothing::Auto), 0));
+        assert_eq!(
+            read("subpixel-antialiased"),
+            (Some(FontSmoothing::SubpixelAntialiased), 0)
+        );
         assert_eq!(read("none"), (None, 1));
         let overrides =
             theme_overrides(r#"{ "cssVars": { "dark": { "font-smoothing": "auto" } } }"#).unwrap();

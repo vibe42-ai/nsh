@@ -221,7 +221,7 @@ text("Made with ")
 | `fontVariant` | OpenType 特性：`["tabular-nums"]`、`"small-caps"`、`"oldstyle-nums"`、`"lining-nums"`、`"proportional-nums"` | `.tabular_nums()`、`.small_caps()`、`.oldstyle_nums()`、`.lining_nums()`、`.proportional_nums()` |
 | `fontFeatureSettings`、`fontVariationSettings` | CSS 文本：按标签设置 OpenType 特性（`"'liga' off"`），以及可变字体的轴（`"'GRAD' 150, 'wdth' 75"`）；见[字体](./fonts.md#可变字体) | `.font_feature_settings(..)`、`.font_variation_settings(..)` |
 | `writingDirection` | `"auto"`、`"ltr"`、`"rtl"`：段落的基础方向 | `.writing_direction(WritingDirection::Rtl)` |
-| `fontSmoothing` | 字形渲染方式，会继承。默认值是主题的 `font-smoothing`（[字体](./fonts.md#应用的默认字体)），未设置时为 `"auto"`，使用平台原有的渲染方式。选用 `"antialiased"` 可在 macOS 上开启灰度抗锯齿，笔画看起来更轻。 | `.font_smoothing(FontSmoothing::Antialiased)` |
+| `fontSmoothing` | 字形渲染方式，会继承。默认值是主题的 `font-smoothing`（[字体](./fonts.md#应用的默认字体)），未设置时为 `"auto"`，使用平台原有的渲染方式。选用 `"antialiased"` 可在 macOS 上开启灰度抗锯齿，笔画看起来更轻；选用 `"subpixel-antialiased"` 可在 Windows 上使用 ClearType。 | `.font_smoothing(FontSmoothing::Antialiased)` |
 
 这个设置在 macOS 的浏览器上生效。Web 上的文本和 `<Input>` 未设置时遵循 CSS 继承。设置 `"auto"`（或使用 `subpixel-antialiased` 类）可重置继承的值。macOS 的原生 `<Input>` 也按它绘制文字和占位文字。
 

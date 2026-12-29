@@ -2020,7 +2020,8 @@ fn keyword(u: &str) -> Option<Vec<Decl>> {
         "decoration-dashed" => sets(K::TextDecorationStyle, "dashed"),
         "decoration-wavy" => sets(K::TextDecorationStyle, "wavy"),
         "antialiased" => sets(K::FontSmoothing, "antialiased"),
-        // Tailwind's `-webkit-font-smoothing: auto`.
+        // Tailwind's `-webkit-font-smoothing: auto`, not the style's value of
+        // the same name.
         "subpixel-antialiased" => sets(K::FontSmoothing, "auto"),
         "decoration-auto" | "decoration-from-font" => sets(K::TextDecorationThickness, "auto"),
         "underline-offset-auto" => sets(K::TextUnderlineOffset, "auto"),

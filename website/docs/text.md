@@ -250,7 +250,7 @@ baseline. A view without text (an image, a colored box) stands on its bottom edg
 | `fontVariant` | OpenType features: `["tabular-nums"]`, `"small-caps"`, `"oldstyle-nums"`, `"lining-nums"`, `"proportional-nums"` | `.tabular_nums()`, `.small_caps()`, `.oldstyle_nums()`, `.lining_nums()`, `.proportional_nums()` |
 | `fontFeatureSettings`, `fontVariationSettings` | CSS text: OpenType features by tag (`"'liga' off"`), and the axes of a variable font (`"'GRAD' 150, 'wdth' 75"`); see [Fonts](./fonts.md#variable-fonts) | `.font_feature_settings(..)`, `.font_variation_settings(..)` |
 | `writingDirection` | `"auto"`, `"ltr"`, `"rtl"`: the base direction of the paragraph | `.writing_direction(WritingDirection::Rtl)` |
-| `fontSmoothing` | Inherited glyph rendering. The default is the theme's `font-smoothing` ([Fonts](./fonts.md#a-default-font-for-the-app)), else `"auto"`, which uses platform rendering. Choose `"antialiased"` for lighter grayscale rendering on macOS. | `.font_smoothing(FontSmoothing::Antialiased)` |
+| `fontSmoothing` | Inherited glyph rendering. The default is the theme's `font-smoothing` ([Fonts](./fonts.md#a-default-font-for-the-app)), else `"auto"`, which uses platform rendering. Choose `"antialiased"` for lighter grayscale rendering on macOS, or `"subpixel-antialiased"` for ClearType on Windows. | `.font_smoothing(FontSmoothing::Antialiased)` |
 
 The browser setting takes effect on macOS. Web text and `<Input>` follow CSS inheritance when unset. Set `"auto"` (or the `subpixel-antialiased` class) to reset an inherited value. The native macOS `<Input>` draws its text and placeholder with it too.
 

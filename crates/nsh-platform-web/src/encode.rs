@@ -1120,6 +1120,9 @@ fn text_css(
         Some(FontSmoothing::Antialiased) => {
             "-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;"
         }
+        Some(FontSmoothing::SubpixelAntialiased) => {
+            "-webkit-font-smoothing:subpixel-antialiased;-moz-osx-font-smoothing:auto;"
+        }
         _ => "",
     });
     if let Some(s) = shadow
@@ -2851,6 +2854,10 @@ mod tests {
         assert!(
             css(Some(FontSmoothing::Auto))
                 .contains("-webkit-font-smoothing:auto;-moz-osx-font-smoothing:auto;")
+        );
+        assert!(
+            css(Some(FontSmoothing::SubpixelAntialiased))
+                .contains("-webkit-font-smoothing:subpixel-antialiased;")
         );
         assert!(!css(None).contains("font-smoothing"));
         assert_eq!(
