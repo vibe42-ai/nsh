@@ -242,6 +242,10 @@ event id:drop onFileDragLeave
 expect Drop: enter 2: file:///tmp/a.txt file:///tmp/b%20c.png [text/plain image/png] leave
 event id:drop onFileDrop uris=file:///tmp/a.txt uris="file:///tmp/b c.png" uris=file:///tmp/c.pdf
 expect Drop: dropped 3: file:///tmp/a.txt file:///tmp/b c.png file:///tmp/c.pdf [text/plain image/png application/pdf]
+# Text dropped, with the same as HTML.
+listens id:drop onTextDrop
+event id:drop onTextDrop text="ls -l" html="<b>ls -l</b>"
+expect Drop: text ls -l html <b>ls -l</b>
 # An assistive technology performs an action.
 event id:action onAccessibilityAction actionName=increment
 expect Action: increment
@@ -262,6 +266,7 @@ covers [events] onMouseLeave
 covers [events] onFileDragEnter
 covers [events] onFileDragLeave
 covers [events] onFileDrop
+covers [events] onTextDrop
 covers [events] onAccessibilityAction
 # events-scroll
 tap id:case-events-scroll

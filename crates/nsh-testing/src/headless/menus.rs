@@ -394,10 +394,11 @@ impl Headless {
         self.done()
     }
 
-    /// Drops `text` (and `html`, the same as HTML, when not empty) at the
-    /// middle of what `selector` names, on the closest view around it that
-    /// takes text drops (a Rust component's such as `RichEditor`'s,
-    /// [`EventKind::TextDrop`]), as iOS delivers a drag of text.
+    /// The step `dropText(<selector>, <text>, <html>)`: text dragged from
+    /// another app or view (and `html`, the same as HTML, when not empty)
+    /// dropped on the middle of what `selector` names; it, or the nearest
+    /// view around it listening, hears `onTextDrop`. A text input there
+    /// keeps the text: the step fails.
     pub fn drop_text(&mut self, selector: &str, text: &str, html: &str) -> Result<(), String> {
         let parsed = Selector::parse(selector)?;
         self.step(format!("dropText({selector})"));
@@ -411,17 +412,17 @@ impl Headless {
         else {
             return Err(format!("`{selector}` has no frame to drop on"));
         };
-        // As UIKit routes a drag: the view under the point, or the closest
-        // one around it, that takes it.
+        // As the platforms route a drag: the view under the point, or the
+        // closest one around it, that takes it.
         let under = self.screen.hit_pointer_at(at, target);
-        let Some(id) = self
-            .screen
-            .chain(under)
-            .into_iter()
-            .find(|&id| self.screen.hears(id, EventKind::TextDrop))
-        else {
-            return Err(format!("no view at `{selector}` takes text drops"));
+        let Some(id) = self.screen.chain(under).into_iter().find(|&id| {
+            self.screen.input(id).is_some() || self.screen.hears(id, EventKind::TextDrop)
+        }) else {
+            return Err(format!("no view at `{selector}` listens to `onTextDrop`"));
         };
+        if self.screen.input(id).is_some() {
+            return Err(format!("the input at `{selector}` keeps the text"));
+        }
         self.send(
             id,
             EventKind::TextDrop,

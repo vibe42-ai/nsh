@@ -198,6 +198,15 @@ pub(crate) fn payload(kind: EventKind, value: serde_json::Value) -> Option<Event
         EventKind::Audio => crate::decode_audio_payload(&value),
         #[cfg(not(all(target_arch = "wasm32", feature = "browser-core")))]
         EventKind::Audio => audio_payload(&value),
+        // `{ text, html, pagePosition }`, as handlers get it.
+        EventKind::TextDrop => {
+            let (_, page_position, _) = pointer_at(&value);
+            EventPayload::TextDrop(Box::new(nsh_core::TextDrop::new(
+                text("text"),
+                text("html"),
+                page_position,
+            )))
+        }
         EventKind::Host => EventPayload::Json(value),
         // `{ name, data }`: what a registered component's `emit` sent.
         EventKind::NativeEvent => EventPayload::Native {

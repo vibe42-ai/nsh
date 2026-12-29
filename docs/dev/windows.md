@@ -307,7 +307,11 @@ queued `WM_CHAR` / `WM_SYSCHAR` (`PeekMessageW`) are removed only when the messa
 backend — queued none, and none are taken for it. An auto-repeat (`KeyEvent::repeat`) of a binding without `repeat`
 is consumed silently.
 Keys are matched by virtual key code (letters and digits on every layout, punctuation by the US `VK_OEM_*` keys); a
-focused text field counts as editing (`when`). With feature `dev`, Ctrl+R is never matched (the dev host reloads).
+focused text field counts as editing (`when`). The Menu key (`VK_APPS`) is matched as `shift+f10`
+(`Keystroke::from_menu_key`), also when a native component asks for it (`ComponentContext::shortcut`); a capture rule
+still knows it as itself. `DefWindowProc` turns that key's release into a `WM_CONTEXTMENU`, which the window answers
+itself after a binding took the press, as after a press that opened a context menu
+(`input::keyboard_context_menu_opened`). With feature `dev`, Ctrl+R is never matched (the dev host reloads).
 A focused secure text field (`secureTextEntry`, NSH's windowless RichEdit; hosted child `HWND`s receive their
 `WM_KEYDOWN` directly and never enter `keymap::key`) keeps the keys that type a character (including Space, keypad
 characters, non-US keys, and AltGr keys that queue a character or dead key), Backspace and Delete before shortcut
@@ -866,8 +870,8 @@ still clears to the opaque theme color and the system backdrop stays off.
 
 ## Local file drops
 
-Views listening to `onFileDrop` register an OLE `IDropTarget` for their surface
-window. The embedding UI thread must initialize OLE, as for other embedded COM
+Views listening to `onFileDrop` or `onTextDrop` register an OLE `IDropTarget` for
+their surface window. The embedding UI thread must initialize OLE, as for other embedded COM
 features (`OleInitialize`); the standalone runner already does so. Registration
 ends when the last destination disappears or the surface stops.
 
@@ -880,8 +884,8 @@ at entry, or yields no local file at drop, `DragEnter` and `Drop` read
 back to `UniformResourceLocator` (`CFSTR_INETURLA`, NUL-terminated ANSI),
 bounded to `MAX_URL_LEN` characters plus NUL and filtered through
 `nsh_core::platform::web_link` (only absolute `http:`/`https:` URLs with a
-host; plain-text formats are ignored and an unreadable or rejected URL does not
-accept the drag). The URL format carries no per-item association with
+host; plain-text formats are never read as links and an unreadable or rejected
+URL does not accept the drag). The URL format carries no per-item association with
 `CF_HDROP`, so a drag with local files delivers only the files (covering a
 browser dragging an image as a temporary file plus its URL); NSH does not read
 `FILEDESCRIPTOR`/`FILECONTENTS` on Windows, so an image a browser offers only
@@ -896,6 +900,16 @@ with `ReleaseStgMedium`; local-only drags keep `EventPayload::FileDrop` /
 drop, disablement and deletion clear the active destination. Applications
 decide what to do with the URLs; receiving a drop does not itself open or
 transfer a file.
+
+A drag is text (`onTextDrop`) when it offers `CF_UNICODETEXT` and none of
+`CF_HDROP`, the two URL formats and `FileGroupDescriptorW` (a file the source
+has yet to write, such as a mail dragged out of its list), whatever those turn
+out to hold. `Drop` reads the string whole, unlike a URL, and the `HTML Format`
+fragment beside it for `html`. Its listeners are counted apart from the files'.
+The closest one within the modal takes it (`input::drop_target`), and none does
+over a text input: NSH's inputs are its own drawing and take no drops, and text
+meant for one is not the view's around it. Hovering text answers Copy or None
+and is no active destination, so nothing enters or leaves.
 
 This implementation still needs compilation and Explorer drag verification on
 Windows, including target switching, cancellation, modal isolation, directories

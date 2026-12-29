@@ -3522,6 +3522,32 @@ const report = (v) => text(String(v));
     }
 
     #[test]
+    fn a_text_drop_delivers_its_text_html_and_point() {
+        let host = Host::new().unwrap();
+        host.eval_source(
+            r#"
+            import { element, prop } from "nsh:rt";
+            const target = element("view");
+            prop(target, "onTextDrop", (e) => {
+                globalThis.seen = [e.text, e.html, `${e.pagePosition.x},${e.pagePosition.y}`];
+            });
+        "#,
+        )
+        .unwrap();
+        let drop =
+            nsh_core::TextDrop::new("ls\n".into(), "<b>ls</b>".into(), point(px(3.0), px(4.5)));
+        host.dispatch_event(
+            2,
+            EventKind::TextDrop,
+            &EventPayload::TextDrop(Box::new(drop)),
+        );
+        host.cx.with(|cx| {
+            let seen: Vec<String> = cx.globals().get("seen").unwrap();
+            assert_eq!(seen, ["ls\n", "<b>ls</b>", "3,4.5"]);
+        });
+    }
+
+    #[test]
     fn file_drag_entry_delivers_metadata_before_drop_and_keeps_no_argument_handlers() {
         let host = Host::new().unwrap();
         host.eval_source(

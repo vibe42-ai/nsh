@@ -688,7 +688,8 @@ The paths below keep their existing behavior:
   (Escape going back, Tab, scrolling); a match is consumed and reported as the root's `KeyCommand`. Quit, Hide, Hide
   Others, Minimize and Full Screen cannot be bound (`Keystroke::reserved`), so the app menu keeps them; Cmd+W, the
   Edit menu's keys give way to a binding; built with `dev`, Cmd+R is never matched
-  (`Keystroke::reloads`), so the dev host's reload monitor gets it. An auto-repeat (`isARepeat`) of a binding without
+  (`Keystroke::reloads`), so the dev host's reload monitor gets it. The Menu key of a PC keyboard (virtual key code 110)
+  is matched as Shift+F10 (`context_menu_key`). An auto-repeat (`isARepeat`) of a binding without
   `repeat` is consumed silently. A surface takes the key while the
   window's first responder is inside its root (a field or hosted view there counts as editing: `when`), or is the
   window itself. The key is read as `Keystroke`: virtual key codes for named and function keys, else the character
@@ -1213,7 +1214,7 @@ taken only when what they show changed:
 
 `file_drop.rs` registers for `public.url` alongside file URL, file promise and image
 types. It uses `nsh_core::platform::web_link` on the `public.url` flavour to accept
-absolute HTTP(S) links. Plain text remains a text drag. The backend keeps the offered
+absolute HTTP(S) links. Plain text is a drag of its own (below). The backend keeps the offered
 URLs and MIME types from entry through target changes and sends them with
 `onFileDragEnter`. Finder file references are resolved with `filePathURL` so apps can
 preview filenames. Drop uses the same classifier and converts `draggingLocation` to
@@ -1245,3 +1246,18 @@ them may never end. The backend requests promised files on drop and delivers the
 event once those files and any inline pictures have been read. The drop operation
 prefers Copy and falls back to Generic if the source offers it (`drop_operation`).
 Move and Link operations are refused, including at `prepareForDragOperation:`.
+
+## Text drags
+
+A drag is text (`onTextDrop`) when an item offers `NSPasteboardTypeString` and none a
+type the root views register for as files (`file_types`: file URLs, promises, pictures
+and `public.url`), taken by this app or not (`offers_text`). `State` counts the
+views that take text apart from those that take files. The root views, those of windows
+opened later included, register for the string type only while a view takes text, so an
+embedding app keeps its text drags otherwise. AppKit adds the types of a second
+`registerForDraggedTypes:` to the first's, so `register` unregisters first.
+
+`input::drop_target` finds the view, stopping at an input. An input's own text view is
+offered the drag before the root and keeps it (`text_entered` answers for files and
+links only). The drop reads each item's string and `public.html`, joined by line breaks.
+`FileDragEnter` and `FileDragLeave` are never sent for text.

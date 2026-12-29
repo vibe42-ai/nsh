@@ -240,6 +240,11 @@ final class InputBox extends FrameLayout implements Node {
                         && FileDrops.offersFiles(event.getClipDescription())) {
                     return false;
                 }
+                // A text file's drag is known for one only now.
+                if (event.getAction() == android.view.DragEvent.ACTION_DROP
+                        && mounter.host.drops.dropOnInput(InputBox.this, event)) {
+                    return true;
+                }
                 return super.onDragEvent(event);
             }
 
@@ -1012,6 +1017,21 @@ final class InputBox extends FrameLayout implements Node {
         android.view.ActionMode m = textActions;
         textActions = null;
         if (m != null) m.finish();
+    }
+
+    /**
+     * Text dropped at ({@code x}, {@code y}) of the window that TextView left to {@link FileDrops}, for the types it
+     * came with: it goes in where it was let go, as the drops TextView takes. False in a read-only input.
+     */
+    boolean dropText(String text, float x, float y) {
+        if (!editable) return false;
+        int[] at = new int[2];
+        edit.getLocationInWindow(at);
+        edit.requestFocus();
+        int offset = edit.getOffsetForPosition(x - at[0], y - at[1]);
+        if (offset >= 0) edit.setSelection(offset);
+        insertText(text);
+        return true;
     }
 
     /**

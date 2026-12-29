@@ -919,7 +919,8 @@ fn open_at(window: &gtk::Window, open: &OpenWindow, content: Size<Points>) {
 fn follow_root(surface: &Rc<Surface>, id: NodeId, window: &gtk::Window, view: &NshView) {
     // The app's shortcuts, with the focus in its content first.
     crate::keymap::attach(surface, view);
-    // File drops into this window when any view listens to `onFileDrop`.
+    // Drops into this window when any view listens to `onFileDrop` or
+    // `onTextDrop`.
     crate::file_drop::attach(surface, view);
     // The keyboard scrolls its scroll views.
     crate::scroll::watch_keys(surface, window, view);

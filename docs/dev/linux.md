@@ -198,6 +198,16 @@ arrives as its link (`links`) rather than as a file there. Removing the last des
 removes the controller; disabling or deleting the current target clears its drag state.
 The implementation lives in `file_drop.rs`.
 
+Views listening to `onTextDrop` install a second root `GtkDropTarget`, for strings, on
+every window (one that opens later too), counted apart from the files': either kind of
+listener comes and goes while the other stays. It is in the bubble phase, after the
+widgets under the pointer, so GTK's text inputs keep the text dragged over them; the
+capture-phase file controller would take it from them. It refuses a drag that also offers
+a `GdkFileList` or `text/x-moz-url`, prefers Copy and gives the string to the closest
+listener within its modal, never past a text input (its padding, a read-only one). Nothing
+is reported while the drag hovers, empty text is no drop, and `html` is empty: the
+controller reads the string only.
+
 ## Keyboard
 
 A key goes through the window's controllers in GTK's order: capture from the window down to the focus widget, then
@@ -231,7 +241,8 @@ bubble back up. What NSH adds:
   controllers (in the bubble phase a field would take Ctrl+A or Ctrl+Return first); one `gtk::Shortcut` per binding
   (newest first, a `<Control><Shift>p` trigger, which GTK also matches on the Latin group's keys; a shifted key other
   than a letter is named by the keyval Shift types on the display's layout, `shift+/` as `<Shift>question`, since
-  GTK compares the event's keyval); its action fires only where the binding may (the
+  GTK compares the event's keyval; a binding of `shift+f10` has the triggers `Menu` and `<Shift>Menu` too, as the Menu
+  key is matched as that keystroke, `Keystroke::from_menu_key`); its action fires only where the binding may (the
   focus in another surface: never; in a text widget or hosted widget: only bindings `in_text`), reports the root's
   `KeyCommand` and stops the key, else lets GTK go on. The window key path dispatches application-menu shortcuts
   (`chrome.rs`) after app bindings and a custom view's capture decision, before native defaults. Exact layout

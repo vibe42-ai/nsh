@@ -101,6 +101,8 @@ public class NshView extends FrameLayout {
     private final TouchTracker touches;
     /** This window's shortcuts, raw keys, capture rules and Tab traversal. */
     private final KeyDispatch keys;
+    /** The drags this window takes. */
+    final FileDrops drops;
     private final ViewTreeObserver.OnTouchModeChangeListener keyboardFocus = inTouchMode -> {
         if (!inTouchMode) focusForKeyboard();
     };
@@ -287,8 +289,9 @@ public class NshView extends FrameLayout {
         addView(root, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         touches = new TouchTracker(mounter, this);
         mounter.touchTrackers.add(touches);
-        // Files dragged in from other apps (`onFileDrop`).
-        setOnDragListener(new FileDrops(mounter, this));
+        // Files and text dragged in (`onFileDrop`, `onTextDrop`).
+        drops = new FileDrops(mounter, this);
+        setOnDragListener(drops);
         keys = new KeyDispatch(mounter, root, 1);
         setClipChildren(false);
         // Holds focus when no input does (see InputBox.blur).

@@ -1174,6 +1174,41 @@ fn file_drop_callbacks_keep_urls_and_disabled_targets_unmount_their_events() {
 }
 
 #[test]
+fn text_drops_reach_rust_listeners_with_their_html_and_point() {
+    use crate::prelude::*;
+    #[component]
+    fn DropView() -> impl IntoElement {
+        let received = signal(String::new());
+        view()
+            .on_text_drop(move |drop: &TextDrop| {
+                let at = drop.page_position;
+                received.set(format!("{} {} {},{}", drop.text, drop.html, at.x.0, at.y.0))
+            })
+            .child(text(move || received.get()))
+    }
+    let mut c = core();
+    c.mount_root(&crate::element::Root::of::<DropView>());
+    let batch = c.commit().unwrap();
+    let host = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Events { id, events } if events.contains(EventKind::TextDrop) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let drop = TextDrop::new("ls".into(), "<b>ls</b>".into(), point(px(3.0), px(4.0)));
+    assert!(c.component_event(
+        host,
+        EventKind::TextDrop,
+        &EventPayload::TextDrop(Box::new(drop))
+    ));
+    let delivered = c.commit().unwrap();
+    assert!(delivered.items.iter().any(|item| matches!(item,
+        MountItem::Text { text, .. } if text.text == "ls <b>ls</b> 3,4")));
+}
+
+#[test]
 fn mouse_ups_reach_rust_listeners_with_their_positions_and_button() {
     use crate::prelude::*;
     #[component]

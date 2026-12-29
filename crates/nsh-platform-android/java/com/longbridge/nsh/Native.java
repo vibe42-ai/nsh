@@ -522,7 +522,7 @@ final class Native {
     /**
      * A file drag for node {@code id}: {@link #FILE_DRAG_ENTER} with the files offered (none yet on Android, which
      * opens a drag's data only at the drop) or {@link #FILE_DROP} with the dropped files' app-owned copies, as
-     * {@code file:} URLs; a drop's point ({@code x}, {@code y}) in the surface's points.
+     * {@code file:} URLs, and the web links dropped; a drop's point ({@code x}, {@code y}) in the surface's points.
      */
     static native void fileDrop(long handle, int id, int kind, String[] uris, float x, float y);
 

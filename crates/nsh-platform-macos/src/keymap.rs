@@ -96,13 +96,19 @@ pub(crate) fn pressed(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     if cfg!(feature = "dev") && stroke.is_some_and(|k| k.reloads(Os::MacOs)) {
         return false;
     }
+    // Only what the bindings are matched with: the Menu key edits nothing.
+    let matched = context_menu_key(
+        event.keyCode(),
+        crate::input::modifiers(event.modifierFlags()),
+    )
+    .or(stroke);
     // A secure field (a password) keeps the characters typed into it:
     // no binding takes them or hears them (nsh#6800).
-    if types_secret(&window, event, stroke) {
+    if types_secret(&window, event, matched) {
         return false;
     }
     let repeat = event.isARepeat();
-    let found = match stroke {
+    let found = match matched {
         Some(keystroke) => table.find_with(window_root, keystroke, focus, repeat),
         None => nsh_core::keymap::KeyMatch::None,
     };
@@ -385,6 +391,16 @@ pub(crate) fn keystroke(event: &NSEvent) -> Option<Keystroke> {
     Some(Keystroke { modifiers, key })
 }
 
+/// The keystroke the bindings are matched with when virtual key `code` is
+/// the Menu key of a PC keyboard (`kVK_ContextualMenu`), held with
+/// `modifiers` ([`Keystroke::from_menu_key`]).
+fn context_menu_key(code: u16, modifiers: Modifiers) -> Option<Keystroke> {
+    const CONTEXTUAL_MENU: u16 = 110;
+    (code == CONTEXTUAL_MENU)
+        .then(|| Keystroke::from_menu_key(modifiers))
+        .flatten()
+}
+
 /// Whether `event` is the dev host's reload (Cmd+R): the raw keys leave it
 /// to the reload monitor, as the keymap does.
 pub(crate) fn reloads(event: &NSEvent) -> bool {
@@ -488,6 +504,19 @@ mod tests {
         assert_eq!(super::function_key_code(20), Some(90));
         assert_eq!(super::function_key_code(0), None);
         assert_eq!(super::function_key_code(21), None);
+    }
+
+    #[test]
+    fn the_menu_key_takes_the_bindings_of_shift_f10() {
+        use nsh_core::keymap::{Keystroke, Modifiers};
+        let bound = Keystroke::parse("shift+f10", nsh_core::platform::Os::MacOs).ok();
+        assert!(bound.is_some());
+        let none = Modifiers::default();
+        assert_eq!(super::context_menu_key(110, none), bound);
+        let ctrl = Modifiers { ctrl: true, ..none };
+        assert_eq!(super::context_menu_key(110, ctrl), None);
+        // F10 is no Menu key.
+        assert_eq!(super::context_menu_key(109, none), None);
     }
 
     /// A key event's letter is its own, with Shift as without: not the

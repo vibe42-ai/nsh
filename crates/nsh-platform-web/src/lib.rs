@@ -2340,9 +2340,13 @@ fn key_of(code: u32) -> Option<Key> {
     })
 }
 
+/// [`nsh_key`]'s code of the keyboard's Menu key (`ContextMenu`), no
+/// [`Key`]: it is matched as Shift+F10 ([`Keystroke::from_menu_key`]).
+const MENU_KEY: u32 = 270;
+
 /// Matches a key against the app's shortcuts (`nsh/keymap`) on the spot,
 /// while the browser's key event is handled: `key` as [`key_of`] takes
-/// it, `modifiers` bits 1 Ctrl, 2 Alt, 4 Shift, 8 Meta (Command, the
+/// it or [`MENU_KEY`], `modifiers` bits 1 Ctrl, 2 Alt, 4 Shift, 8 Meta (Command, the
 /// Windows key), `focus` bits 1 when a text field has the focus and 2 when
 /// a control that Return and Space press has it (they then fire only the
 /// focus' own bindings, [`Keymap::find_at`](nsh_core::keymap::Keymap::find_at)),
@@ -2356,16 +2360,20 @@ fn key_of(code: u32) -> Option<Key> {
 /// leaving the negative sentinels distinct.
 #[unsafe(no_mangle)]
 pub extern "C" fn nsh_key(key: u32, modifiers: u32, focus: u32, repeat: u32) -> f64 {
-    let Some(key) = key_of(key) else { return -1.0 };
-    let keystroke = Keystroke {
-        modifiers: Modifiers {
-            ctrl: modifiers & 1 != 0,
-            alt: modifiers & 2 != 0,
-            shift: modifiers & 4 != 0,
-            cmd: modifiers & 8 != 0,
-            alt_graph: false,
-        },
-        key,
+    let modifiers = Modifiers {
+        ctrl: modifiers & 1 != 0,
+        alt: modifiers & 2 != 0,
+        shift: modifiers & 4 != 0,
+        cmd: modifiers & 8 != 0,
+        alt_graph: false,
+    };
+    let keystroke = if key == MENU_KEY {
+        Keystroke::from_menu_key(modifiers)
+    } else {
+        key_of(key).map(|key| Keystroke { modifiers, key })
+    };
+    let Some(keystroke) = keystroke else {
+        return -1.0;
     };
     let found = KEYMAP.with(|k| {
         k.borrow().as_ref().map_or(KeyMatch::None, |k| {

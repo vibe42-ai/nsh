@@ -242,6 +242,16 @@ fn aux_click_reports_named_and_extra_buttons_and_rejects_left_or_invalid() {
 }
 
 #[test]
+fn dropped_text_keeps_its_html_and_point() {
+    let sent = json!({ "text": "ls", "html": "<b>ls</b>", "pagePosition": { "x": 3, "y": 4.5 } });
+    let Some(EventPayload::TextDrop(drop)) = payload(EventKind::TextDrop, sent) else {
+        panic!("dropped text is a TextDrop payload");
+    };
+    assert_eq!((&*drop.text, &*drop.html), ("ls", "<b>ls</b>"));
+    assert_eq!(drop.page_position, point(px(3.0), px(4.5)));
+}
+
+#[test]
 fn file_drop_classifies_web_links_and_drops_unacceptable_schemes() {
     let Some((EventKind::FileDrop, EventPayload::FileContents(contents))) = crate::event::file_drop(
         false,

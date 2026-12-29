@@ -1417,6 +1417,19 @@ fn a_test_presses_with_the_middle_and_side_buttons() {
 }
 
 #[test]
+fn a_test_drops_text_on_the_view_that_takes_it() {
+    let run = TestRun {
+        compile: compiler(vec![nsh_base::registry()]),
+        ..test_run(None)
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testing/text-drop");
+    let results = run_file(&run, &dir.join("App.test.tsx"), &mut |_| {}).unwrap();
+    let failed: Vec<_> = results.iter().filter(|r| r.failure.is_some()).collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert_eq!(results.len(), 2);
+}
+
+#[test]
 fn a_test_turns_a_mouse_wheel_with_the_keys_it_holds() {
     let run = TestRun {
         compile: compiler(vec![nsh_base::registry()]),

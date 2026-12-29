@@ -1198,13 +1198,10 @@ impl Item {
         data?.firstObject()
     }
 
-    /// The type of the file this item is, if it is one: an item that is no
-    /// text, link or image gives its first file type (a document copied in
-    /// Files offers `com.adobe.pdf` or `org.openxmlformats.spreadsheetml.sheet`,
-    /// no file URL); one whose provider suggests a name is a file even when
-    /// its type is text (a `.csv` or `.txt` copied in Files offers
-    /// `public.comma-separated-values-text` or `public.plain-text`), and
-    /// gives its first type that is data but no link. Images are read apart.
+    /// The type of the file this item is, if it is one, as a drag's items
+    /// ([`crate::file_drop::file_type_of`]; a document copied in Files
+    /// offers `com.adobe.pdf` or `org.openxmlformats.spreadsheetml.sheet`, no
+    /// file URL). Links and images are read apart.
     fn file_type(&self) -> Option<Retained<NSString>> {
         use crate::file_drop::conforms;
         let link_or_image =
@@ -1212,15 +1209,7 @@ impl Item {
         if self.types.iter().any(|kind| link_or_image(&kind)) {
             return None;
         }
-        if self.suggested.is_some() {
-            return self.types.iter().find(|kind| conforms(kind, "public.data"));
-        }
-        if self.types.iter().any(|kind| conforms(&kind, "public.text")) {
-            return None;
-        }
-        self.types
-            .iter()
-            .find(|kind| crate::file_drop::is_file_type(kind))
+        crate::file_drop::file_type_of(&self.types, self.suggested.is_some())
     }
 
     /// Whether this item is a text file ([`Item::file_type`]).

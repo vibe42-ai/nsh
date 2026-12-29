@@ -939,6 +939,13 @@ pub(crate) fn file_drop(p: &EventPayload) -> Option<Cow<'_, FileDropEvent>> {
     }
 }
 
+pub(crate) fn text_drop(p: &EventPayload) -> Option<Cow<'_, crate::TextDrop>> {
+    match p {
+        EventPayload::TextDrop(drop) => Some(Cow::Borrowed(drop)),
+        _ => None,
+    }
+}
+
 pub(crate) fn file_drag(p: &EventPayload) -> Option<Cow<'_, FileDragEvent>> {
     match p {
         EventPayload::FileDrop(uris) | EventPayload::FileDropAt { uris, .. } => {

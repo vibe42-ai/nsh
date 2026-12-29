@@ -2074,6 +2074,17 @@ pub trait Interactive: Element {
         )
     }
 
+    /// Text dragged from another app or view was dropped on it: a drag
+    /// that offers no file, picture or web link ([`Self::on_file_drop`]).
+    /// A text input under the pointer keeps the text, and nothing reports
+    /// the drag before it is dropped.
+    fn on_text_drop<M>(self, listener: impl IntoListener<crate::TextDrop, M>) -> Self {
+        self.on(
+            EventKind::TextDrop,
+            events::typed(listener.into_listener(), events::text_drop),
+        )
+    }
+
     /// Makes it a drag source carrying `value` to the drop destinations of
     /// the app ([`Self::on_drop`]; TSX `dragValue`), as GPUI's `on_drag`
     /// and SwiftUI's `draggable`. A pointer drags once it moved 4 points,

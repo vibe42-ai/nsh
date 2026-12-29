@@ -138,6 +138,21 @@ fn keystroke_of(usage: u16, typed: &str, mut modifiers: Modifiers) -> Option<Key
     Some(Keystroke { modifiers, key })
 }
 
+/// The keystroke the bindings are matched with when `key` is the Menu key of
+/// a PC keyboard ([`menu_keystroke`]).
+fn menu_key(key: &UIKey) -> Option<Keystroke> {
+    menu_keystroke(code(key), modifiers(key))
+}
+
+/// [`Keystroke::from_menu_key`] when HID usage `code` is the Menu key
+/// (`Keyboard Application`), held with `modifiers`.
+fn menu_keystroke(code: isize, modifiers: Modifiers) -> Option<Keystroke> {
+    const KEYBOARD_APPLICATION: isize = 0x65;
+    (code == KEYBOARD_APPLICATION)
+        .then(|| Keystroke::from_menu_key(modifiers))
+        .flatten()
+}
+
 /// Whether HID usage `usage` is one of the keypad's operators (`/`, `*`,
 /// `-`, `+`) or its decimal point.
 fn is_keypad_operator(usage: u16) -> bool {
@@ -185,7 +200,7 @@ pub(crate) fn began(
         let Some(table) = state.table.borrow().clone() else {
             continue;
         };
-        let stroke = keystroke(&key);
+        let stroke = menu_key(&key).or_else(|| keystroke(&key));
         // The dev host's Cmd+R reloads, whatever the app binds.
         if cfg!(feature = "dev") && stroke.is_some_and(|s| s.reloads(nsh_core::platform::Os::Ios)) {
             continue;
@@ -481,7 +496,7 @@ pub(crate) fn root_began(target: &EventTarget, presses: &NSSet<UIPress>) -> bool
 mod tests {
     use nsh_core::{keymap::Keystroke, platform::Os};
 
-    use super::{Modifiers, keystroke_of, typed_text};
+    use super::{Modifiers, keystroke_of, menu_keystroke, typed_text};
 
     /// The keypad's operators match the bindings the main keyboard's
     /// characters do: `+` is `shift+=`, `*` is `shift+8`, and `-`, `/` and
@@ -509,6 +524,18 @@ mod tests {
             ..none
         };
         assert_eq!(keystroke_of(46, "=", shift), parse("shift+="));
+    }
+
+    #[test]
+    fn the_menu_key_takes_the_bindings_of_shift_f10() {
+        let bound = Keystroke::parse("shift+f10", Os::Ios).ok();
+        assert!(bound.is_some());
+        let none = Modifiers::default();
+        assert_eq!(menu_keystroke(101, none), bound);
+        let cmd = Modifiers { cmd: true, ..none };
+        assert_eq!(menu_keystroke(101, cmd), None);
+        // F10's own usage is no Menu key.
+        assert_eq!(menu_keystroke(67, none), None);
     }
 
     #[test]

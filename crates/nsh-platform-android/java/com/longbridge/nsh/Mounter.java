@@ -5045,7 +5045,7 @@ final class Mounter {
         return (events.get(id) & (1L << kind)) != 0;
     }
 
-    /** Whether {@code id} takes a drop of text ({@code TextDrop}): it listens and is enabled. */
+    /** Whether {@code id} takes a drop of text: it listens to `onTextDrop` and is enabled. */
     boolean takesTextDrops(int id) {
         return wants(id, Native.TEXT_DROP) && keyEnabled(id);
     }

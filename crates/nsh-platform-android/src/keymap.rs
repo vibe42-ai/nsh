@@ -135,6 +135,8 @@ const META_CTRL_ON: i32 = 0x1000;
 const META_META_ON: i32 = 0x10000;
 /// The right Alt key: AltGr on the layouts that have it.
 const META_ALT_RIGHT_ON: i32 = 0x20;
+/// `KeyEvent.KEYCODE_MENU`.
+const KEYCODE_MENU: i32 = 82;
 
 /// A view's table, and the keys whose press the table consumed and that
 /// are still down.
@@ -199,9 +201,13 @@ fn remove(keys: &mut Vec<i32>, code: i32) -> bool {
 /// types no ASCII there is the US layout's key of the same code.
 /// Bindings name keys by the US layout's characters, so the keypad's `+`
 /// and `*` are `shift+=` and `shift+8`, as on the main keyboard (`"+"` is
-/// no valid binding); its `-`, `/` and `.` are themselves.
+/// no valid binding); its `-`, `/` and `.` are themselves. The Menu key is
+/// `shift+f10` ([`Keystroke::from_menu_key`]).
 pub(crate) fn keystroke(code: i32, unicode: i32, meta: i32) -> Option<Keystroke> {
     let mut modifiers = modifiers(meta);
+    if code == KEYCODE_MENU {
+        return Keystroke::from_menu_key(modifiers);
+    }
     let key = match Key::from_android_keycode(code)? {
         us @ Key::Char(c) if c != ' ' => match char::from_u32(unicode as u32) {
             Some(c) if c.is_ascii_graphic() => Key::Char(c.to_ascii_lowercase()),
@@ -606,6 +612,11 @@ fn shortcut(
         (found, typed_fired)
     };
     if let Some(id) = found.fired() {
+        if code == KEYCODE_MENU {
+            // A system key to `note_key`, but here a keyboard's Shift+F10:
+            // the focus in what the binding opens shows, and comes back.
+            host.input_with(nsh_core::platform::InputModality::Keyboard);
+        }
         let payload = match &fired_text {
             Some(text) => nsh_core::keymap::typed_payload(id, text),
             None => EventPayload::Value(PayloadValue::Number(f64::from(id))),
@@ -1006,6 +1017,16 @@ mod tests {
         // A layout typing another letter there (AZERTY's A on Q's key).
         assert_eq!(keystroke(45, 'a' as i32, 0), parse("a"));
         assert_eq!(keystroke(59, 0, META_SHIFT_ON), None);
+    }
+
+    /// The Menu key is matched as Shift+F10, alone or held with Shift.
+    #[test]
+    fn the_menu_key_is_shift_f10() {
+        let bound = Keystroke::parse("shift+f10", nsh_core::platform::Os::Android).unwrap();
+        assert_eq!(keystroke(KEYCODE_MENU, 0, 0), Some(bound));
+        assert_eq!(keystroke(KEYCODE_MENU, 0, META_SHIFT_ON), Some(bound));
+        assert_eq!(keystroke(140, 0, META_SHIFT_ON), Some(bound));
+        assert_eq!(keystroke(KEYCODE_MENU, 0, META_CTRL_ON), None);
     }
 
     /// The keypad's operators match the bindings the main keyboard's

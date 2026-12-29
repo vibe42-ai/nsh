@@ -12,19 +12,14 @@ files and links.
 
 iOS (`UIDropInteraction`) and Android (`View.DRAG_FLAG_GLOBAL` drags from
 another app in split screen or a freeform window) deliver the same events. Their
-drags carry no local paths until the drop, so `on_file_drag_enter` reports no
-URLs there, and the drop copies each item into the app's temporary directory
-and reports those copies' `file:` URLs. Neither platform delivers web links yet
-(`links` is empty).
+drags carry no local paths and no addresses until the drop, so
+`on_file_drag_enter` reports no URLs and no links there (UIKit does tell the
+files' types, in `mime_types`), and the drop copies each file into the app's
+temporary directory and reports those copies' `file:` URLs, with the web links
+in `links`.
 
-Both also deliver a drag of text (`EventKind::TextDrop`, Rust components only:
-`RichEditor` inserts it where it was let go). A text input keeps the text drags
-that reach it. Elsewhere the closest view around the drop that listens and is
-enabled gets the text, and its HTML when the drag has some. On Android the
-surface's drag listener (`FileDrops.java`) takes a text drag that no input took:
-the drag of another app in split screen or a freeform window, or the app's own
-selected text, which `TextView` drags when held. It reads only the text the drag
-carries (an item's text, or its HTML as text), never a content URI.
+A drag of text is an event of its own, `onTextDrop` (`EventKind::TextDrop`), on
+all of these but the GPUI backend ("Text drops" below).
 
 The web backend hands over contents instead of paths, and also delivers web
 links from `text/uri-list` when a drop carries no `Files`. A browser gives a
@@ -68,7 +63,8 @@ the read files in `files` or classified web links in `links` at the drop, and
   absolute `http:` / `https:` URLs with a non-empty host (at most
   `open_url::MAX_URL_LEN` bytes) and returns the normalized URL; other schemes
   (`javascript:`, `data:`, `ftp:`, `file:` as a link) and relative URLs are
-  dropped silently. Plain text that looks like a URL is not a link: backends
+  dropped silently. Plain text that looks like a URL is not a link but text
+  ("Text drops" below): backends
   read only URL drag flavours (AppKit `public.url`, Win32
   `UniformResourceLocatorW` / `UniformResourceLocator`, GTK `GdkFileList` /
   `text/x-moz-url`, Web `text/uri-list`), never plain-text flavours.
@@ -86,9 +82,9 @@ the read files in `files` or classified web links in `links` at the drop, and
   and Win32, the URL flavour carries no per-item association with files, so a
   drag carrying files delivers files only.) A drag offering only web links is
   accepted by a destination listening to `on_file_drop` (Copy operation), and
-  `on_file_drag_enter` reports its `links` (on the Web, browsers hide drag
-  data until drop, so entry leaves `links` empty and a `text/uri-list` drop
-  with no acceptable link emits `on_file_drag_leave` instead of `on_file_drop`).
+  `on_file_drag_enter` reports its `links` (the Web, iOS and Android hide drag
+  data until drop, so entry leaves `links` empty and a drop with no acceptable
+  link emits `on_file_drag_leave` instead of `on_file_drop`).
   A drag with neither acceptable files nor acceptable links remains refused.
 - The native destination is the closest eligible ancestor of the hit view.
   It must listen to FileDrop and be enabled. Native modal roots bound the search.
@@ -116,6 +112,49 @@ the read files in `files` or classified web links in `links` at the drop, and
   drag operation is refused. Delivery means the user dropped the URI list, not
   that the application accepted or read the files. No transfer starts
   automatically.
+
+## Text drops
+
+- `Interactive::on_text_drop(listener)` (TSX `onTextDrop`) receives
+  `TextDrop { text, html, page_position }`: the plain text, never empty, the same
+  content as HTML (empty when the drag offers none, and always on GTK, which reads
+  the string alone) and where it was let go, as
+  `FileDropEvent::page_position`. `RichEditor` listens to it and inserts the text
+  where it was let go.
+- A drag is one kind only. An item with a local file, a content URI, a file
+  name, a picture or a promised file is a file; an `http:` / `https:` link is a
+  link; otherwise non-empty plain text is text. The desktops and the Web go by
+  the types on offer: a link they do not take (`mailto:`) makes the drag no text
+  either. HTML comes with the text and is never the reason to take a drag.
+  `on_file_drop` gets no text, so a view listening to files only refuses it.
+- iOS tells a text file from text by the item's name (`file_drop::file_type_of`,
+  shared with the paste of files): a named item is a file even when its type is
+  text, and an unnamed item with text is that text, even with other data beside
+  it (`com.apple.webarchive` of a page's selection). An item with an image stays
+  a file, and one with an address (`public.url`) and no file is a link.
+- On iOS and Android a link that also offers its address as text goes to the
+  closest view that takes either, as the link where that view listens to
+  `on_file_drop`, else as the text: `RichEditor` inserts it.
+- The closest view around the pointer that listens and is enabled takes the
+  text. A text input nearer keeps it: `input::drop_target` on AppKit and Win32,
+  `input::drop_target_in` on GTK and `textReceiver` in `nsh.js` stop at one, and
+  UIKit gives the input's own drop interaction the drag first.
+- There is no enter or leave event. While a drag of text hovers, a backend
+  answers the system only whether a view takes it (the copy operation).
+- The backends register for text apart from files: a root registered for strings
+  while no view listens would take text drags from the views of an embedding
+  app, and one registration for both would miss a text listener that comes while
+  a file listener stays. The desktops keep two sets of destinations in
+  `file_drop::State`. AppKit registers the root views again as either becomes empty
+  or stops being so, and GTK has a controller for each, that of text in the bubble
+  phase, after GTK's own text inputs.
+- On Android the surface's drag listener (`FileDrops.java`) takes a text drag
+  that no input took: the drag of another app in split screen or a freeform
+  window, or the app's own selected text, which `TextView` drags when held. It
+  reads only the text the drag carries (an item's text, or its HTML as text),
+  never a content URI.
+- Headless, `app.dropText(selector, text, html?)` (`Headless::drop_text`) drops
+  text as the platforms route it.
 
 ## Implementation sequence
 

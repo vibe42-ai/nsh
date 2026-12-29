@@ -876,7 +876,7 @@ pub const EVENTS: &[(EventKind, u32, &str, &str)] = &[
         EventKind::FileDragEnter,
         on::ALL,
         "(e: { uris: string[]; mimeTypes: string[]; links: string[] }) => void",
-        "A drag of local files or web links entered this destination (desktops, iOS and Android) with its offered file URLs and each one's MIME type by its name (`\"\"` when the name says none), and its `http:`/`https:` `links` (a link or an image dragged out of a web page); no file is read. GTK waits for its file-list preload; iOS and Android read files only on drop, so they offer no URLs; the Web offers no URLs, only the types the browser shows.",
+        "A drag of local files or web links entered this destination (desktops, iOS and Android) with its offered file URLs and each one's MIME type by its name (`\"\"` when the name says none), and its `http:`/`https:` `links` (a link or an image dragged out of a web page); no file is read. GTK waits for its file-list preload; iOS, Android and the Web hand over URLs and links only on drop: before it iOS and the Web tell the files' types, Android nothing.",
     ),
     (
         EventKind::FileDragLeave,
@@ -889,6 +889,12 @@ pub const EVENTS: &[(EventKind, u32, &str, &str)] = &[
         on::ALL,
         "(e: { uris: string[]; mimeTypes: string[]; pagePosition?: { x: number; y: number }; files: { file: File | null; name: string; type: string; size: number; status: \"read\" | \"tooLarge\" }[]; links: string[] }) => void",
         "Local file URLs or web links dropped on this destination (desktops, iOS, Android and the Web), with each one's MIME type by its name (`\"\"` when the name says none); `pagePosition`: where, in the window's coordinates as a mouse event's (macOS, Windows, Linux, iOS, Android and the Web; absent on the GPUI backend). On the Web `uris` is empty and `files` holds the dropped regular files with their contents (`status` `\"tooLarge\"` past 512 MiB a drop; at most 100); elsewhere `files` is empty. `links` holds the `http:` and `https:` links dropped (a link or an image dragged out of a web page), never in `uris`; an item also offered as a file arrives as that file only.",
+    ),
+    (
+        EventKind::TextDrop,
+        on::ALL,
+        "(e: { text: string; html: string; pagePosition: { x: number; y: number } }) => void",
+        "Text dragged from another app or view and dropped on this one (desktops, iOS, Android and the Web): its plain `text`, the same content as `html` (`\"\"` when the drag offers none, and on Linux) and `pagePosition`, where, in the window's coordinates as a mouse event's. A drag that offers a file, a picture or a web link is `onFileDrop`'s, never this one's; a text input under the pointer keeps the text. Nothing reports the drag before it is dropped.",
     ),
     (
         EventKind::DragEnter,
@@ -1294,8 +1300,6 @@ pub const INTERNAL_EVENTS: &[EventKind] = &[
     EventKind::KeyCommand,
     EventKind::Menu,
     EventKind::ViewableItemsChange,
-    // Text dropped on a Rust component (`RichEditor` inserts it).
-    EventKind::TextDrop,
     // The keyboard's trackpad over a Rust component's input (`RichEditor`
     // moves its caret).
     EventKind::FloatingCursor,

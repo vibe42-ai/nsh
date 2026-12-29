@@ -387,10 +387,10 @@ pub(crate) struct Input {
     /// A key with Alt was taken: Alt's release must not open the window
     /// menu.
     alt_combo: Cell<bool>,
-    /// The Menu key or Shift+F10 opened a context menu: the
-    /// `WM_CONTEXTMENU` Windows sends the window after the key is answered
-    /// ([`keyboard_context_menu_opened`]), so that it does not go on to the
-    /// window an embedded surface is in.
+    /// The Menu key or Shift+F10 opened a context menu, or a binding took
+    /// the Menu key: the `WM_CONTEXTMENU` Windows sends the window after the
+    /// key is answered ([`keyboard_context_menu_opened`]), so that it does
+    /// not go on to the window an embedded surface is in.
     context_key: Cell<bool>,
     /// Next touch identifier.
     next_id: Cell<u32>,
@@ -2153,18 +2153,19 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
     handled
 }
 
-/// Whether a key (the Menu key or Shift+F10) opened a context menu since
-/// the last time this was asked: Windows then sends the window a
-/// `WM_CONTEXTMENU` of its own for the key, which the window answers
-/// rather than handing it to `DefWindowProc` (which passes it on to the
-/// parent window of an embedded surface, where the host could open a menu
-/// of its own over NSH's).
+/// Whether a key (the Menu key or Shift+F10) opened a context menu, or a
+/// binding took the Menu key, since the last time this was asked: Windows
+/// then sends the window a `WM_CONTEXTMENU` of its own for the key, which
+/// the window answers rather than handing it to `DefWindowProc` (which
+/// passes it on to the parent window of an embedded surface, where the host
+/// could open a menu of its own over NSH's).
 pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
     surface.input.context_key.replace(false)
 }
 
-/// Notes that a keyboard shortcut opened a context menu so the follow-up
-/// `WM_CONTEXTMENU` (`lparam == -1`) is swallowed.
+/// Notes that a keyboard shortcut opened a context menu, or that a binding
+/// took the Menu key, so the follow-up `WM_CONTEXTMENU` (`lparam == -1`) is
+/// swallowed.
 pub(crate) fn mark_keyboard_context_menu_opened(surface: &Surface) {
     surface.input.context_key.set(true);
 }
@@ -2267,12 +2268,18 @@ struct Hit {
     item: Option<Native>,
 }
 
-/// Finds the nearest mounted destination, bounded by the native modal root.
-pub(crate) fn file_drop_target(surface: &Surface, x: f32, y: f32) -> Option<NshView> {
+/// Finds the nearest mounted destination of the drop `kind` (of files or
+/// text), bounded by the native modal root. Files let go on a text input are
+/// the destination's around it. Text never goes past one: it is meant for
+/// the input, which takes no drops here.
+pub(crate) fn drop_target(surface: &Surface, x: f32, y: f32, kind: EventKind) -> Option<NshView> {
     let mut view = pick(&surface.input_root(), x, y, false)?.view;
     loop {
-        if view.state().events.contains(EventKind::FileDrop) {
+        if view.state().events.contains(kind) {
             return Some(view);
+        }
+        if kind == EventKind::TextDrop && view.kind() == ViewKind::Input {
+            return None;
         }
         if view.kind() == ViewKind::Modal || view.id() == ROOT_ID {
             return None;

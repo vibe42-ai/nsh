@@ -2551,7 +2551,7 @@ fn disabled_views_take_no_presses() {
 /// A view that takes no presses unmounts its other listeners when it is
 /// disabled too: a secondary click goes on to the listener around it.
 #[test]
-fn disabled_views_hear_no_context_menus_or_file_drops() {
+fn disabled_views_hear_no_context_menus_or_drops() {
     let mut c = core();
     view_with_classes(&mut c, 2, "disabled:opacity-40");
     let disabled = |d| Op::SetProp {
@@ -2564,9 +2564,14 @@ fn disabled_views_hear_no_context_menus_or_file_drops() {
             _ => None,
         })
     };
+    let kinds = [
+        EventKind::ContextMenu,
+        EventKind::FileDrop,
+        EventKind::TextDrop,
+    ];
     apply(
         &mut c,
-        [EventKind::ContextMenu, EventKind::FileDrop]
+        kinds
             .into_iter()
             .map(|event| Op::Listen {
                 id: 2,
@@ -2577,14 +2582,14 @@ fn disabled_views_hear_no_context_menus_or_file_drops() {
     );
     let batch = c.commit().unwrap();
     let events = events_of(&batch).unwrap();
-    assert!(events.contains(EventKind::ContextMenu) && events.contains(EventKind::FileDrop));
+    assert!(kinds.iter().all(|&kind| events.contains(kind)));
     apply(&mut c, vec![disabled(true)]);
     let batch = c.commit().unwrap();
     assert!(events_of(&batch).unwrap().is_empty());
     apply(&mut c, vec![disabled(false)]);
     let batch = c.commit().unwrap();
     let events = events_of(&batch).unwrap();
-    assert!(events.contains(EventKind::ContextMenu) && events.contains(EventKind::FileDrop));
+    assert!(kinds.iter().all(|&kind| events.contains(kind)));
 }
 
 #[test]

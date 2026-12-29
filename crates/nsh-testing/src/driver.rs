@@ -57,6 +57,12 @@ pub(crate) trait Driver: Send {
         let _ = (selector, uris);
         Err("`dropFiles` runs headless, on Linux and on macOS for now".into())
     }
+    /// Drops text, and the same as HTML when not empty, on what `selector`
+    /// names.
+    fn drop_text(&mut self, selector: &str, text: &str, html: &str) -> Result<(), String> {
+        let _ = (selector, text, html);
+        Err(headless_only("dropText"))
+    }
     /// Drags without lifting, until [`Driver::drop_held`].
     fn drag_and_hold(
         &mut self,
@@ -354,6 +360,9 @@ impl Driver for Headless {
     }
     fn drop_files(&mut self, selector: &str, uris: Vec<String>) -> Result<(), String> {
         Headless::drop_files(self, selector, uris)
+    }
+    fn drop_text(&mut self, selector: &str, text: &str, html: &str) -> Result<(), String> {
+        Headless::drop_text(self, selector, text, html)
     }
     fn compose(&mut self, selector: &str, text: &str) -> Result<(), String> {
         Headless::compose(self, selector, text)

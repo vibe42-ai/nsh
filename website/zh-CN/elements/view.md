@@ -86,7 +86,7 @@ view 用 flexbox 布局子元素，默认值为：`flexDirection: "column"`、`f
 
 ## 属性
 
-`View` 有一个自己的属性 `selectable`（Rust 中为 `.selectable(true)`）：视图中的文字作为一个选区一起选择（[文字选择](./text-selection.md)）。其余是[通用属性](./index.md#通用属性)：样式（`style`、`class`、`classList`；Rust 中为 `Styled` 方法）、`disabled`，按压属性（`onPress`、`onLongPress`、`onPressDown`、`onPressUp`、`delayLongPress`、`hitSlop`），状态样式（`activeStyle`、`hoverStyle`、`focusStyle`、`disabledStyle`、`checkedStyle`），`onMouseEnter` / `onMouseMove` / `onMouseLeave`、`onWheel`、`onPinch`、`onMouseUp`、`onAuxClick`、`onContextMenu`，`onFileDragEnter` / `onFileDragLeave` / `onFileDrop`，应用内拖放属性（`dragValue`、`dragPreview`、`canDrop` 及其事件，见[拖放](./drag-and-drop.md)），`focusable`、`captureKeys`、`onKeyDown` / `onKeyUp`、`onLayout`、`ref`、`nativeID`、`testID`，Web 上页面的标记（`web={{ element }}`），手势属性（`pan`、`pinch`、`rotation` 及其事件），触摸与响应者属性，无障碍属性，以及 `ios` / `android` / `desktop`。
+`View` 有一个自己的属性 `selectable`（Rust 中为 `.selectable(true)`）：视图中的文字作为一个选区一起选择（[文字选择](./text-selection.md)）。其余是[通用属性](./index.md#通用属性)：样式（`style`、`class`、`classList`；Rust 中为 `Styled` 方法）、`disabled`，按压属性（`onPress`、`onLongPress`、`onPressDown`、`onPressUp`、`delayLongPress`、`hitSlop`），状态样式（`activeStyle`、`hoverStyle`、`focusStyle`、`disabledStyle`、`checkedStyle`），`onMouseEnter` / `onMouseMove` / `onMouseLeave`、`onWheel`、`onPinch`、`onMouseUp`、`onAuxClick`、`onContextMenu`，`onFileDragEnter` / `onFileDragLeave` / `onFileDrop`，`onTextDrop`，应用内拖放属性（`dragValue`、`dragPreview`、`canDrop` 及其事件，见[拖放](./drag-and-drop.md)），`focusable`、`captureKeys`、`onKeyDown` / `onKeyUp`、`onLayout`、`ref`、`nativeID`、`testID`，Web 上页面的标记（`web={{ element }}`），手势属性（`pan`、`pinch`、`rotation` 及其事件），触摸与响应者属性，无障碍属性，以及 `ios` / `android` / `desktop`。
 
 ## 可选择的视图
 
@@ -165,6 +165,7 @@ view()
 | `onFileDragEnter` | `.on_file_drag_enter` | `{ uris: string[], mimeTypes: string[], links: string[] }`（`FileDragEvent`） | 本地文件或网页链接进入当前拖放目标，附带文件列表、类型和链接。 |
 | `onFileDragLeave` | `.on_file_drag_leave` | 无 | 本地文件或网页链接离开当前拖放目标。 |
 | `onFileDrop` | `.on_file_drop` | `{ uris: string[], mimeTypes: string[], links: string[], pagePosition? }`（`FileDropEvent`） | 拖放目标收到本地文件、目录或网页链接（桌面、iOS、Android 与 Web）。 |
+| `onTextDrop` | `.on_text_drop` | `{ text: string, html: string, pagePosition }`（`TextDrop`） | 从其他应用或其他视图拖来的文字放到该视图上（桌面、iOS、Android 与 Web，见[拖入的文字](#拖入的文字)）。 |
 | `onDragEnter` / `onDragOver` / `onDragLeave` | `.on_drag_enter` / `.on_drag_over` / `.on_drag_leave` | `{ value }`；`onDragOver`：`{ value, x, y, width, height }`（`DragEvent`） | 放置目标接受的拖动进入其上方 / 在其上移动并给出指针位置 / 离开它。 |
 | `onDrop` | `.on_drop` | `{ value, x, y, width, height }`（`DragEvent`） | 应用内的拖动在该视图上松开；监听它即使视图成为放置目标。 |
 | `onLayout` | `.on_layout` | `{ bounds }`（`Bounds<Points>`） | 相对父视图的 frame 发生变化。 |
@@ -187,11 +188,11 @@ view()
 
 在 AppKit 上，以图片数据形式携带图片的拖动也会被接收。聊天应用等 App 就这样拖出图片：有时只有图片数据，有时图片旁还带着一个文件 URL，指向它们自己容器里、你的应用读不到的文件。这类拖动常常只提供通用（generic）拖放操作而不提供 Copy，NSH 同样接收。它的放下方式与承诺文件相同：`onFileDragEnter` 给出 `uris: []` 和图片的 `mimeTypes`；`onFileDrop` 给出 `uris: []`，内容在 `files` 里，顺序与拖动项一致，并带 `pagePosition`。图片保持原有类型，只有 TIFF 和 BMP 转成 PNG；文件名取旁边那个文件的名字，没有时为 `image-<n>`。同一次拖动里可读的文件也读进 `files`，目录不包含在内。拖动项全是可读的文件（或旁边没有图片的文件）时，仍按上文给出 `uris`；承诺提供文件的拖动给出那些文件，而不是图片。
 
-在 iOS（和 iPadOS）上，带有 `onFileDrop` 的视图接收拖入的文件，例如从照片、文件 App、Safari 或应用自己的网页视图拖来的图片和文档。与桌面一致，由最近的监听视图接收。拖动项不带文件 URL，只带按类型提供、松手时才读取的数据，所以 `onFileDragEnter` 在 iOS 上给出 `uris: []`，`onFileDrop` 给出复制到应用临时目录里的文件的 `file:` URL（也带 `pagePosition`），顺序与拖动项一致。NSH 不删除这些副本，由系统适时清理临时目录：应用要保留的文件请自行移走或上传。只带文字或链接的项不是文件，不会提供给视图。视图里的文本输入框保留它能接收的内容：UIKit 的文本拖放接收文字和链接，所以带着自身链接的图片（来自网页）拖到输入框上会作为链接插入。
+在 iOS（和 iPadOS）上，带有 `onFileDrop` 的视图接收拖入的文件，例如从照片、文件 App、Safari 或应用自己的网页视图拖来的图片和文档。与桌面一致，由最近的监听视图接收。拖动项不带文件 URL，只带按类型提供、松手时才读取的数据，所以 `onFileDragEnter` 在 iOS 上给出 `uris: []` 和各文件的 `mimeTypes`，`onFileDrop` 给出复制到应用临时目录里的文件的 `file:` URL（也带 `pagePosition`），顺序与拖动项一致。NSH 不删除这些副本，由系统适时清理临时目录：应用要保留的文件请自行移走或上传。有文件名的项即使内容是文字也算文件，例如从文件 App 拖来的 `.txt` 或 `.csv`。没有文件名的文字不是文件，交给 [`onTextDrop`](#拖入的文字)。视图里的文本输入框保留它能接收的内容：UIKit 的文本拖放接收文字和链接，所以带着自身链接的图片（来自网页）拖到输入框上会作为链接插入。
 
-在 Android 上，带有 `onFileDrop` 的视图接收其他应用在分屏或自由窗口中拖入的文件，例如从相册拖来的照片、从文件管理器拖来的文档。按与触摸相同的命中规则，由最近的监听视图接收。与 iOS 一样，Android 只在松手时才开放拖动数据：`onFileDragEnter` 给出 `uris: []`，`onFileDrop` 给出复制到应用缓存目录里的文件的 `file:` URL（文件名取提供方应用给的名字，名字没有扩展名时按类型补上），顺序与拖动项一致，并带 `pagePosition`；之后视图收到 `onFileDragLeave`。NSH 不删除这些副本，由系统适时清理缓存目录：应用要保留的文件请自行移走或上传。只带文字或链接的拖动不是文件拖动，仍交给文本输入框；视图里的文本输入框上方拖动的文件交给该视图。
+在 Android 上，带有 `onFileDrop` 的视图接收其他应用在分屏或自由窗口中拖入的文件，例如从相册拖来的照片、从文件管理器拖来的文档。按与触摸相同的命中规则，由最近的监听视图接收。与 iOS 一样，Android 只在松手时才开放拖动数据：`onFileDragEnter` 给出 `uris: []`，`onFileDrop` 给出复制到应用缓存目录里的文件的 `file:` URL（文件名取提供方应用给的名字，名字没有扩展名时按类型补上），顺序与拖动项一致，并带 `pagePosition`；之后视图收到 `onFileDragLeave`。NSH 不删除这些副本，由系统适时清理缓存目录：应用要保留的文件请自行移走或上传。只带文字的拖动不是文件拖动，仍交给文本输入框或 [`onTextDrop`](#拖入的文字)；视图里的文本输入框上方拖动的文件交给该视图。
 
-监听 `onFileDrop` 的视图也会在 `onFileDragEnter` 和 `onFileDrop` 的 `links` 字段中收到从浏览器拖入的网页链接（Rust 中为 `FileDragEvent::links` 和 `FileDropEvent::links`）。`uris` 仍然只包含本地 `file:` URL。只有带主机名的绝对 `http:` 和 `https:` URL 才算网页链接。Native Shell 会忽略其他协议（`javascript:`、`data:`、`ftp:`）、相对 URL 和纯文本。同一拖动项同时提供文件（本地文件、承诺文件或图片数据）和 URL 时，只按文件送达。同一次拖动中的多个项各自落入对应字段，并保持拖动顺序。macOS（AppKit）、Linux（GTK）、Windows（Win32）和 Web 支持接收链接，iOS、Android 和 GPUI 后端上 `links` 目前为空。在 Linux 和 Windows 上，从浏览器拖出的图片会作为链接出现在 `links` 中。在 Web 和 Windows 上，带有文件的拖动只送达文件。浏览器在松手前隐藏拖动数据，因此 Web 上的 `onFileDragEnter` 给出空的 `links`。
+监听 `onFileDrop` 的视图也会在 `onFileDragEnter` 和 `onFileDrop` 的 `links` 字段中收到从浏览器拖入的网页链接（Rust 中为 `FileDragEvent::links` 和 `FileDropEvent::links`）。`uris` 仍然只包含本地 `file:` URL。只有带主机名的绝对 `http:` 和 `https:` URL 才算网页链接。Native Shell 会忽略其他协议（`javascript:`、`data:`、`ftp:`）、相对 URL 和纯文本。同一拖动项同时提供文件（本地文件、承诺文件或图片数据）和 URL 时，只按文件送达。同一次拖动中的多个项各自落入对应字段，并保持拖动顺序。macOS（AppKit）、Linux（GTK）、Windows（Win32）、iOS、Android 和 Web 支持接收链接，GPUI 后端上 `links` 目前为空。在 Linux 和 Windows 上，从浏览器拖出的图片会作为链接出现在 `links` 中。在 Web 和 Windows 上，带有文件的拖动只送达文件。Web、iOS 和 Android 在松手前不提供拖动数据，因此 `onFileDragEnter` 在这些平台上给出空的 `links`。
 
 ```tsx tabs
 const hint = signal("");
@@ -237,6 +238,36 @@ view()
 最近的、已启用且监听 `onFileDrop` 的祖先视图接收文件，搜索范围止于模态根节点。`disabled` 会移除文件拖入、离开和放下的监听；离开、取消、完成或移除目标会清除当前拖放状态。原生侧根据已挂载的状态同步接受 Copy 操作（在 AppKit 上，来源不提供 Copy 时接受通用操作）。应用决定如何读取、打开或传输收到的文件。
 
 文本输入框属于包住它的拖放目标：文件放到输入框的文字上，和放到目标其他位置一样由该目标接收，拖入、离开事件也相同，输入框里的文字保持不变。拖进输入框的文字，以及放到不在任何拖放目标内的输入框上的文件，按平台文本框的方式处理。
+
+## 拖入的文字
+
+带有 `onTextDrop` 的视图接收从其他应用或其他视图拖来的文字，例如浏览器或文档里选中的一段。终端、画布这类对文字另有用途的视图可以监听它。文本输入框和 [`RichEditor`](./rich-editor.md) 不需要它就能接收拖入的文字。
+
+```tsx tabs
+const note = signal("");
+
+<View onTextDrop={(event) => note.set(event.text)} style={{ minHeight: 160, padding: 24 }}>
+  <Text>{note() || "将文字拖到这里"}</Text>
+</View>
+```
+
+```rust tabs
+let note = signal(String::new());
+
+view()
+    .min_h(px(160.0))
+    .p(px(24.0))
+    .on_text_drop(move |event: &TextDrop| note.set(event.text.clone()))
+    .child(text(move || if note.get().is_empty() { "将文字拖到这里".into() } else { note.get() }))
+```
+
+`text` 是纯文本，不会为空。`html` 是同一内容的 HTML，拖动不带 HTML 时为 `""`，Linux 上始终为 `""`。`pagePosition` 是松手的位置，坐标与 `onFileDrop` 相同（窗口根视图）。
+
+- **什么算文字**：提供纯文本，并且不带文件、图片或网页链接的拖动。带这些的拖动交给 `onFileDrop`，只监听 `onFileDrop` 的视图不接收文字。只有 HTML 而没有纯文本的拖动也不接收。在 iOS 和 Android 上，如果视图没有 `onFileDrop`，同时以文字携带自己地址的链接会作为这段文字送达。
+- **由谁接收**：最近的、已启用且监听的视图。放在文本输入框上的文字归输入框，按平台文本框的方式处理。
+- **悬停期间**：松手前没有事件。在桌面平台和 Web 上，经过接收文字的视图时指针显示系统的复制标记，iOS 显示复制角标。
+
+macOS、Linux、Windows、iOS、Android 和 Web 送达拖入的文字，GPUI 后端目前没有。
 
 ## ref 方法
 

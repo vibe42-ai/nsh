@@ -762,6 +762,52 @@ test("a view that only highlights files dragged over it hears the drag leave whe
   assert.deepEqual(heard, [[97, "onFileDragEnter"], [97, "onFileDrop"]]);
 });
 
+// A drag that offers a file or a link is no text, whatever else it offers.
+test("dropped text goes to the nearest view that listens, unless a field nearer keeps it", () => {
+  const { player } = fakePlayer();
+  const listeners = new Map();
+  const root = { parentNode: null, addEventListener: (type, fn) => listeners.set(type, fn) };
+  const view = (id, events, parentNode, extra = {}) => ({ _id: id, _events: new Set(events), parentNode, ...extra });
+  const outer = view(2, ["onTextDrop"], root);
+  const pane = view(3, ["onTextDrop", "onFileDrop", "onFileDragEnter", "onFileDragLeave"], outer);
+  const files = view(4, ["onFileDrop", "onFileDragEnter"], outer);
+  const input = { parentNode: pane, matches: (s) => s.includes("input") };
+  const editable = { parentNode: pane, isContentEditable: true };
+  const elsewhere = view(5, ["onFileDrop"], root);
+  player.point = () => [12, 34];
+  player.fileDrop = (el, kind) => heard.push([el._id, kind ? "onFileDrop" : "onFileDragEnter"]);
+  player.event = (id, name, payload) => heard.push([id, name, payload]);
+  player.installFileDrop(root);
+  const heard = [];
+  const drag = (target, data) => {
+    heard.length = 0;
+    const dataTransfer = { types: Object.keys(data), items: [], getData: (type) => data[type] ?? "" };
+    const prevented = ["dragenter", "dragover", "drop"].map((type) => {
+      let prevented = false;
+      listeners.get(type)({ target, dataTransfer, preventDefault: () => { prevented = true; } });
+      return prevented;
+    });
+    return { prevented, effect: dataTransfer.dropEffect, heard: [...heard] };
+  };
+  const text = { "text/plain": "ls\n", "text/html": "<b>ls</b>" };
+  const dropped = (id, html) => [id, "onTextDrop", { text: "ls\n", html, pagePosition: { x: 12, y: 34 } }];
+  const taken = [true, true, true];
+  const refused = [false, false, false];
+  // No event of the drag but its drop.
+  assert.deepEqual(drag(pane, text), { prevented: taken, effect: "copy", heard: [dropped(3, "<b>ls</b>")] });
+  assert.deepEqual(drag({ parentNode: pane }, { "text/plain": "ls\n" }).heard, [dropped(3, "")]);
+  assert.deepEqual(drag(files, text).heard, [dropped(2, "<b>ls</b>")]);
+  for (const target of [input, editable, elsewhere]) {
+    assert.deepEqual(drag(target, text), { prevented: refused, effect: undefined, heard: [] });
+  }
+  // HTML alone is not text, and empty text drops nothing.
+  assert.deepEqual(drag(pane, { "text/html": "<b>ls</b>" }).prevented, refused);
+  assert.deepEqual(drag(pane, { ...text, "text/plain": "" }).heard, []);
+  const link = drag(pane, { ...text, "text/uri-list": "https://example.com/" });
+  assert.deepEqual(link.heard, [[3, "onFileDragEnter"], [3, "onFileDrop"]]);
+  assert.deepEqual(drag(outer, { ...text, Files: "" }).prevented, refused);
+});
+
 test("a directory-only file drop keeps the async microtask and current-app guard", async () => {
   const { player } = fakePlayer();
   const listeners = new Map();
@@ -10846,6 +10892,69 @@ test("Shift+F10 and the Menu key on a focused link inside a ContextMenu's trigge
     ]);
   } finally {
     globalThis.getComputedStyle = savedStyle;
+  }
+});
+
+test("a binding of Shift+F10 takes the Menu key and the context menu the browser raises for it", () => {
+  const windowListeners = [];
+  const savedWindow = globalThis.window;
+  const savedDocument = globalThis.document;
+  globalThis.window = { addEventListener: (type, fn, capture) => windowListeners.push([type, fn, capture === true]) };
+  globalThis.document = { addEventListener() {}, createElement: (tag) => fakeElement(tag) };
+  try {
+    const { player } = fakePlayer();
+    player.root = fakeElement("div");
+    player.installFileDrop = () => {};
+    player.installInput();
+    player.modifiersChanged = () => {};
+    player.takesKeys = () => true;
+    player.typedKey = () => false;
+    player.keyFocusView = () => null;
+    player.selectionKey = () => false;
+    player.back = () => false;
+    let bound = true;
+    const asked = [];
+    player.wasm.nsh_key = (code, mods) => {
+      asked.push([code, mods]);
+      return bound ? 7 : -1;
+    };
+    const fired = [];
+    player.call = (f) => f({ nsh_key_command: (id) => fired.push(id) });
+    // The window's listeners in their order: capture first.
+    const fire = (type, fields) => {
+      const event = {
+        type, prevented: false, stopped: false, composedPath: () => [], target: null, buttons: 0,
+        preventDefault() { this.prevented = true; },
+        stopPropagation() { this.stopped = true; },
+        ...fields,
+      };
+      for (const phase of [true, false]) {
+        for (const [name, fn, capture] of windowListeners) if (name === type && capture === phase && !event.stopped) fn(event);
+      }
+      return event;
+    };
+    const menu = { key: "ContextMenu" };
+    assert.ok(fire("keydown", menu).prevented);
+    assert.deepEqual(asked, [[270, 0]]);
+    assert.deepEqual(fired, [7]);
+    // Windows raises it once the key is up.
+    fire("keyup", menu);
+    const raised = fire("contextmenu", { button: -1 });
+    assert.ok(raised.prevented && raised.stopped);
+    // A right click after it is the pointer's.
+    fire("pointerdown", { button: 2 });
+    assert.equal(fire("contextmenu", { button: 2 }).prevented, false);
+    // So is a press no binding takes the browser's.
+    assert.ok(fire("keydown", { key: "F10", shiftKey: true }).prevented);
+    bound = false;
+    assert.equal(fire("keydown", menu).prevented, false);
+    fire("keyup", menu);
+    assert.equal(fire("contextmenu", { button: -1 }).prevented, false);
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
   }
 });
 

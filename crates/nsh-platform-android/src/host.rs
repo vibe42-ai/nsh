@@ -21,7 +21,8 @@ use jni::{
     sys::{jboolean, jfloat, jfloatArray, jint, jlong},
 };
 use nsh_core::{
-    EventKind, EventPayload, ImageData, MountBatch, MountItem, NodeId, PayloadValue, Points, Size,
+    EventKind, EventPayload, FileContents, ImageData, MountBatch, MountItem, NodeId, PayloadValue,
+    Points, Size,
     canvas::render::RenderFailure,
     geometry::{Bounds, DevicePixels, point, px, size},
     platform::{Network, NetworkKind, ReservedRegion, ReservedRegionKind, ReservedRegions},
@@ -2323,7 +2324,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_textDrop(
     let host = unsafe { host(handle) };
     let text: String = env.get_string(&text).map(Into::into).unwrap_or_default();
     let html: String = env.get_string(&html).map(Into::into).unwrap_or_default();
-    if text.is_empty() && html.is_empty() {
+    if text.is_empty() {
         return;
     }
     if let Some(control) = host.control() {
@@ -2340,8 +2341,9 @@ extern "system" fn Java_com_longbridge_nsh_Native_textDrop(
 }
 
 /// A file drag's enter or drop (`FileDrops.java`): `kind` is
-/// `onFileDragEnter` or `onFileDrop`, `uris` the files' `file:` URLs; a
-/// drop's point (`x`, `y`) is in the surface's points, as `pageX` / `pageY`.
+/// `onFileDragEnter` or `onFileDrop`, `uris` the files' `file:` URLs and
+/// the web links; a drop's point (`x`, `y`) is in the surface's points, as
+/// `pageX` / `pageY`.
 #[unsafe(no_mangle)]
 extern "system" fn Java_com_longbridge_nsh_Native_fileDrop(
     mut env: JNIEnv<'_>,
@@ -2359,22 +2361,40 @@ extern "system" fn Java_com_longbridge_nsh_Native_fileDrop(
     else {
         return;
     };
-    let mut list = Vec::new();
+    let (mut files, mut links) = (Vec::new(), Vec::new());
     for i in 0..env.get_array_length(&uris).unwrap_or(0) {
         let Ok(uri) = env.get_object_array_element(&uris, i) else {
             continue;
         };
-        if let Ok(uri) = env.get_string(&JString::from(uri)) {
-            list.push(String::from(uri));
+        let Ok(uri) = env.get_string(&JString::from(uri)).map(String::from) else {
+            continue;
+        };
+        match nsh_core::platform::split_dropped_urls(vec![uri]) {
+            Ok((file, link)) => {
+                files.extend(file);
+                links.extend(link);
+            }
+            Err(_) => log::warn!("a dropped address is no file or web link: left out"),
         }
     }
-    let payload = if kind == EventKind::FileDrop {
-        EventPayload::FileDropAt {
-            uris: list,
-            page_position: point(px(x), px(y)),
-        }
+    let payload = if kind == EventKind::FileDragEnter {
+        EventPayload::FileDrop(files)
     } else {
-        EventPayload::FileDrop(list)
+        let page_position = point(px(x), px(y));
+        if !links.is_empty() {
+            EventPayload::FileContents(Box::new(
+                FileContents::new(Vec::new(), Vec::new(), Some(page_position))
+                    .with_uris(files)
+                    .with_links(links),
+            ))
+        } else if files.is_empty() {
+            return;
+        } else {
+            EventPayload::FileDropAt {
+                uris: files,
+                page_position,
+            }
+        }
     };
     if let Some(control) = host.control() {
         control.dispatch_event(id as NodeId, kind, payload);

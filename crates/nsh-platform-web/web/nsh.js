@@ -759,7 +759,7 @@ const consumedShortcut = (found) => found >= 0 || found === -2;
 /** `nsh_key`'s codes of the keys that are not characters. */
 const NAMED_KEYS = {
   Enter: 256, Escape: 257, Tab: 258, Backspace: 259, Delete: 260, Insert: 261, ArrowUp: 262, ArrowDown: 263,
-  ArrowLeft: 264, ArrowRight: 265, Home: 266, End: 267, PageUp: 268, PageDown: 269,
+  ArrowLeft: 264, ArrowRight: 265, Home: 266, End: 267, PageUp: 268, PageDown: 269, ContextMenu: 270,
 };
 /** The US layout's characters of the punctuation keys (`KeyboardEvent.code`). */
 const CODE_CHARS = {
@@ -13460,6 +13460,17 @@ class Player {
     root.addEventListener("contextmenu", (e) => {
       if (this.contextMenu(e)) this.cancelAuxByButton(2);
     });
+    // The Menu key and Shift+F10 raise `contextmenu` too, on Windows once
+    // the key is released: none for a press a binding took (`keyDown`),
+    // until another key or a pointer goes down.
+    const menuKeyOver = () => { this.menuKeyTaken = false; };
+    window.addEventListener("keydown", menuKeyOver, true);
+    window.addEventListener("pointerdown", menuKeyOver, true);
+    window.addEventListener("contextmenu", (e) => {
+      if (!this.menuKeyTaken) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
     root.addEventListener("copy", (e) => this.copyText(e));
     // A mouse drag that selects text, for `mendTextSelection`.
     root.addEventListener("pointerdown", (e) => this.textDragPointer(e), true);
@@ -13802,6 +13813,7 @@ class Player {
     } else if (found !== -1) {
       e.preventDefault();
       e.stopPropagation();
+      this.menuKeyTaken = e.key === "ContextMenu" || e.key === "F10";
       if (found >= 0) this.call((w) => w.nsh_key_command(found));
       return;
     }
@@ -15029,8 +15041,13 @@ class Player {
    * `onFileDrop`): the nearest view up from the one under the pointer that
    * listens takes the drag. Only there is the browser's default (opening
    * the file or link) cancelled; elsewhere the page behaves as without NSH.
-   * Only `Files` and `text/uri-list` drags count; plain text drags are left
-   * alone. Moving between a receiver's children enters and leaves nothing.
+   * Only `Files` and `text/uri-list` drags count. Moving between a
+   * receiver's children enters and leaves nothing.
+   *
+   * A drag of plain text that offers neither is text (`onTextDrop`): the
+   * nearest view that listens takes it, with no enter and no leave. A field
+   * or editable element nearer to the pointer keeps it, as the browser
+   * inserts it.
    */
   installFileDrop(root) {
     const hasType = (e, type) => [...(e.dataTransfer?.types ?? [])].includes(type);
@@ -15051,8 +15068,31 @@ class Player {
       current = null;
       if (old?._events.has("onFileDragLeave")) this.event(old._id, "onFileDragLeave");
     };
+    // The view that takes the text of a drag that offers no file and no link.
+    const textReceiver = (e) => {
+      if (!hasType(e, "text/plain")) return null;
+      for (let el = e.target; el && el !== root.parentNode; el = el.parentNode) {
+        if (el.isContentEditable || el.matches?.("input, textarea")) return null;
+        if (el._events?.has("onTextDrop")) return el;
+      }
+      return null;
+    };
+    const trackText = (e) => {
+      if (!textReceiver(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    };
+    const dropText = (e) => {
+      const el = textReceiver(e);
+      if (!el) return;
+      e.preventDefault();
+      const text = e.dataTransfer.getData("text/plain");
+      if (!text) return;
+      const [x, y] = this.point(e);
+      this.event(el._id, "onTextDrop", { text, html: e.dataTransfer.getData("text/html"), pagePosition: { x, y } });
+    };
     const track = (e) => {
-      if (!canDrop(e)) return;
+      if (!canDrop(e)) return trackText(e);
       const el = receiver(e.target);
       clearTimeout(leaveTimer);
       leaveTimer = 0;
@@ -15080,7 +15120,7 @@ class Player {
       leaveTimer = setTimeout(leave, 50);
     });
     root.addEventListener("drop", (e) => {
-      if (!canDrop(e)) return;
+      if (!canDrop(e)) return dropText(e);
       const el = receiver(e.target);
       const target = current;
       clearTimeout(leaveTimer);

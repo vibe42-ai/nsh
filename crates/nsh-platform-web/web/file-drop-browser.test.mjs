@@ -11,8 +11,9 @@ try { execFileSync('chromium', ['--version'], { stdio: 'ignore' }); chromium = '
 
 // The page's DOM drag sequence reaches the engine as `nsh_file_drop`: the
 // nearest listening ancestor takes it, its children enter nothing new, a
-// view without a listener keeps the browser's default, text drags are left
-// alone, and the dropped files' bytes arrive as they are.
+// view without a listener keeps the browser's default, a text drag is left
+// alone unless a view listens for text, and the dropped files' bytes arrive
+// as they are.
 test('files dragged in reach the nearest file drop receiver with their bytes', { skip: !chromium }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nsh-file-drop-browser-'));
   try {
@@ -24,7 +25,9 @@ test('files dragged in reach the nearest file drop receiver with their bytes', {
       #target { left:10px; top:10px; width:200px; height:200px; }
       #child { left:10px; top:10px; width:50px; height:50px; }
       #plain { left:250px; top:10px; width:100px; height:100px; }
-    </style><div id="root"><div id="target"><div id="child"></div></div><div id="plain"></div></div>
+      #text { left:10px; top:250px; width:300px; height:100px; }
+    </style><div id="root"><div id="target"><div id="child"></div></div><div id="plain"></div>
+      <div id="text"><b id="label">text</b><textarea id="field"></textarea><p contenteditable><i id="edited">x</i></p></div></div>
     <script type="module">
       import { Player } from '${module}';
       try {
@@ -129,6 +132,27 @@ test('files dragged in reach the nearest file drop receiver with their bytes', {
             && sent[0].info.files.map((f) => f.name).join() === 'cat.png' && !sent[0].info.links?.length,
           'files+links drop delivers files only and no links',
         );
+        const area = $('#text');
+        area._id = 5; area._events = new Set(['onTextDrop']);
+        player.event = (id, kind, info) => sent.push({ id, kind, info });
+        const selection = () => {
+          const t = new DataTransfer();
+          t.setData('text/plain', 'ls -l'); t.setData('text/html', '<b>ls -l</b>');
+          return t;
+        };
+        sent.length = 0;
+        for (const el of [plain, target, $('#field'), $('#edited')]) {
+          check(!fire(el, 'dragover', selection()) && !fire(el, 'drop', selection()), 'text over ' + el.id + ' keeps the default');
+        }
+        check(fire($('#label'), 'dragenter', selection()) && fire($('#label'), 'dragover', selection()) && sent.length === 0, 'the text receiver takes the drag, which enters nothing');
+        check(fire($('#label'), 'drop', selection()) && sent.length === 1 && sent[0].id === 5 && sent[0].kind === 'onTextDrop'
+          && JSON.stringify(sent[0].info) === JSON.stringify({ text: 'ls -l', html: '<b>ls -l</b>', pagePosition: { x: 40, y: 50 } }), 'the text arrives with its HTML and point');
+        sent.length = 0;
+        const linkText = selection(); linkText.setData('text/uri-list', 'https://example.com/');
+        const htmlOnly = new DataTransfer(); htmlOnly.setData('text/html', '<b>ls</b>');
+        for (const drag of [files(), linkText, htmlOnly]) {
+          check(!fire(area, 'dragover', drag) && !fire(area, 'drop', drag) && sent.length === 0, 'files, links and HTML alone are no text');
+        }
         document.body.dataset.result = 'passed';
       } catch (e) { document.body.dataset.result = 'failed: ' + e.message; }
     </script>`);

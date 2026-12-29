@@ -1044,6 +1044,9 @@ browsers' touches into what phones report:
   scroll view around the focus or under the mouse (arrows by 40 points, Page Up / Down and Space by 0.875 of a page,
   Home / End).
   Context-menu keys are handled explicitly because Chromium on macOS does not emit `contextmenu` for them.
+  The keymap takes the Menu key as Shift+F10 (`nsh_key`'s `MENU_KEY`, `Keystroke::from_menu_key`). A press a binding
+  took leaves `menuKeyTaken` set until the next key or pointer goes down, and the window's capture listener cancels a
+  `contextmenu` meanwhile: Windows browsers raise it once the key is released.
   A handled key prevents the browser default to avoid duplicate openings; native fields and selectable text
   retain their own menus, and keyboard requests carry no pointer and use the trigger's bottom-start corner.
   `examples/keyboard-capture` is a scenario app for this (`nsh run --target web examples/keyboard-capture`):
@@ -1272,7 +1275,7 @@ browsers' touches into what phones report:
   the box changed (the same text selected elsewhere); the layout moving the selected text after a batch is not
   looked for, which would read the page's layout after every batch.
 - **File and link drops** (`installFileDrop`, `nsh_file_drop`, `event::file_drop`): drags whose `DataTransfer.types`
-  include `Files` or `text/uri-list` (never plain text alone) are accepted with `dropEffect = "copy"` over the nearest
+  include `Files` or `text/uri-list` are accepted with `dropEffect = "copy"` over the nearest
   `onFileDrop` destination. Because browsers hide drag data until the drop, hover acceptance of `text/uri-list` is
   provisional and `onFileDragEnter` reports only file item MIME types and no links. A drop carrying `Files` takes the
   file path and delivers files only (no links), because `DataTransfer` ties no URL to a file (an image dragged out of a
@@ -1281,6 +1284,10 @@ browsers' touches into what phones report:
   yields no acceptable link (comment-only, `javascript:`, `ftp:`), no `onFileDrop` fires and an entered destination
   hears `onFileDragLeave`. `browser/events.rs` carries `links` on every file drag/drop event and prepends `uris`'
   name-derived MIME types before `files`' types on `FileContents`, matching `nsh-js`.
+- **Text drops** (`installFileDrop`'s `textReceiver`, `onTextDrop`): a drag with `text/plain` and neither `Files` nor
+  `text/uri-list` goes to the nearest view that listens, accepted with `dropEffect = "copy"`. An `input`, a `textarea`
+  or an editable element between the pointer and that view keeps the browser's own drop. The drop sends `text/plain`,
+  `text/html` and the point through `nsh_event`; one whose text is empty sends nothing.
 - **Elsewhere**: the browser shows its context menu unless an app view takes the right click with `onContextMenu`.
   CSS suppresses iOS's touch callout outside fields and selectable text. A mouse drag selects only in selectable text
   and fields. Overflow is `clip`, never `hidden`, so that the browser cannot scroll a box the core laid out to show
