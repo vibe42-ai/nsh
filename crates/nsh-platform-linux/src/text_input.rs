@@ -2300,7 +2300,7 @@ pub(crate) fn commit_composition(view: &NshView) {
 /// `gtk::Text` has no public counterpart of, and which resets only after
 /// a key the input method took (`im-update`), not a composition that
 /// reached the editor without one.
-fn im_context(editor: &gtk::Widget) -> Option<gtk::IMContext> {
+pub(crate) fn im_context(editor: &gtk::Widget) -> Option<gtk::IMContext> {
     let controllers = editor.observe_controllers();
     (0..controllers.n_items()).find_map(|i| {
         controllers
