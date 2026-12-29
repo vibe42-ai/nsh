@@ -92,11 +92,10 @@ use windows::{
                 IDWriteFontFace3, IDWriteFontFace5, IDWriteFontFallback, IDWriteFontFile,
                 IDWriteInMemoryFontFileLoader, IDWriteInlineObject, IDWriteInlineObject_Impl,
                 IDWriteLocalizedStrings, IDWriteNumberSubstitution, IDWritePixelSnapping_Impl,
-                IDWriteRenderingParams, IDWriteRenderingParams1, IDWriteRenderingParams2,
-                IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl, IDWriteTextFormat,
-                IDWriteTextFormat1, IDWriteTextFormat3, IDWriteTextLayout, IDWriteTextLayout1,
-                IDWriteTextLayout4, IDWriteTextRenderer, IDWriteTextRenderer_Impl,
-                IDWriteTypography,
+                IDWriteRenderingParams, IDWriteRenderingParams2, IDWriteTextAnalysisSource,
+                IDWriteTextAnalysisSource_Impl, IDWriteTextFormat, IDWriteTextFormat1,
+                IDWriteTextFormat3, IDWriteTextLayout, IDWriteTextLayout1, IDWriteTextLayout4,
+                IDWriteTextRenderer, IDWriteTextRenderer_Impl, IDWriteTypography,
             },
             Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
         },
@@ -5674,11 +5673,6 @@ pub(crate) fn set(
     view.changed();
 }
 
-/// What DirectWrite's grayscale text has when nobody changed it
-/// (`GetEnhancedContrast`, `GetGrayscaleEnhancedContrast`).
-const DEFAULT_CONTRAST: f32 = 0.5;
-const DEFAULT_GRAYSCALE_CONTRAST: f32 = 1.0;
-
 thread_local! {
     /// Cached DirectWrite rendering params per monitor (`HMONITOR as isize`).
     /// Kept thread-local so COM references release on the UI thread exit rather
@@ -5737,9 +5731,11 @@ fn font_smoothing_enabled() -> bool {
 /// weights look alike on both ([`GRID_FIT_BELOW`] is where to choose
 /// otherwise for low scales).
 ///
-/// What the user set on this computer stays: text without smoothing when
-/// "Smooth edges of screen fonts" is off, the grid fitting a monitor is told
-/// to use, and the contrast the ClearType Text Tuner added to the default.
+/// Of what the user set on this computer, text without smoothing when "Smooth
+/// edges of screen fonts" is off and the grid fitting a monitor is told to
+/// use stay. The contrast of the ClearType Text Tuner does not: it is chosen
+/// by looking at subpixel text, and only thickens the strokes of grayscale
+/// text.
 ///
 /// Text is grayscale (ClearType level `0`, flat pixel geometry, and
 /// [`set_rendering`]'s antialias mode), as Windows 11's own title bars and
@@ -5850,10 +5846,6 @@ fn build_rendering_params(monitor: HMONITOR) -> Option<IDWriteRenderingParams> {
             factory.CreateRenderingParams()
         }
         .ok()?;
-        let added = (base.GetEnhancedContrast() - DEFAULT_CONTRAST).max(0.0);
-        let added = base.cast::<IDWriteRenderingParams1>().map_or(added, |p1| {
-            added.max(p1.GetGrayscaleEnhancedContrast() - DEFAULT_GRAYSCALE_CONTRAST)
-        });
         let grid_fit_mode = match base
             .cast::<IDWriteRenderingParams2>()
             .map(|p2| p2.GetGridFitMode())
@@ -5867,8 +5859,8 @@ fn build_rendering_params(monitor: HMONITOR) -> Option<IDWriteRenderingParams> {
         let custom = factory
             .CreateCustomRenderingParams(
                 1.0,
-                added,
-                added,
+                0.0,
+                0.0,
                 0.0,
                 DWRITE_PIXEL_GEOMETRY_FLAT,
                 if aliased {
@@ -11984,10 +11976,11 @@ mod tests {
         assert!(engine.caret_rect(&other, p).is_none());
     }
 
-    /// Pixels are as dark as glyphs cover them, unless the user set this
-    /// computer up otherwise.
+    /// Pixels are as dark as glyphs cover them, whatever contrast the
+    /// ClearType Text Tuner set on this computer.
     #[test]
     fn rendering_params_draw_linear_coverage() {
+        use windows::Win32::Graphics::DirectWrite::IDWriteRenderingParams1;
         let factory = crate::gfx::dwrite();
         // SAFETY: COM calls on the live DirectWrite factory.
         let base = unsafe { factory.CreateRenderingParams() }.unwrap();
@@ -11996,9 +11989,10 @@ mod tests {
         let params = rendering_params(HWND::default()).expect("rendering params");
         // SAFETY: COM calls on live rendering params objects.
         unsafe {
-            let more = (base.GetEnhancedContrast() - DEFAULT_CONTRAST).max(0.0);
+            let params1 = params.cast::<IDWriteRenderingParams1>().unwrap();
             assert_eq!(params.GetGamma(), 1.0);
-            assert!(params.GetEnhancedContrast() >= more);
+            assert_eq!(params.GetEnhancedContrast(), 0.0);
+            assert_eq!(params1.GetGrayscaleEnhancedContrast(), 0.0);
             assert_eq!(params.GetPixelGeometry(), DWRITE_PIXEL_GEOMETRY_FLAT);
             assert_eq!(params.GetClearTypeLevel(), 0.0);
             assert_eq!(

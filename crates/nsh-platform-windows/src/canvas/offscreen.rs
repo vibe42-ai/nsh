@@ -659,15 +659,10 @@ mod tests {
     }
 
     /// Pixels are as dark as glyphs cover them, so light text has the ink of
-    /// dark text, unless the user raised the contrast of text.
+    /// dark text.
     #[test]
     fn light_text_is_as_heavy_as_dark() {
         if gfx::get().is_err() {
-            return;
-        }
-        let params = crate::text::rendering_params(windows::Win32::Foundation::HWND::default());
-        // SAFETY: a COM call on live rendering params.
-        if params.is_none_or(|p| unsafe { p.GetEnhancedContrast() } > 0.0) {
             return;
         }
         let dark = text_ink(0x0000_00ff);
