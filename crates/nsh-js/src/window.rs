@@ -1955,6 +1955,33 @@ pub(crate) fn focus_window(cx: *mut JsContext, view: Option<NodeId>) -> Option<N
         free(cx, handle);
         return id;
     }
+    window_of(cx, view)
+}
+
+/// The `<Window>` (or `Window.open`) a binding made now by a handler belongs
+/// to: that of `view`, whose event runs, since a handler has no owner for
+/// [`keymap_window`] to ask. `None` for code with an owner, off the desktops,
+/// and in the implicit first window, whose content is the app root:
+/// bindings there are app-wide.
+pub(crate) fn handler_window(cx: *mut JsContext, view: Option<NodeId>) -> Option<NodeId> {
+    if !windows_supported(cx) || reactive::has_owner(cx) {
+        return None;
+    }
+    let id = window_of(cx, view)?;
+    let handle = windows(cx)
+        .list
+        .borrow()
+        .iter()
+        .find(|w| w.id == id)
+        .map(|w| w.handle)?;
+    let implicit = get(cx, handle, c"implicit");
+    let is_implicit = truthy(cx, implicit);
+    free(cx, implicit);
+    (!is_implicit).then_some(id)
+}
+
+/// The window `view` is in.
+fn window_of(cx: *mut JsContext, view: Option<NodeId>) -> Option<NodeId> {
     // The root's own events (a shortcut's) come from no view.
     let view = view.filter(|&view| view != ROOT_ID)?;
     let list = windows(cx).list.borrow();
@@ -3269,13 +3296,19 @@ mod tests {
             (window, bound_windows(&host.take_ops().ops))
         };
 
-        for mount in [
-            "mount(() => Tile());",
-            r#"mount(() => Window({ id: "main", get children() { return Tile(); } }));"#,
+        // A handler's other bindings are its window's too, except in the
+        // implicit first window: that is the app root, whose are app-wide.
+        for (mount, explicit) in [
+            ("mount(() => Tile());", false),
+            (
+                r#"mount(() => Window({ id: "main", get children() { return Tile(); } }));"#,
+                true,
+            ),
         ] {
             let (window, bound) = run(&desktop_host(), mount);
             assert!(window.is_some(), "{mount}");
-            assert_eq!(bound, [window, None, None], "{mount}");
+            let plain = window.filter(|_| explicit);
+            assert_eq!(bound, [window, plain, None], "{mount}");
         }
         for mount in [
             "mount(() => Tile2());",

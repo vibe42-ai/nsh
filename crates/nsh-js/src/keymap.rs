@@ -53,8 +53,8 @@ struct Options {
     for_focus: bool,
     /// What it takes from the focused control (`overFocused`).
     over_focused: OverFocused,
-    /// Where it fires; `None`: the current window, or every window in the
-    /// app root.
+    /// Where it fires; `None`: the current window (a handler's: that of the
+    /// view whose event runs), or every window in the app root.
     scope: Option<Scope>,
 }
 
@@ -102,8 +102,8 @@ impl Keymap {
     }
 }
 
-/// Runs `f`, the handler of an event of node `view`: a `forFocus` binding it
-/// makes is of that view's window.
+/// Runs `f`, the handler of an event of node `view`: a binding it makes is of
+/// that view's window.
 pub(crate) fn in_event_of<T>(cx: Ctx, view: NodeId, f: impl FnOnce() -> T) -> T {
     struct Restore<'a>(&'a Cell<Option<NodeId>>, Option<NodeId>);
     impl Drop for Restore<'_> {
@@ -326,13 +326,13 @@ native! {
                 ));
             }
             (None, crate::window::KeymapWindow::Window(id)) => Some(id),
-            (
-                None,
-                crate::window::KeymapWindow::Surface | crate::window::KeymapWindow::None,
-            ) if !options.for_focus => None,
             // The focus of a window stays while another has the keyboard,
             // whose keys are not that focus' own.
-            (None, _) => crate::window::focus_window(cx, keymap(cx).event_view.get()),
+            (None, _) if options.for_focus => {
+                crate::window::focus_window(cx, keymap(cx).event_view.get())
+            }
+            // A handler has no owner to say where it renders: its view does.
+            (None, _) => crate::window::handler_window(cx, keymap(cx).event_view.get()),
         };
         let (os, apple) = (os(cx), apple(cx));
         // Every binding is checked before any is made.
@@ -734,9 +734,10 @@ export interface KeyBindingOptions {
    * "pointer" })`. */
   overFocused?: boolean | "pointer";
   /** Where the binding fires. By default it fires in the window it is bound
-   * in (a component inside `<Window>`), and in every window when it is bound
-   * in the app root (a `forFocus` binding: in the window of the view with
-   * the focus). `"app"`: every window, even when bound inside one.
+   * in (a component inside `<Window>`, or an event handler of a view there,
+   * before its first `await`), and in every window when it is bound in the
+   * app root (a `forFocus` binding: in the window of the view with the
+   * focus). `"app"`: every window, even when bound inside one.
    * `"window"`: only the window it is bound in; binding it in the app root
    * is an error. */
   scope?: "app" | "window";
