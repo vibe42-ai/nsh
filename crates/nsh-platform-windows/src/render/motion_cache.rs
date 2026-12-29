@@ -758,6 +758,7 @@ fn capture_into_bitmap(
     size_px: (u32, u32),
     sub_origin_dip: (f32, f32),
     clear_color: Color,
+    ground: Option<Color>,
     opaque: bool,
     external_frame: bool,
 ) -> Option<Vec<(Rc<dyn Hosted>, RECT)>> {
@@ -786,6 +787,7 @@ fn capture_into_bitmap(
                 inner.records = false;
                 inner.damage = None;
                 inner.capturing_motion_cache = true;
+                inner.start_on(ground);
                 inner.window = Some(rect_f(
                     0.0,
                     0.0,
@@ -846,6 +848,7 @@ fn blit_cached(
         size_px.1 as f32 / scale,
     );
     let combined = crate::view::union(&own, &dst_win_rect);
+    cx.note_varied(dst_win_rect);
     let needs_gpu_draw = cx
         .damage
         .as_ref()
@@ -1308,6 +1311,9 @@ pub(crate) fn try_draw_cached(
     };
 
     let clear_color = ground.map_or(Color::TRANSPARENT, |g| g.color);
+    let under = ground
+        .map(|g| g.color)
+        .or_else(|| cx.ground_under(&crate::compose::map_bounds(&world.to_3x2(), &capture_rect)));
     let Some(hosted) = capture_into_bitmap(
         cx,
         view,
@@ -1315,6 +1321,7 @@ pub(crate) fn try_draw_cached(
         (width_px, height_px),
         sub_origin_dip,
         clear_color,
+        under,
         opaque,
         external_frame,
     ) else {

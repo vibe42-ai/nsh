@@ -113,6 +113,11 @@ use crate::{
 
 mod font_set;
 mod grown;
+mod replay;
+mod sprites;
+
+pub(crate) use replay::play;
+pub(crate) use sprites::over;
 
 /// The line pitch DirectWrite lays lines out on, and the baseline in each
 /// line: any constant works, since lines are stacked again from their
@@ -5465,6 +5470,10 @@ impl TextEngine for DWriteTextEngine {
             .map_or_else(Vec::new, WinLayout::faces)
     }
 
+    fn fit_glyphs_with(&self, fitter: nsh_core::GlyphFitter) {
+        sprites::fit_with(fitter);
+    }
+
     fn supports_input_font_features(&self) -> bool {
         // Native RichEdit inputs do not apply explicit OpenType features or
         // variable font axes.
@@ -5690,6 +5699,7 @@ thread_local! {
 pub(crate) fn invalidate_rendering_params() {
     let _ = RENDERING_PARAMS.try_with(|m| m.borrow_mut().clear());
     let _ = RENDERING_PARAMS_GENERATION.try_with(|g| g.set(g.get() + 1));
+    sprites::clear();
 }
 
 /// Generation bumped whenever [`invalidate_rendering_params`] runs.
@@ -5744,13 +5754,7 @@ fn font_smoothing_enabled() -> bool {
 /// has no background (translucent layers, canvas recordings), which is
 /// grayscale anyway.
 pub(crate) fn rendering_params(hwnd: HWND) -> Option<IDWriteRenderingParams> {
-    let monitor = if hwnd.is_invalid() {
-        HMONITOR::default()
-    } else {
-        // SAFETY: `MonitorFromWindow` accepts any `HWND` and returns a valid
-        // monitor handle (or null when unavailable).
-        unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
-    };
+    let monitor = monitor_of(hwnd);
     let key = monitor.0 as isize;
     if let Some(cached) = RENDERING_PARAMS.with_borrow(|m| m.get(&key).cloned()) {
         return Some(cached);
@@ -5760,6 +5764,32 @@ pub(crate) fn rendering_params(hwnd: HWND) -> Option<IDWriteRenderingParams> {
         m.insert(key, params.clone());
     });
     Some(params)
+}
+
+/// The monitor that shows `hwnd`, null for no window.
+fn monitor_of(hwnd: HWND) -> HMONITOR {
+    if hwnd.is_invalid() {
+        return HMONITOR::default();
+    }
+    // SAFETY: `MonitorFromWindow` accepts any `HWND` and returns a valid
+    // monitor handle (or null when unavailable).
+    unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
+}
+
+/// What the user set for text on `monitor` (null: the system's default).
+fn monitor_params(monitor: HMONITOR) -> Option<IDWriteRenderingParams> {
+    let factory = crate::gfx::dwrite();
+    // SAFETY: COM calls on the live free-threaded DirectWrite factory.
+    unsafe {
+        if monitor.is_invalid() {
+            factory.CreateRenderingParams()
+        } else {
+            factory
+                .CreateMonitorRenderingParams(monitor)
+                .or_else(|_| factory.CreateRenderingParams())
+        }
+    }
+    .ok()
 }
 
 /// Draws `dc`'s text with `params` ([`rendering_params`]), in grayscale:
@@ -5836,16 +5866,9 @@ fn monitor_scale(monitor: HMONITOR) -> f32 {
 
 fn build_rendering_params(monitor: HMONITOR) -> Option<IDWriteRenderingParams> {
     let factory = crate::gfx::dwrite();
+    let base = monitor_params(monitor)?;
     // SAFETY: COM calls on the live free-threaded DirectWrite factory.
     unsafe {
-        let base = if !monitor.is_invalid() {
-            factory
-                .CreateMonitorRenderingParams(monitor)
-                .or_else(|_| factory.CreateRenderingParams())
-        } else {
-            factory.CreateRenderingParams()
-        }
-        .ok()?;
         let grid_fit_mode = match base
             .cast::<IDWriteRenderingParams2>()
             .map(|p2| p2.GetGridFitMode())
@@ -6048,6 +6071,9 @@ struct Painter<'a> {
     /// with one paints only that background, inside the glyphs, and leaves
     /// their colors and decorations to the text's own pass.
     fill: Option<&'a ID2D1Brush>,
+    /// What is under the glyphs, where they may be drawn from pictures
+    /// ([`sprites`]); `None` in recordings, which are played at any scale.
+    under: Option<sprites::Under>,
     res: &'a Resources,
     /// Context world transform, to snap glyph baselines and decorations to
     /// device pixels under axis-aligned transforms.
@@ -6118,8 +6144,32 @@ impl Painter<'_> {
         x: f32,
         y: f32,
         color: Color,
+        style: Option<(&ResolvedTextStyle, bool)>,
     ) {
         if glyphs.is_empty() || (self.fill.is_none() && color.is_transparent()) {
+            return;
+        }
+        if let (None, Some(under), Some((style, selected))) = (self.fill, &self.under, style)
+            && sprites::draw(
+                self.dc,
+                self.color(color),
+                &sprites::Glyphs {
+                    face,
+                    size,
+                    glyphs,
+                    advances,
+                    offsets,
+                    rtl: bidi % 2 == 1,
+                    origin: (x, y),
+                    color,
+                    smoothing: style.font_smoothing,
+                    background: style.background.map(|b| b.color),
+                    selected,
+                },
+                under,
+                self.scale,
+            )
+        {
             return;
         }
         let run = DWRITE_GLYPH_RUN {
@@ -6234,6 +6284,7 @@ impl Painter<'_> {
                                 line_ox + run.x + l.dx,
                                 baseline - self.raise(s) + l.dy,
                                 l.color.unwrap_or(s.color),
+                                None,
                             );
                         }
                     };
@@ -6303,8 +6354,14 @@ impl Painter<'_> {
                 let mut i = 0;
                 while i < n {
                     let span = span_at(&text.spans, run.indices[i]);
+                    let selects =
+                        |i: usize| matches!(&self.under, Some(u) if u.selects(run.indices[i]));
+                    let selected = selects(i);
                     let mut j = i + 1;
-                    while j < n && span_at(&text.spans, run.indices[j]) == span {
+                    while j < n
+                        && span_at(&text.spans, run.indices[j]) == span
+                        && selects(j) == selected
+                    {
                         j += 1;
                     }
                     let s = text.spans.get(span).map_or(&default, |s| &s.style);
@@ -6327,6 +6384,7 @@ impl Painter<'_> {
                         line_ox + origin,
                         baseline - self.raise(s),
                         over.unwrap_or(s.color),
+                        Some((s, selected)),
                     );
                     let left = if rtl { origin - w } else { origin };
                     if !s.decoration.is_none() {
@@ -6993,7 +7051,8 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         });
     }
     let range = drawn.selection.as_ref().and_then(|s| s.range.get());
-    if let Some(range) = range.or_else(|| drawn.area_range.get()) {
+    let range = range.or_else(|| drawn.area_range.get());
+    if let Some(range) = range {
         let brush = cx.solid(selection_tint(&drawn.text));
         // Hidden characters show no highlight, as nothing of them shows.
         for shown in drawn.text.visible_ranges(range.0..range.1) {
@@ -7010,6 +7069,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
     let brush = cx.solid(Color::BLACK).clone();
     let scale = cx.scale.max(0.01);
     let painter = Painter {
+        under: under_text(cx, drawn, layout, range),
         fill: None,
         dc: cx.dc,
         brush: &brush,
@@ -7042,6 +7102,56 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
     });
 }
 
+/// What is under `drawn`'s glyphs, `range` of them selected, for those drawn
+/// from pictures; `None` in a recording.
+fn under_text(
+    cx: &DrawCx<'_>,
+    drawn: &DrawnText,
+    layout: &WinLayout,
+    range: Option<(u32, u32)>,
+) -> Option<sprites::Under> {
+    // SAFETY: COM calls on the live context.
+    let recording = unsafe {
+        cx.dc
+            .GetTarget()
+            .is_ok_and(|target| target.cast::<ID2D1CommandList>().is_ok())
+    };
+    if recording {
+        return None;
+    }
+    let subpixel = Some(nsh_core::FontSmoothing::SubpixelAntialiased);
+    if !drawn
+        .text
+        .spans
+        .iter()
+        .any(|s| s.style.font_smoothing == subpixel)
+    {
+        return Some(sprites::Under::default());
+    }
+    let (ox, oy) = (drawn.content.origin.x.0, drawn.content.origin.y.0);
+    let empty = (
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    );
+    let (left, top, right, bottom) = layout.lines.iter().fold(empty, |b, l| {
+        let i = &l.info;
+        (
+            b.0.min(i.x.0),
+            b.1.min(i.y.0),
+            b.2.max((i.x + i.width).0),
+            b.3.max((i.y + i.height).0),
+        )
+    });
+    let box_ = rect_f(ox + left, oy + top, right - left, bottom - top);
+    Some(sprites::Under {
+        ground: cx.ground_under(&crate::compose::map_bounds(&cx.transform.to_3x2(), &box_)),
+        selected: range.map(|(start, end)| (start, end, selection_tint(&drawn.text))),
+        tuning: sprites::tuning(cx.owner),
+    })
+}
+
 /// `backgroundClip: "text"`: paints the view's background inside its
 /// text's glyphs, under everything the text draws, as in CSS: a text color
 /// that is not transparent covers it.
@@ -7059,6 +7169,7 @@ fn draw_clipped_background(
     let brush = cx.solid(Color::BLACK).clone();
     let scale = cx.scale.max(0.01);
     let painter = Painter {
+        under: None,
         fill: Some(&fill),
         dc: cx.dc,
         brush: &brush,
@@ -7092,6 +7203,7 @@ fn draw_shadow(
             || shadow.text_params != cx.text_params
     }) {
         let painter = Painter {
+            under: None,
             fill: None,
             dc: &res.recorder,
             brush: &res.brush,
@@ -8330,6 +8442,15 @@ mod tests {
 
     fn engine() -> DWriteTextEngine {
         DWriteTextEngine::new(ui_family())
+    }
+
+    /// The face of the system's UI font.
+    pub(super) fn ui_face() -> IDWriteFontFace {
+        let mut text = AttributedText::default();
+        text.push("x", plain(14.0));
+        let (_, layout) = layout_of(&engine(), &text, None);
+        let layout = layout.downcast::<WinLayout>().unwrap();
+        layout.runs[0].font.face.0.clone()
     }
 
     fn plain(size: f32) -> ResolvedTextStyle {
@@ -11976,6 +12097,173 @@ mod tests {
         assert!(engine.caret_rect(&other, p).is_none());
     }
 
+    /// A line of text drawn over `ground` in a window's pass, the target
+    /// opaque or with alpha, inside a layer or not: each pixel's color.
+    fn drawn_over(
+        ground: Color,
+        color: Color,
+        smoothing: nsh_core::FontSmoothing,
+        in_layer: bool,
+        native: bool,
+        scale: f32,
+    ) -> Option<Vec<[u8; 3]>> {
+        use windows::Win32::Graphics::{
+            Direct2D::{
+                Common::{
+                    D2D_RECT_U, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    D2D1_PIXEL_FORMAT,
+                },
+                D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+                D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+            },
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+        };
+        let gfx = crate::gfx::get().ok()?;
+        let size = (330u32, 48u32);
+        let label = "Hamburgefonstiv 0123";
+        let text = AttributedText {
+            text: label.into(),
+            spans: vec![TextSpan {
+                start: 0,
+                end: label.len() as u32,
+                style: ResolvedTextStyle {
+                    color,
+                    font_smoothing: Some(smoothing),
+                    ..plain(15.0)
+                },
+            }],
+            ..Default::default()
+        };
+        let engine = engine();
+        let prepared = engine.prepare(&text);
+        let measured = engine.measure(&prepared, None);
+        let layout = engine.layout(&prepared, measured);
+        let layout = layout.downcast::<WinLayout>()?;
+        // SAFETY: COM calls on live objects of this thread.
+        unsafe {
+            let target = gfx
+                .dc
+                .CreateBitmap(
+                    D2D_SIZE_U {
+                        width: size.0,
+                        height: size.1,
+                    },
+                    None,
+                    0,
+                    &D2D1_BITMAP_PROPERTIES1 {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            // Where Direct2D has ClearType of its own.
+                            alphaMode: if native {
+                                D2D1_ALPHA_MODE_IGNORE
+                            } else {
+                                D2D1_ALPHA_MODE_PREMULTIPLIED
+                            },
+                        },
+                        dpiX: 96.0,
+                        dpiY: 96.0,
+                        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                        colorContext: std::mem::ManuallyDrop::new(None),
+                    },
+                )
+                .ok()?;
+            gfx.dc.SetTarget(&target);
+            gfx.dc.SetDpi(96.0 * scale, 96.0 * scale);
+            set_rendering(&gfx.dc, rendering_params(HWND::default()).as_ref());
+            if native {
+                gfx.dc
+                    .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+                gfx.dc
+                    .SetTextRenderingParams(monitor_params(HMONITOR::default()).as_ref());
+            }
+            gfx.dc.BeginDraw();
+            gfx.dc.SetTransform(&Matrix3x2::identity());
+            gfx.dc.Clear(Some(&crate::render::color_f(ground)));
+            let res = resources(&gfx)?;
+            let brush = gfx
+                .dc
+                .CreateSolidColorBrush(&crate::render::color_f(color), None)
+                .ok()?;
+            let mut cx = DrawCx::new(&gfx, scale, false, 0.0).ok()?;
+            if in_layer {
+                cx.push_opacity(0.999);
+            }
+            let painter = Painter {
+                under: (!native).then(|| sprites::Under {
+                    ground: Some(ground),
+                    selected: None,
+                    tuning: sprites::tuning(HWND::default()),
+                }),
+                fill: None,
+                dc: &gfx.dc,
+                brush: &brush,
+                res: &res,
+                transform: Matrix3x2::identity(),
+                scale,
+                px: 1.0 / scale,
+            };
+            painter.paint(&text, layout, 6.0, 6.0, None);
+            if in_layer {
+                cx.pop();
+            }
+            drop(cx);
+            gfx.dc.EndDraw(None, None).ok()?;
+            gfx.dc.SetTarget(None);
+            let whole = D2D_RECT_U {
+                left: 0,
+                top: 0,
+                right: size.0,
+                bottom: size.1,
+            };
+            let bytes = crate::render::Readback::default()
+                .read(&gfx.dc, &target, whole)
+                .ok()?
+                .data
+                .clone();
+            Some(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| [p[2], p[1], p[0]])
+                    .collect(),
+            )
+        }
+    }
+
+    /// ClearType drawn from pictures is Direct2D's own, dark on light and
+    /// light on dark, and stays so inside a layer, where Direct2D has none.
+    #[test]
+    fn subpixel_text_is_direct2ds_cleartype_in_layers_too() {
+        let smoothing = nsh_core::FontSmoothing::SubpixelAntialiased;
+        for (ground, color, scale) in [
+            (Color(0xfbf6_f4ff), Color(0x2924_2aff), 1.0),
+            (Color(0xfbf6_f4ff), Color(0x2924_2aff), 1.5),
+            (Color(0x1212_12ff), Color(0xd0d0_d0ff), 1.25),
+        ] {
+            let Some(direct2d) = drawn_over(ground, color, smoothing, false, true, scale) else {
+                return;
+            };
+            assert!(
+                direct2d.iter().any(|p| p[0].abs_diff(p[2]) > 60),
+                "no subpixels to compare with"
+            );
+            for in_layer in [false, true] {
+                let ours = drawn_over(ground, color, smoothing, in_layer, false, scale).unwrap();
+                let worst = ours
+                    .iter()
+                    .zip(&direct2d)
+                    .flat_map(|(a, b)| (0..3).map(|i| a[i].abs_diff(b[i])))
+                    .max()
+                    .unwrap();
+                assert!(
+                    worst <= 4,
+                    "{worst}: ground {ground:?} at {scale}, in a layer: {in_layer}"
+                );
+            }
+        }
+    }
+
     /// Pixels are as dark as glyphs cover them, whatever contrast the
     /// ClearType Text Tuner set on this computer.
     #[test]
@@ -12044,6 +12332,7 @@ mod tests {
                 M32: m32,
             };
             let painter = Painter {
+                under: None,
                 fill: None,
                 dc: &gfx.dc,
                 brush: &brush,
@@ -12059,6 +12348,7 @@ mod tests {
                 "scale={scale} m32={m32} y={y}: dev_y={dev_y}"
             );
             let x_painter = Painter {
+                under: None,
                 fill: None,
                 transform: Matrix3x2 {
                     M31: m32,
@@ -12075,6 +12365,7 @@ mod tests {
             );
         }
         let rotated = Painter {
+            under: None,
             fill: None,
             dc: &gfx.dc,
             brush: &brush,
@@ -12147,6 +12438,7 @@ mod tests {
                         255, 255, 255, 255,
                     ))));
                     let painter = Painter {
+                        under: None,
                         fill: None,
                         dc: &gfx.dc,
                         brush: &brush,
@@ -13451,6 +13743,7 @@ mod tests {
                     255, 255, 255, 255,
                 ))));
                 let painter = Painter {
+                    under: None,
                     fill: None,
                     dc: &gfx.dc,
                     brush: &brush,

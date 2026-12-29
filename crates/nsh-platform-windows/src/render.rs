@@ -227,9 +227,25 @@ pub(crate) struct DrawCx<'a> {
     pub(crate) whole_change: u64,
     /// Opaque window background clear color when `opaque_target` and solid.
     pub(crate) window_background: Option<Color>,
+    /// The color under everything the pass draws: the window's background, or
+    /// about what the system shows through it ([`crate::shell::material_color`]).
+    /// `None` where it has no one color.
+    pub(crate) base_ground: Option<Color>,
+    /// What the views drawn so far filled, in paint order, for text drawn
+    /// over them ([`DrawCx::ground_under`]).
+    grounds: Vec<Ground>,
     /// True while capturing a motion-cached subtree offscreen so nested
     /// subtrees do not allocate redundant nested motion caches.
     pub(crate) capturing_motion_cache: bool,
+}
+
+/// An area a view filled.
+#[derive(Clone, Copy)]
+struct Ground {
+    /// In the coordinates of [`DrawCx::transform`].
+    area: D2D_RECT_F,
+    /// Its color; `None` when it has several (an image, a gradient).
+    color: Option<Color>,
 }
 
 /// A composed item reached by a pass.
@@ -311,6 +327,8 @@ impl<'a> DrawCx<'a> {
             surface_key: 0,
             whole_change: 0,
             window_background: None,
+            base_ground: None,
+            grounds: Vec::new(),
             capturing_motion_cache: false,
         })
     }
@@ -338,8 +356,80 @@ impl<'a> DrawCx<'a> {
         cx.surface_key = self.surface_key;
         cx.whole_change = self.whole_change;
         cx.window_background = self.window_background;
+        cx.base_ground = self.base_ground;
+        cx.grounds.clone_from(&self.grounds);
         cx.capturing_motion_cache = self.capturing_motion_cache;
         Ok(cx)
+    }
+
+    /// Notes what `state`'s view, drawn at `world`, fills its box with: text
+    /// drawn after it may be over it, whether or not a partial frame paints
+    /// it again.
+    fn note_ground(&mut self, state: &ViewState, world: Mat4) {
+        let varied = state.image.is_some()
+            || state.canvas.is_some()
+            || crate::shader::effect(state)
+            || state
+                .style
+                .effects
+                .as_deref()
+                .is_some_and(|e| !e.background_images.is_empty() && !e.background_clip_text);
+        let color = state.background();
+        let alpha = (color.0 & 0xff) as f32 * self.alpha;
+        if !varied && alpha < 1.0 {
+            return;
+        }
+        let size = state.frame.size;
+        let area = rect_f(0.0, 0.0, size.width.0, size.height.0);
+        self.grounds.push(Ground {
+            area: crate::compose::map_bounds(&world.to_3x2(), &area),
+            color: (!varied).then(|| Color(color.0 & !0xff | alpha.round() as u32)),
+        });
+    }
+
+    /// Notes that something of several colors was drawn over `area` (in the
+    /// coordinates of [`DrawCx::transform`]).
+    fn note_varied(&mut self, area: D2D_RECT_F) {
+        self.grounds.push(Ground { area, color: None });
+    }
+
+    /// Starts over with `color` under everything, for a pass with
+    /// coordinates of its own.
+    fn start_on(&mut self, color: Option<Color>) {
+        self.grounds.clear();
+        self.base_ground = color;
+    }
+
+    /// The color under `area` (in the coordinates of [`DrawCx::transform`]),
+    /// as the views drawn so far left it; `None` when it has several, or none
+    /// that is known.
+    pub(crate) fn ground_under(&self, area: &D2D_RECT_F) -> Option<Color> {
+        // Fills end where text starts to a fraction of a pixel.
+        const SLACK: f32 = 0.5;
+        let mut above = Vec::new();
+        let mut ground = None;
+        for g in self.grounds.iter().rev() {
+            if !intersects(&g.area, area) {
+                continue;
+            }
+            let covers = g.area.left <= area.left + SLACK
+                && g.area.top <= area.top + SLACK
+                && g.area.right >= area.right - SLACK
+                && g.area.bottom >= area.bottom - SLACK;
+            let color = g.color.filter(|_| covers)?;
+            if color.0 & 0xff == 0xff {
+                ground = Some(color);
+                break;
+            }
+            above.push(color);
+        }
+        let ground = ground.or(self.base_ground)?;
+        Some(
+            above
+                .into_iter()
+                .rev()
+                .fold(ground, |below, top| crate::text::over(top, below)),
+        )
     }
 
     /// What the window and the clips pushed so far leave visible (DIPs of
@@ -1639,7 +1729,7 @@ fn own_area(state: &ViewState) -> D2D_RECT_F {
 }
 
 /// True when `a` and `b` share some area.
-fn intersects(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
+pub(crate) fn intersects(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
@@ -1735,6 +1825,7 @@ pub(super) fn draw_content_inner(
     // pixels behind it are what its shader reads as its backdrop.
     crate::shader::take_backdrop(cx, view);
     let state = view.state();
+    cx.note_ground(&state, world);
     if paint_own {
         if state.style.windows_backdrop.is_some() && cx.backdrops.is_some() {
             let size = (state.frame.size.width.0, state.frame.size.height.0);
@@ -1821,6 +1912,8 @@ pub(super) fn draw_content_inner(
                 }
             };
             cx.compose(&native.item, m, (r.size.width.0, r.size.height.0), radii);
+            let area = rect_f(0.0, 0.0, r.size.width.0, r.size.height.0);
+            cx.note_varied(crate::compose::map_bounds(&m.to_3x2(), &area));
             continue;
         }
         cx.realize();
@@ -3437,6 +3530,11 @@ pub(crate) fn draw_into(
     cx.whole_change = surface.whole_change();
     cx.window_background =
         (opaque_target && (background_color.0 & 0xff) == 0xff).then_some(background_color);
+    cx.base_ground = if background_color.0 & 0xff == 0xff {
+        Some(background_color)
+    } else {
+        crate::shell::material_color(hwnd, cx.dark)
+    };
     // Views record where the window's frame painted them (a window of the
     // app's own draws its root alone, whose views are its own).
     cx.records = !offscreen;

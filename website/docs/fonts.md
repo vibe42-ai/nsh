@@ -206,7 +206,7 @@ The CJK fonts of a system come in a few fixed weights, and a weight between two 
 }
 ```
 
-`font-smoothing` is how the app's text is smoothed unless a view sets its own [`fontSmoothing`](./text.md), as `-webkit-font-smoothing` on a page's root is: `"font-smoothing": "antialiased"` draws lighter strokes on macOS in every window, dialog, popover and input of the app. The default is `"auto"`, the platform's rendering.
+`font-smoothing` is how the app's text is smoothed unless a view sets its own [`fontSmoothing`](./text.md), as `-webkit-font-smoothing` on a page's root is: `"font-smoothing": "antialiased"` draws lighter strokes on macOS in every window, dialog, popover and input of the app, and `"subpixel-antialiased"` draws ClearType on Windows, with the user's ClearType settings, over translucent windows too. The default is `"auto"`, the platform's rendering.
 
 ```tsx tabs
 import { mount, View } from "nsh";
@@ -307,6 +307,30 @@ fn native(registry: &mut Registry) {
 - Sizes and line heights are not part of the answers: a line stays as high as its style says, and raised glyphs do not move the lines around them.
 - The `FontProbe` measures the fonts a device has: `draw` gives a picture of a line of text in any font, `faces` the fonts its characters are drawn in. Both take time, so keep what you find out under the `FontFace`. That stays true for as long as the app runs; `fonts_changed` tells that the same request may be drawn in another font now, as one was registered.
 - An input uses one font for all of its text, so it is asked once, with an empty text and the script `Other`.
+
+## Sharper small text on Windows
+
+Grayscale text on Windows keeps the shapes of its font at every size, so at 100% scaling the tops of small letters fall between two rows of pixels. An app can bring a rule that moves them onto one. Call `Registry::fit_glyphs_with` in the UI set with a function that takes the heights of a font's characters and a size in pixels, and gives heights and where they go:
+
+```rust
+use nsh_core::{FaceHeights, GlyphFit, geometry::ScaledPixels};
+
+/// Lowercase letters end on a whole pixel, up to 18 pixels.
+fn fit(face: &FaceHeights<'_>, size: ScaledPixels) -> Option<GlyphFit> {
+    let height = face.of('x')?.1 * size.0;
+    let stops = [(0.0, 0.0), (height, height.round())];
+    (size.0 <= 18.0)
+        .then(|| GlyphFit::new(stops.map(|(from, to)| (ScaledPixels(from), ScaledPixels(to))).to_vec()))
+        .flatten()
+}
+
+#[native_module("acme/ui")]
+fn native(registry: &mut Registry) {
+    registry.fit_glyphs_with(fit);
+}
+```
+
+Heights between two stops are spread evenly, and those above the last one move with it. Widths stay as they are, so lines break where they did. Text with `fontSmoothing: "subpixel-antialiased"` follows ClearType's own rules.
 
 ## Font features
 

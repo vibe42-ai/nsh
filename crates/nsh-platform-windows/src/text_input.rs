@@ -1501,21 +1501,38 @@ impl Hosted for InputState {
         let config = self.config.borrow();
         let color = self.anim_color.get().unwrap_or(config.style.color);
         let empty = e.is_empty();
+        let smoothing = config.style.font_smoothing;
+        let box_ = crate::render::rect_f(0.0, 0.0, w, h);
 
         if empty && let Some((placeholder, first)) = self.placeholder_layout() {
             let tint = config
                 .placeholder_color
                 .unwrap_or_else(|| color.with_alpha(0.5));
             let y = (self.baseline() * cx.scale).round() / cx.scale.max(0.01) - first;
-            let brush = cx.solid(tint);
-            // SAFETY: a COM call between BeginDraw and EndDraw.
-            crate::text::on_quarter_pixels(cx.dc, || unsafe {
-                cx.dc.DrawTextLayout(
-                    Vector2 { X: 0.0, Y: y },
-                    &placeholder,
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                );
+            let brush = cx.solid(tint).clone();
+            let origin = Vector2 { X: 0.0, Y: y };
+            let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+            let recorded = crate::decor::layer::with_context(cx.gfx, |dc| {
+                // SAFETY: as in `record`.
+                unsafe {
+                    let list = dc.CreateCommandList().ok()?;
+                    dc.SetTarget(&list);
+                    dc.BeginDraw();
+                    dc.SetTransform(&Matrix3x2::identity());
+                    dc.DrawTextLayout(origin, &placeholder, &brush, options);
+                    let ended = dc.EndDraw(None, None);
+                    dc.SetTarget(None);
+                    (ended.is_ok() && list.Close().is_ok()).then_some(list)
+                }
+            })
+            .flatten();
+            crate::text::on_quarter_pixels(cx.dc, || {
+                if !recorded.is_some_and(|list| crate::text::play(cx, &list, smoothing, &box_)) {
+                    // SAFETY: a COM call between BeginDraw and EndDraw.
+                    unsafe {
+                        cx.dc.DrawTextLayout(origin, &placeholder, &brush, options);
+                    }
+                }
             });
         }
         // RichEdit lays the text out (and sizes its caret from the field's
@@ -1536,15 +1553,19 @@ impl Hosted for InputState {
             if faded {
                 cx.push_opacity(text_alpha);
             }
-            // SAFETY: a COM call between BeginDraw and EndDraw.
-            crate::text::on_quarter_pixels(cx.dc, || unsafe {
-                cx.dc.DrawImage(
-                    &drawn.list,
-                    None,
-                    None,
-                    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                    D2D1_COMPOSITE_MODE_SOURCE_OVER,
-                );
+            crate::text::on_quarter_pixels(cx.dc, || {
+                if !crate::text::play(cx, &drawn.list, smoothing, &box_) {
+                    // SAFETY: a COM call between BeginDraw and EndDraw.
+                    unsafe {
+                        cx.dc.DrawImage(
+                            &drawn.list,
+                            None,
+                            None,
+                            D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                            D2D1_COMPOSITE_MODE_SOURCE_OVER,
+                        );
+                    }
+                }
             });
             if faded {
                 cx.pop();
@@ -6814,6 +6835,63 @@ mod tests {
                     crate::text::set(&view, &std::sync::Arc::new(text), &laid, at);
                     assert_eq!(typed, bottom(&surface), "{family} {font_size}");
                 }
+            }
+        }
+    }
+
+    /// What is typed and the placeholder have `Text`'s ClearType, on a
+    /// target with alpha, at any scale.
+    #[test]
+    fn a_fields_text_and_placeholder_are_drawn_on_subpixels() {
+        let Ok(gfx) = crate::gfx::get() else {
+            return;
+        };
+        let colored = |text: &str, placeholder: &str, smoothing, scale: f32| {
+            let size = ((160.0 * scale) as u32, (40.0 * scale) as u32);
+            let surface = Surface::new(Default::default());
+            let view = NshView::new(40, nsh_core::ViewKind::Input);
+            {
+                let mut state = view.state_mut();
+                state.frame = crate::geom::rect(4.0, 5.0, 150.0, 30.0);
+                state.style.background_color = Color(0xffff_ffff);
+            }
+            view.insert_before(&surface.root, None);
+            create(&surface, &view);
+            let mut config_ = InputConfig {
+                placeholder: placeholder.into(),
+                placeholder_color: Some(Color::BLACK),
+                ..Default::default()
+            };
+            config_.style.font_size = Points(14.0);
+            config_.style.color = Color::BLACK;
+            config_.style.font_smoothing = Some(smoothing);
+            config(&surface, &view, &config_);
+            let at = Size::new(Points(150.0), Points(30.0));
+            content(&view, Bounds::new(Point::default(), at));
+            value(&view, text, 1);
+            surface.resized(size, scale);
+            let target = crate::render::target_bitmap(&gfx.dc, size, scale).unwrap();
+            crate::render::draw_into_for_test(&surface, &gfx, &target, scale).unwrap();
+            let pixels = read_pixels(&gfx, &target, size);
+            let ink = pixels.iter().filter(|p| p[3] == 255 && p[1] < 128).count();
+            let colored = pixels.iter().filter(|p| p[0].abs_diff(p[2]) > 40).count();
+            (ink > 20, colored > 20)
+        };
+        for scale in [1.0, 1.5] {
+            for (text, placeholder) in [("Hamburg", ""), ("", "Hamburg")] {
+                let subpixel = nsh_core::FontSmoothing::SubpixelAntialiased;
+                let gray = nsh_core::FontSmoothing::Antialiased;
+                let drawn = (text, placeholder, scale);
+                assert_eq!(
+                    colored(text, placeholder, subpixel, scale),
+                    (true, true),
+                    "{drawn:?}"
+                );
+                assert_eq!(
+                    colored(text, placeholder, gray, scale),
+                    (true, false),
+                    "{drawn:?}"
+                );
             }
         }
     }

@@ -206,7 +206,7 @@ CJK 字体画出的汉字常常比同字号的拉丁字体大。`font-cjk` 给�
 }
 ```
 
-`font-smoothing` 设置应用文字的平滑方式，视图自己设置的 [`fontSmoothing`](./text.md) 优先，与网页根元素上的 `-webkit-font-smoothing` 作用一样：`"font-smoothing": "antialiased"` 让应用的所有窗口、对话框、弹出层和输入框在 macOS 上使用更轻的笔画。默认值是 `"auto"`，使用平台原有的渲染方式。
+`font-smoothing` 设置应用文字的平滑方式，视图自己设置的 [`fontSmoothing`](./text.md) 优先，与网页根元素上的 `-webkit-font-smoothing` 作用一样：`"font-smoothing": "antialiased"` 让应用的所有窗口、对话框、弹出层和输入框在 macOS 上使用更轻的笔画；`"subpixel-antialiased"` 在 Windows 上使用 ClearType，遵循用户的 ClearType 设置，半透明窗口上的文字也一样。默认值是 `"auto"`，使用平台原有的渲染方式。
 
 ```tsx tabs
 import { mount, View } from "nsh";
@@ -307,6 +307,30 @@ fn native(registry: &mut Registry) {
 - 返回值里没有字号和行高：行高始终由样式决定，上移的字形不会推动周围的行。
 - `FontProbe` 用来测量设备上的字体：`draw` 用任意字体画出一行文字，`faces` 给出这行文字实际使用的字体。两者都需要时间，所以要按 `FontFace` 保存测量结果，它在应用运行期间一直有效；注册了新字体时会调用 `fonts_changed`，表示同样的要求现在可能由另一款字体绘制。
 - 输入框的全部文字共用一个字体，所以只问一次，文字为空，种类是 `Other`。
+
+## 让 Windows 上的小字更清晰
+
+Windows 上的灰度文字在任何字号都保持字体本来的形状，所以在 100% 缩放下，小写字母的顶边会落在两行像素之间。应用可以自带一条规则，把它们移到整行像素上。在 UI 集合里调用 `Registry::fit_glyphs_with`，传入一个函数：它拿到字体里各个字符的高度和以像素计的字号，返回一组高度以及各自移到哪里：
+
+```rust
+use nsh_core::{FaceHeights, GlyphFit, geometry::ScaledPixels};
+
+/// 18 像素以内，小写字母的顶边落在整像素上。
+fn fit(face: &FaceHeights<'_>, size: ScaledPixels) -> Option<GlyphFit> {
+    let height = face.of('x')?.1 * size.0;
+    let stops = [(0.0, 0.0), (height, height.round())];
+    (size.0 <= 18.0)
+        .then(|| GlyphFit::new(stops.map(|(from, to)| (ScaledPixels(from), ScaledPixels(to))).to_vec()))
+        .flatten()
+}
+
+#[native_module("acme/ui")]
+fn native(registry: &mut Registry) {
+    registry.fit_glyphs_with(fit);
+}
+```
+
+两个高度之间的部分按比例伸缩，最后一个高度以上的部分跟着它整体移动。字宽不变，换行位置也就不变。设置了 `fontSmoothing: "subpixel-antialiased"` 的文字按 ClearType 自己的规则绘制。
 
 ## 字体特性
 

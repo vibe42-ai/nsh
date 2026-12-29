@@ -312,6 +312,21 @@ fn system_backdrop_for(backdrop: Backdrop, build: u32) -> Backdrop {
     }
 }
 
+/// About the color the system shows through window `hwnd`, over a desktop of
+/// middling gray: Mica's base, or acrylic's tint and luminosity over it.
+/// `None` for a window without a backdrop.
+pub(crate) fn material_color(hwnd: HWND, dark: bool) -> Option<nsh_core::Color> {
+    let backdrop = system_backdrop(crate::window::shell(hwnd)?.attrs().backdrop);
+    let gray = match (backdrop, dark) {
+        (Backdrop::None, _) => return None,
+        (Backdrop::Window | Backdrop::Sidebar, false) => 0xf3,
+        (Backdrop::Window | Backdrop::Sidebar, true) => 0x20,
+        (Backdrop::Popover | Backdrop::Hud, false) => 0xe9,
+        (Backdrop::Popover | Backdrop::Hud, true) => 0x2f,
+    };
+    Some(nsh_core::Color::rgba(gray, gray, gray, 0xff))
+}
+
 /// The system backdrop for `backdrop` (`DWMWA_SYSTEMBACKDROP_TYPE`'s
 /// values: none 1, Mica 2, Acrylic 3, Mica Alt 4).
 pub(crate) fn backdrop_type(backdrop: Backdrop) -> i32 {
