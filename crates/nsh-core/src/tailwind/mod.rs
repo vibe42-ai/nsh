@@ -146,8 +146,6 @@ pub mod deps {
     /// The width of an ancestor `@container` (`@md:`, `@max-[480px]:`),
     /// known after layout: the core resolves them again when it changes.
     pub const CONTAINER: u16 = 16384;
-    /// The reduce-transparency setting.
-    pub const TRANSPARENCY: u16 = 32768;
 }
 
 /// CSS's `ch` where no font is known ([`ClassList::apply`]): half a `rem`,
@@ -202,8 +200,6 @@ pub struct ClassEnvironment {
     pub platform: Platform,
     /// The user asked for less motion.
     pub reduce_motion: bool,
-    /// The user asked for less transparency.
-    pub reduce_transparency: bool,
     /// The primary pointer's precision.
     pub pointer: Pointer,
     /// Drawn in a terminal (`terminal:`).
@@ -262,7 +258,6 @@ pub(crate) struct Condition {
     platform: Option<Platform>,
     rtl: Option<bool>,
     reduce_motion: Option<bool>,
-    reduce_transparency: Option<bool>,
     pointer: Option<Pointer>,
     terminal: Option<bool>,
     /// Required [`state`] bits.
@@ -299,9 +294,6 @@ impl Condition {
             || self
                 .reduce_motion
                 .is_some_and(|r| r != cx.env.reduce_motion)
-            || self
-                .reduce_transparency
-                .is_some_and(|r| r != cx.env.reduce_transparency)
             || self.min_width.is_some_and(|w| cx.window.width.0 < w)
             || self.max_width.is_some_and(|w| cx.window.width.0 >= w)
             || self
@@ -382,9 +374,6 @@ impl Condition {
         }
         if self.reduce_motion.is_some() {
             d |= deps::MOTION;
-        }
-        if self.reduce_transparency.is_some() {
-            d |= deps::TRANSPARENCY;
         }
         if self.pointer.is_some() || self.terminal.is_some() {
             d |= deps::DEVICE;
@@ -532,8 +521,6 @@ pub(crate) mod rank {
     pub(crate) const DATA: u16 = 46;
     pub(crate) const MOTION_SAFE: Key = Key::new(47);
     pub(crate) const MOTION_REDUCE: Key = Key::new(48);
-    /// NSH's reduce-transparency variant, beside the motion ones.
-    pub(crate) const TRANSPARENCY_REDUCE: Key = Key::new(49);
     /// `max-*` breakpoints, widest first.
     pub(crate) const MAX: u16 = 50;
     /// Breakpoints and `min-*`, narrowest first.
@@ -1621,10 +1608,6 @@ fn variant(theme: &Theme, v: &str, cond: &mut Condition) -> Option<Key> {
         "motion-reduce" => {
             cond.reduce_motion = Some(true);
             rank::MOTION_REDUCE
-        }
-        "transparency-reduce" => {
-            cond.reduce_transparency = Some(true);
-            rank::TRANSPARENCY_REDUCE
         }
         "portrait" => {
             cond.landscape = Some(false);

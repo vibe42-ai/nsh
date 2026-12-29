@@ -6189,7 +6189,6 @@
 			pixelRatio: 1,
 			locale: "en-US",
 			reduceMotion: false,
-			reduceTransparency: false,
 			hardwareKeyboard: false,
 			screenReader: false,
 			host: false,
@@ -6308,7 +6307,6 @@
 		};
 		const accessibility = {
 			reduceMotion: () => fields.reduceMotion(),
-			reduceTransparency: () => fields.reduceTransparency(),
 			screenReaderEnabled: () => fields.screenReader()
 		};
 		let appInfo = readAppInfo("{}");

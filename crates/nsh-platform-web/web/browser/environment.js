@@ -27,7 +27,7 @@ export function createEnvironment(reactive, invoke, dom, wake) {
     reservedRegions: [],
     titleBar: { height: 0, left: 0, right: 0 }, keyboard: { height: 0, duration: 0.25 },
     colorScheme: "light", accentColor: null, fontScale: 1, uiScale: 1, pixelRatio: 1, locale: "en-US", reduceMotion: false,
-    reduceTransparency: false, hardwareKeyboard: false, screenReader: false, host: false,
+    hardwareKeyboard: false, screenReader: false, host: false,
     lifecycle: "active", shaders: true, wakeCount: 0,
     network: { online: true, kind: "unknown", expensive: false, constrained: false, cellularData: "unknown" },
     horizontalSizeClass: "compact", verticalSizeClass: "compact",
@@ -128,10 +128,7 @@ export function createEnvironment(reactive, invoke, dom, wake) {
     // The page's idiom decides: a phone's or a tablet's browser cannot tell.
     hardwareKeyboard: () => fields.hardwareKeyboard(),
   };
-  const accessibility = {
-    reduceMotion: () => fields.reduceMotion(), reduceTransparency: () => fields.reduceTransparency(),
-    screenReaderEnabled: () => fields.screenReader(),
-  };
+  const accessibility = { reduceMotion: () => fields.reduceMotion(), screenReaderEnabled: () => fields.screenReader() };
   // nsh-js's `appInfo` (`env.rs`): what the build wrote, handed over by
   // `setup` before the app's modules run.
   let appInfo = readAppInfo("{}");
