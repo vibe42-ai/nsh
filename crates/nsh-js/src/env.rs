@@ -62,11 +62,10 @@ enum Part {
     VerticalSizeClass,
     ReservedRegions,
     InputModality,
-    ReduceTransparency,
     HardwareKeyboard,
 }
 
-const PARTS: usize = 27;
+const PARTS: usize = 26;
 
 /// The environment's part of a context's state.
 pub(crate) struct Env {
@@ -1055,9 +1054,6 @@ pub(crate) fn set_environment(cx: *mut JsContext, next: &Environment) -> Result<
     if changed(&|p| p.reduce_motion == next.reduce_motion) {
         writes.push((Part::ReduceMotion, boolean(next.reduce_motion)));
     }
-    if changed(&|p| p.reduce_transparency == next.reduce_transparency) {
-        writes.push((Part::ReduceTransparency, boolean(next.reduce_transparency)));
-    }
     if changed(&|p| p.hardware_keyboard() == next.hardware_keyboard()) {
         writes.push((Part::HardwareKeyboard, boolean(next.hardware_keyboard())));
     }
@@ -1835,14 +1831,6 @@ pub(crate) const ACCESSIBILITY_EXPORTS: &[Item] = &[
         Export::Value(|cx| accessor(cx, Part::ReduceMotion)),
         Ts::value(
             "Whether the user asked for less motion (reactive; also `motion-reduce:`).",
-            "Accessor<boolean>",
-        ),
-    ),
-    (
-        "reduceTransparency",
-        Export::Value(|cx| accessor(cx, Part::ReduceTransparency)),
-        Ts::value(
-            "Whether the user asked for less transparency (reactive; also `transparency-reduce:`): Reduce Transparency on macOS and iOS, transparency effects off on Windows, `prefers-reduced-transparency` on the web; always false on Android, which has no such setting, and on Linux. Draw solid surfaces in place of blurs and translucent ones.",
             "Accessor<boolean>",
         ),
     ),

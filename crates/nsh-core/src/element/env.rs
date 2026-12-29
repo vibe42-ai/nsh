@@ -40,9 +40,6 @@ pub struct Environment {
     pub ui_scale: f32,
     /// Less motion asked for.
     pub reduce_motion: bool,
-    /// Less transparency asked for
-    /// ([`crate::platform::Environment::reduce_transparency`]).
-    pub reduce_transparency: bool,
     /// A keyboard with keys is there to type on
     /// ([`crate::platform::Environment::hardware_keyboard`]).
     pub hardware_keyboard: bool,
@@ -172,7 +169,6 @@ impl Default for Environment {
             font_scale: 1.0,
             ui_scale: 1.0,
             reduce_motion: false,
-            reduce_transparency: false,
             hardware_keyboard: false,
             screen_reader: false,
             reads_active_descendants: false,

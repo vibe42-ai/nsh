@@ -111,7 +111,6 @@ struct EnvSignals {
     font_scale: Memo<f32>,
     ui_scale: Memo<f32>,
     reduce_motion: Memo<bool>,
-    reduce_transparency: Memo<bool>,
     hardware_keyboard: Memo<bool>,
     screen_reader: Memo<bool>,
     rtl: Memo<bool>,
@@ -163,7 +162,6 @@ impl EnvSignals {
                 font_scale: part!(font_scale),
                 ui_scale: part!(ui_scale),
                 reduce_motion: part!(reduce_motion),
-                reduce_transparency: part!(reduce_transparency),
                 hardware_keyboard: part!(hardware_keyboard),
                 screen_reader: part!(screen_reader),
                 rtl: part!(rtl),
@@ -532,12 +530,6 @@ pub fn ui_scale() -> f32 {
 /// The user asked for less motion (TS: `reduceMotion()`).
 pub fn reduce_motion() -> bool {
     env(|e| e.reduce_motion)
-}
-
-/// The user asked for less transparency (TS: `reduceTransparency()`):
-/// draw solid surfaces in place of blurs and translucent ones.
-pub fn reduce_transparency() -> bool {
-    env(|e| e.reduce_transparency)
 }
 
 /// The user types on a keyboard with keys, not only on the screen's (TS:

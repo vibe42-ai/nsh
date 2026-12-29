@@ -473,11 +473,6 @@ pub struct Environment {
     /// The user asked for less motion (iOS Reduce Motion, Android's
     /// animator duration scale at 0).
     pub reduce_motion: bool,
-    /// The user asked for less transparency: Reduce Transparency on macOS
-    /// and iOS, transparency effects off on Windows,
-    /// `prefers-reduced-transparency` on the web. Android has no such
-    /// setting; it, Linux and the terminal report none.
-    pub reduce_transparency: bool,
     /// A keyboard with keys is there to type on, besides the screen's:
     /// `GCKeyboard` on iOS, the configuration's `keyboard` on Android, each
     /// followed as one comes and goes. `None` (the default) where the
@@ -722,7 +717,6 @@ impl Default for Environment {
             ui_scale: 1.0,
             rtl: false,
             reduce_motion: false,
-            reduce_transparency: false,
             hardware_keyboard: None,
             pixel_ratio: 1.0,
             screen_reader: false,
