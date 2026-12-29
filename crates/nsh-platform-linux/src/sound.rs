@@ -18,7 +18,7 @@
 //!   another rate, the pitch with it, as on the other platforms), linked to
 //!   a mixer pad whose `volume` is the play's, its first sample placed at
 //!   the pipeline's running time when it is added. So a play starts within
-//!   the output's latency and plays overlap. A voice is removed once its
+//!   the output's latency, kept short ([`OUTPUT_BUFFER`]), and plays overlap. A voice is removed once its
 //!   samples played (looked at when the next play or stop comes); past
 //!   [`MAX_VOICES`] the oldest stops.
 //! - An output that cannot start, or that fails later (an error on the
@@ -64,6 +64,12 @@ const MAX_VOICES: usize = 32;
 /// (the usual setup) both reach the same daemon, and `pipewiresink`'s state
 /// changes can block for good when voices come and go (#5411).
 const OUTPUTS: &[&str] = &["autoaudiosink", "pulsesink", "pipewiresink", "alsasink"];
+/// How much the output buffers. The mixer always runs, so this much is
+/// queued ahead of every play: with GStreamer's default, 200 ms, a sound
+/// is heard about 170 ms late, with this about 125. It has to span the
+/// sound server's cycles: 60 ms (100 ms late) held at PipeWire's 1024
+/// frames (21 ms), but crackled where they are forced to 2048 (43 ms).
+const OUTPUT_BUFFER: Duration = Duration::from_millis(100);
 
 /// A decoded sound: interleaved 32-bit float frames, little-endian, at
 /// [`RATE`]. Cloning shares the samples.
@@ -106,6 +112,12 @@ fn caps() -> Caps {
 
 fn element(factory: &str) -> Result<Object, String> {
     Object::element(factory)
+}
+
+/// Has `output` buffer [`OUTPUT_BUFFER`]; nothing for one without the
+/// property (`pipewiresink`, `fakesink`).
+fn set_buffer(output: &Object) {
+    output.set("buffer-time", &OUTPUT_BUFFER.as_micros().to_string());
 }
 
 /// Why a sound did not decode.
@@ -536,6 +548,11 @@ impl Pipeline {
         let convert = element("audioconvert")?;
         let resample = element("audioresample")?;
         let output = element(sink)?;
+        set_buffer(&output);
+        // A bin: it picks the output as it starts, and adds it then.
+        if sink == "autoaudiosink" {
+            output.on_element_added(|chosen| set_buffer(&chosen));
+        }
         let all = [&silence, &filter, &mixer, &convert, &resample, &output];
         for e in all {
             pipeline.add(e)?;
@@ -994,6 +1011,27 @@ mod tests {
             .find_map(|_| mixer.output.try_pull_sample(100_000_000))
             .expect("the mixer's output");
         assert!(!sample.is_gap());
+    }
+
+    /// The buffer reaches an output directly and through a bin that adds
+    /// it later, as `autoaudiosink` does.
+    #[test]
+    fn outputs_buffer_little() {
+        init().unwrap();
+        if !gst::has_element("alsasink") {
+            return;
+        }
+        let expected = OUTPUT_BUFFER.as_micros() as i64;
+        let direct = element("alsasink").unwrap();
+        assert_ne!(direct.int64("buffer-time"), expected);
+        set_buffer(&direct);
+        assert_eq!(direct.int64("buffer-time"), expected);
+
+        let bin = Object::pipeline();
+        bin.on_element_added(|chosen| set_buffer(&chosen));
+        let chosen = element("alsasink").unwrap();
+        bin.add(&chosen).unwrap();
+        assert_eq!(chosen.int64("buffer-time"), expected);
     }
 
     #[test]
