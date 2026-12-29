@@ -9698,11 +9698,13 @@ mod tests {
         );
         let rc = input.client();
         assert_eq!(rc.left, 40);
-        assert_eq!(rc.top, -100_000);
+        // Moved so that its first baseline is where a `Text` has it.
+        let native = input.native_line.get().last().expect("a measured line");
+        let nudge = input.baseline().round() as i32 - native.ascent;
+        assert!(nudge.abs() <= 2, "{nudge}");
+        assert_eq!(rc.top, -100_000 + nudge);
         assert_eq!(rc.right, 640);
-        assert_eq!(rc.bottom, 100_000);
-        assert_eq!(0 - rc.top, 100_000);
-        assert_eq!(rc.bottom - rc.top, 200_000);
+        assert_eq!(rc.bottom - rc.top, 200_000 - nudge.min(0));
         assert!(
             rc.top <= 0 && rc.bottom >= 800,
             "visible window band [0..800] must stay strictly inside client rect: {rc:?}"
@@ -9826,9 +9828,8 @@ mod tests {
             richedit::ClientTransform::Identity
         );
         let rc_740k = input.client();
-        assert_eq!(rc_740k.top, -700_000);
-        assert_eq!(rc_740k.bottom, 40_000);
-        assert_eq!(rc_740k.bottom - rc_740k.top, 740_000);
+        assert_eq!(rc_740k.top, -700_000 + nudge);
+        assert_eq!(rc_740k.bottom - rc_740k.top, 740_000 - nudge.min(0));
         assert!(
             rc_740k.top <= 0 && rc_740k.bottom >= 800,
             "visible window band [0..800] must stay inside 740k client rect: {rc_740k:?}"

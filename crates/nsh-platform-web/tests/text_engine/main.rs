@@ -39,7 +39,9 @@ mod ffi {
         (SINGLE_CALLS.get(), BATCH_CALLS.get(), BATCH_ITEMS.get())
     }
 
-    fn width_for(font: &str, features: &str, text: &str) -> f32 {
+    fn width_for(font: &str, settings: &str, text: &str) -> f32 {
+        // The features, before the variable font's axes (`FontSettings::css`).
+        let features = settings.split(';').next().unwrap_or(settings);
         // Fonts differ in width, so a style's change shows.
         text.chars().count() as f32 * (8.0 + (font.len() % 3) as f32)
             // Letter-spaced text has no ligatures, as no text does here.

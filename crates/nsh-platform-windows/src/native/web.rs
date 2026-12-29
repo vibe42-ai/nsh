@@ -8869,23 +8869,14 @@ mod tests {
         crate::system::clear(surface);
         let _ = surface.take_events();
 
-        // `handle_history(History::Back)` pops window 7's stack without touching
-        // window 8 or the main window's `BackPress` listener.
+        // `handle_history(History::Back)` gives window 7's back to the app's
+        // listeners, with the window's name, and to nothing else.
+        let back_in = |window: NodeId| {
+            let window = PayloadValue::Number(f64::from(window));
+            vec![(ROOT_ID, EventKind::BackPress, EventPayload::Value(window))]
+        };
         assert!(web7.handle_history(History::Back));
-        let events = surface.take_events();
-        assert!(
-            events
-                .iter()
-                .any(|(id, kind, _)| *id == 72 && *kind == EventKind::Dismiss),
-            "expected window 7 screen 72 Dismiss, got {events:?}"
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|(id, kind, _)| *id == 82 || *kind == EventKind::BackPress),
-            "window 7 back must not affect window 8 or main BackPress: {events:?}"
-        );
-        assert!(!web7.handle_history(History::Back));
+        assert_eq!(surface.take_events(), back_in(7));
 
         let mouse = |kind: PointerKind, button: u8| ItemPointer {
             kind,
@@ -8899,36 +8890,19 @@ mod tests {
             pen: false,
         };
 
-        // Mouse back button (`button: 3`) over `web8` routes to window 8's stack,
+        // Mouse back button (`button: 3`) over `web8` goes back in window 8,
         // does not mark bit 3 held, and skips the unmatched `Up`.
         assert!(web8.pointer(&mouse(PointerKind::Down, 3)));
         assert_eq!(web8.buttons.get(), 0);
-        let events = surface.take_events();
-        assert!(
-            events
-                .iter()
-                .any(|(id, kind, _)| *id == 82 && *kind == EventKind::Dismiss),
-            "expected window 8 screen 82 Dismiss, got {events:?}"
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|(_, kind, _)| *kind == EventKind::BackPress),
-            "window 8 back must not fire main BackPress: {events:?}"
-        );
+        assert_eq!(surface.take_events(), back_in(8));
         web8.buttons.set(1 << 0);
         assert!(web8.pointer(&mouse(PointerKind::Up, 3)));
         assert_eq!(web8.buttons.get(), 1 << 0);
         web8.buttons.set(0);
 
-        // Once window 8 has no back target left, mouse back/forward fall through
-        // to normal button tracking so web pages listening to buttons 3/4 still
-        // receive matching Down and Up events.
-        assert!(web8.pointer(&mouse(PointerKind::Down, 3)));
-        assert_eq!(web8.buttons.get(), 1 << 3);
-        assert!(web8.pointer(&mouse(PointerKind::Up, 3)));
-        assert_eq!(web8.buttons.get(), 0);
-
+        // With no page to go forward to, mouse forward falls through to normal
+        // button tracking so web pages listening to button 4 still receive
+        // matching Down and Up events.
         assert!(web8.pointer(&mouse(PointerKind::Down, 4)));
         assert_eq!(web8.buttons.get(), 1 << 4);
         assert!(web8.pointer(&mouse(PointerKind::Up, 4)));

@@ -13264,10 +13264,11 @@ mod tests {
             font_family: Some(FontFamily::new(body)),
             ..plain(24.0)
         };
+        // (No ideographs: they have the font of their language.)
         let samples = [
             ("1#*", body),
             ("1\u{FE0F}#\u{FE0F}*\u{FE0F}", emoji),
-            ("A中⚠︎", body),
+            ("A§⚠︎", body),
             ("⚽", emoji),
             (" ", body),
             ("⚠️", emoji),
@@ -13285,7 +13286,7 @@ mod tests {
             ("☝🏽", emoji),
             (" ", body),
             ("🇨🇳", emoji),
-            ("文", body),
+            ("§", body),
             (
                 "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
                 emoji,
