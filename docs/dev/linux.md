@@ -232,6 +232,11 @@ bubble back up. What NSH adds:
   single line submits from `gtk::Text`'s `activate`, which GTK emits only after the input method passed on the return.
   An editor given up (its input unmounted, or `multiline` changed) is taken off its input method: the Fcitx and IBus
   modules hold their client widget, which would keep it alive.
+- **Which view has the input method** (`input_method.rs`): the focus of the active window, and one place gives it. On
+  Wayland the windows of an app share one text input focus, and GTK's key controllers hand it to a field focused in a
+  window in the background and not to one focused before its window became active. A view that filters keys through a
+  `gtk::IMContext` itself (one listening with `onTextInput`, a native component's terminal) names it with
+  `set_input_method` and never calls `focus_in` or `focus_out`.
 - **At the window**, keys nothing focused used: going back (`navigation::key_pressed`: Escape, which cancels an active
   composition first, then leaves a focused field unless the field is in the newest dialog, which then goes back (a
   stack in it pops, else it gets `onRequestClose`, `"cancel"`), as native dialogs close on the first Escape, or the

@@ -192,6 +192,8 @@ TSX 应用用 [`<Window>` 和 `Window.open`](../modules/nsh-desktop.md#windows) 
 因此直接共享信号和模块。对话框、面板和弹出窗口相对其父窗口是临时窗口，所有窗口由窗口管理器摆放。
 
 原生组件通过 `AppView::register_component` 注册，见[原生组件](./native-components.md#在-linux-上注册rust)。
+自己用 `gtk::IMContext` 接收文字的组件（如终端）用 `nsh_platform_linux::set_input_method(&widget, Some(&context))` 登记它，
+不再调用 `focus_in` 和 `focus_out`：应用的所有窗口共用一个输入法，NSH 把它交给活动窗口中有焦点的视图。
 `set_ui_sets(sets)` 设置每个引擎提供的 UI 集合：NSH 的（`nsh_base::registry()`）和你的 crate 的（`my_app::registry()`，
 由 `#[native_module]` 生成），这样视图加载的 TSX 也能导入你的 Rust 组件和模块。
 

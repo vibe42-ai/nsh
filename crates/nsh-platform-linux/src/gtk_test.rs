@@ -191,6 +191,12 @@ pub(crate) fn pixels(widget: &impl IsA<gtk::Widget>) -> Vec<[u8; 4]> {
         .collect()
 }
 
+/// Whether the tests' display is X11 (real keys need XTest).
+#[cfg(feature = "dev")]
+pub(crate) fn x11() -> bool {
+    gtk::gdk::Display::default().is_some_and(|display| display.type_().name() == "GdkX11Display")
+}
+
 /// Runs the GTK thread's main loop until `done`, for five seconds at most:
 /// whether it is done.
 pub(crate) fn wait_until(mut done: impl FnMut() -> bool) -> bool {

@@ -406,6 +406,7 @@ pub(crate) fn install(surface: &Rc<Surface>) {
 /// each with focus chains of its own) and takes a focused stop's keys.
 pub(crate) fn watch(surface: &Rc<Surface>, window: &gtk::Window) {
     crate::window::drop_token_on_press(window);
+    crate::input_method::watch(window);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let pressed = Rc::downgrade(surface);
@@ -2757,11 +2758,7 @@ mod tests {
         };
 
         use super::*;
-
-        /// Whether the tests' display is X11 (real keys need XTest).
-        fn x11() -> bool {
-            gdk::Display::default().is_some_and(|display| display.type_().name() == "GdkX11Display")
-        }
+        use crate::gtk_test::x11;
 
         /// A menu item with Ctrl+N that does `role`.
         fn menu_item(role: MenuRole) -> MenuItem {
