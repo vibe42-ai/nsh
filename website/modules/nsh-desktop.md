@@ -828,6 +828,10 @@ also come through `UrlScheme.on("open")`.
 | macOS | Launch Services runs one instance of an app bundle and activates it when it is opened again, so `secondInstance` is not reported; files come through `openFiles` and links through `UrlScheme` |
 | iOS, Android, web | The system runs the app once; `secondInstance` is not reported |
 
+A Rust host that starts its own program with arguments of its own (a taskbar task, a desktop action) takes those
+launches with `nsh_core::single_instance::set_launch_filter`, called before the app runs: for a launch the filter
+returns `true` for, the app gets neither `secondInstance` nor `reopen`.
+
 The release runners of `nsh package` read the setting; `nsh run` starts its development host as before.
 
 ### Opening at login

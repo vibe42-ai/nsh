@@ -432,9 +432,9 @@ final class TestAgent {
             int id = FileDrops.targetAt(mounter, host, vx, vy);
             if (id == 0) return false;
             if (mounter.wants(id, Native.FILE_DRAG_ENTER)) {
-                mounter.fileDrop(id, Native.FILE_DRAG_ENTER, new String[0], 0, 0);
+                mounter.fileDragEnter(id, true);
             }
-            mounter.fileDrop(id, Native.FILE_DROP, uris, vx, vy);
+            mounter.fileDrop(id, uris, vx, vy);
             if (mounter.wants(id, Native.FILE_DRAG_LEAVE)) mounter.event(id, Native.FILE_DRAG_LEAVE);
             return true;
         });

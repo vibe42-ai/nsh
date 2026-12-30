@@ -11,10 +11,11 @@
 //!
 //! Keys are matched by virtual key code: letters and digits are the same
 //! on every layout (a Cyrillic layout's keys have the US layout's codes),
-//! punctuation by the US layout's `VK_OEM_*` keys. A key no binding takes
-//! is typed text for the bindings of typed characters (a list's
-//! typeahead, [`Keymap::find_typed`]): the character `TranslateMessage`
-//! queued for it (`WM_CHAR`), as the layout in use types it.
+//! punctuation by the US layout's `VK_OEM_*` keys, and the Menu key as
+//! Shift+F10 ([`Keystroke::from_menu_key`]). A key no binding takes is typed
+//! text for the bindings of typed characters (a list's typeahead,
+//! [`Keymap::find_typed`]): the character `TranslateMessage` queued for it
+//! (`WM_CHAR`), as the layout in use types it.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -30,7 +31,10 @@ use windows::Win32::{
     },
 };
 
-use crate::{input::KeyEvent, surface::Surface};
+use crate::{
+    input::{KeyEvent, VK_APPS},
+    surface::Surface,
+};
 
 /// A surface's table, while it has bindings.
 #[derive(Default)]
@@ -78,6 +82,7 @@ fn take(surface: &Rc<Surface>, event: &KeyEvent, in_component: bool) -> bool {
         return false;
     };
     let keystroke = keystroke(event);
+    let bound = bound(event.vk, event.modifiers.core(), keystroke);
     // The dev host's Ctrl+R reloads, whatever the app binds.
     if cfg!(feature = "dev") && keystroke.is_some_and(|k| k.reloads(Os::Windows)) {
         return false;
@@ -93,7 +98,7 @@ fn take(surface: &Rc<Surface>, event: &KeyEvent, in_component: bool) -> bool {
     }
     // A secure field (a password) keeps the characters typed into it:
     // no binding takes them or hears them (nsh#6800).
-    if types_secret(surface, window, event, keystroke) {
+    if types_secret(surface, window, event, bound) {
         return false;
     }
     let mut focus = key_focus(surface, window);
@@ -101,7 +106,7 @@ fn take(surface: &Rc<Surface>, event: &KeyEvent, in_component: bool) -> bool {
         focus.editing = true;
         focus.control = false;
     }
-    let found = keystroke.map_or(KeyMatch::None, |keystroke| {
+    let found = bound.map_or(KeyMatch::None, |keystroke| {
         table.find_with(window, keystroke, focus, event.repeat)
     });
     // Copy and Select All act on the text selected around a focused field
@@ -146,7 +151,31 @@ fn take(surface: &Rc<Surface>, event: &KeyEvent, in_component: bool) -> bool {
         // would be someone else's.
         drop_char(surface, window);
     }
+    if found.consumed() && event.vk == VK_APPS {
+        // Windows asks for a context menu once the key is released, of the
+        // window the focus is in then.
+        crate::input::mark_keyboard_context_menu_opened(surface);
+    }
     found.consumed()
+}
+
+/// What the bindings match a key read as `stroke` as, `vk` held with
+/// `modifiers`. The Menu key is Shift+F10 to them, where captures know it
+/// as itself. A key that types with AltGr (`Modifiers::alt_graph`) is text,
+/// though Windows reports Ctrl+Alt held: AltGr+M types a character on a
+/// layout that has one there, and `ctrl+alt+m` does not take it.
+fn bound(vk: u16, modifiers: Modifiers, stroke: Option<Keystroke>) -> Option<Keystroke> {
+    if vk == VK_APPS {
+        return Keystroke::from_menu_key(modifiers);
+    }
+    stroke.filter(|stroke| !stroke.modifiers.alt_graph)
+}
+
+/// Whether the system keeps virtual key `vk` with the modifiers held now for
+/// itself ([`Keystroke::reserved`]): Alt+F4, F11, Ctrl+Q.
+pub(crate) fn reserved(vk: u16) -> bool {
+    virtual_keystroke(vk, crate::window::modifiers().core())
+        .is_some_and(|stroke| stroke.reserved(Os::Windows).is_some())
 }
 
 /// Where the keyboard focus is in `window` as a key is matched against
@@ -446,6 +475,37 @@ mod tests {
         assert!(!super::typed_modifiers(m(false, true)).alt_graph);
     }
 
+    /// A key that types from the layout's AltGr level is text, not the
+    /// Ctrl+Alt shortcut Windows reports held (AltGr+M types µ on a German
+    /// layout); the same keys held without it are the shortcut.
+    #[test]
+    fn an_altgr_character_is_no_shortcut() {
+        use nsh_core::{
+            keymap::{Keystroke, Modifiers},
+            platform::Os,
+        };
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::default()
+        };
+        let ctrl_alt_shift = Modifiers {
+            shift: true,
+            ..ctrl_alt
+        };
+        for (vk, held, keys) in [
+            (0x4D, ctrl_alt, "ctrl+alt+m"),
+            (0x31, ctrl_alt_shift, "ctrl+alt+shift+1"),
+        ] {
+            let pressed = |alt_graph| {
+                let modifiers = Modifiers { alt_graph, ..held };
+                super::bound(vk, held, super::virtual_keystroke(vk, modifiers))
+            };
+            assert_eq!(pressed(true), None, "AltGr with {keys}");
+            assert_eq!(pressed(false), Keystroke::parse(keys, Os::Windows).ok());
+        }
+    }
+
     /// Secure-field key classification: typed characters (including Space,
     /// Shift, keypad digits/operators, non-US keys, and AltGr characters),
     /// Backspace and Delete stay in the field; Ctrl/Alt/Win shortcuts,
@@ -621,6 +681,53 @@ mod tests {
             translated,
             time: None,
         }
+    }
+
+    /// The Menu key runs a binding of Shift+F10, also when a native
+    /// component's window heard it, and Windows' own request for a context
+    /// menu, made as the key is released, is then answered. Unbound, both
+    /// go on.
+    #[test]
+    fn the_menu_key_runs_the_binding_of_shift_f10() {
+        use std::sync::Arc;
+
+        use nsh_core::{
+            EventKind, EventPayload, PayloadValue, ROOT_ID,
+            keymap::{KeyBinding, Keymap, Keystroke, When},
+            platform::Os,
+        };
+
+        use crate::input::{VK_APPS, keyboard_context_menu_opened};
+
+        let surface = test_surface();
+        let bind = |keys| {
+            let stroke = Keystroke::parse(keys, Os::Windows).unwrap();
+            let binding = KeyBinding::new(1, stroke, When::Always, false);
+            super::set(&surface, Arc::new(Keymap::new(vec![binding])));
+        };
+        let menu = key_down(VK_APPS, false);
+        bind("f10");
+        assert!(!crate::input::key(&surface, menu));
+        assert!(!super::component_key(&surface, ROOT_ID, VK_APPS, false));
+        assert!(!keyboard_context_menu_opened(&surface));
+        assert!(surface.take_events().is_empty());
+
+        bind("shift+f10");
+        let fired = (
+            ROOT_ID,
+            EventKind::KeyCommand,
+            EventPayload::Value(PayloadValue::Number(1.0)),
+        );
+        assert!(crate::input::key(&surface, menu));
+        assert!(keyboard_context_menu_opened(&surface));
+        assert!(super::component_key(&surface, ROOT_ID, VK_APPS, false));
+        assert!(keyboard_context_menu_opened(&surface));
+        assert_eq!(surface.take_events(), vec![fired.clone(), fired]);
+        // Held down: taken, reported once.
+        assert!(super::component_key(&surface, ROOT_ID, VK_APPS, true));
+        assert!(surface.take_events().is_empty());
+        // A capture of Shift+F10 is not one of the Menu key.
+        assert!(super::keystroke(&menu).is_none());
     }
 
     #[test]

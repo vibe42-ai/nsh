@@ -3346,6 +3346,8 @@ A binding made inside a `<Window>` is window-scoped: it fires only while that wi
 
 Shortcuts work on macOS, Windows, Linux and in browsers (the browser's own keys, such as Ctrl+T or Cmd+W, never reach the page), and on iOS and Android with a hardware keyboard: an iPad's, a Mac's running an iPad app, a tablet's or a Chromebook's, the simulator's and the emulator's. The same code runs everywhere; without a keyboard, no key fires the bindings.
 
+A character typed with AltGr (right Alt on the layouts that have it) is text and fires no binding: AltGr+Q types `@` on a German keyboard, also when `ctrl+alt+q` is bound.
+
 ### Actions and the JSON keymap
 
 An **action** is a named command, `namespace::Name` (`editor::Rename`, `menu::SelectNext`). The keymap maps keystrokes to actions, and the code that does the work handles the action, not the key. Users and apps can then change a key without touching that code.
@@ -3484,6 +3486,8 @@ iOS follows macOS (`mod` is Command) and Android follows Windows and Linux (`mod
 Use `mod` for an app's own shortcuts: it is the key each platform's apps use for them (⌘K on macOS, Ctrl+K on Windows and Linux), so one spelling fits everywhere. The Windows key and Super mostly belong to the system, so `cmd` is rarely right outside macOS.
 
 The key is a letter, digit or punctuation key, written as the character it types on a US keyboard without Shift (`k`, `1`, `,`, `/`, `[`; `"shift+/"` for `?`, `"shift+k"` for Shift+K), or a name: `plus` (the `=` / `+` key, also written `=`), `minus` (also `-`), `space`, `enter` (`return`), `escape` (`esc`), `tab`, `backspace`, `delete` (`del`), `insert`, the arrows `up`, `down`, `left`, `right` (`arrowup`, …), `home`, `end`, `pageup`, `pagedown`, `f1` to `f24`. Case does not matter: `"Mod+Shift+K"` is `"mod+shift+k"`, and a capital letter is the same key, not Shift (`"mod+K"` is `"mod+k"`). Lowercase is the recommended style, which these pages use. `"mod-k"` and `"mod++"` are errors whose messages give the right spelling. Menu shortcuts in `nsh/desktop` take the same keystrokes.
+
+The Menu key of a PC keyboard has no name of its own. A binding of `"shift+f10"` takes it too, because both keys ask for a context menu. This holds on macOS, Windows, Linux, iOS, Android and the Web, so a PC keyboard on a Mac or an iPad works too. In a browser, the browser's own context menu does not open for a key a binding took.
 
 Shortcuts work with any keyboard layout: on a Cyrillic or Greek layout, `mod+k` is the key that types K on a US layout, as menu shortcuts are.
 

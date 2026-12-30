@@ -10,12 +10,16 @@
 //! core holds launches until the app listens
 //! ([`crate::element::next_second_instance`]), at most [`MAX_PENDING`]. The
 //! running instance's main window is brought forward; what else the launch
-//! means (a path on the command line, say) is the app's.
+//! means (a path on the command line, say) is the app's. A host that starts
+//! its own program with arguments of its own (a taskbar task, a desktop
+//! action) takes those launches itself ([`set_launch_filter`]).
 //!
 //! macOS runs one instance of an app bundle already (Launch Services
 //! activates the running one), so nothing is reported there; files and
 //! links come through `UrlScheme` as always. iOS, Android and the web have
 //! no second launch.
+
+use std::sync::OnceLock;
 
 use crate::{EventPayload, JsonValue};
 
@@ -94,6 +98,25 @@ impl SecondInstance {
                 .unwrap_or_default(),
         )
     }
+}
+
+static FILTER: OnceLock<fn(&SecondInstance) -> bool> = OnceLock::new();
+
+/// Registers the host's look at a later launch before the app hears of it:
+/// `filter` returns `true` for one the host takes. The app then gets neither
+/// `reopen`, nor the links and files among its arguments, nor
+/// [`EventKind::SecondInstance`](crate::EventKind::SecondInstance). It runs
+/// on the main thread, in the running instance. One per process, set before
+/// the runner starts; a later call changes nothing.
+pub fn set_launch_filter(filter: fn(&SecondInstance) -> bool) {
+    let _ = FILTER.set(filter);
+}
+
+/// Whether the host takes `launch` ([`set_launch_filter`]). Asked by the
+/// runners before they report a later launch.
+#[doc(hidden)]
+pub fn taken_by_host(launch: &SecondInstance) -> bool {
+    FILTER.get().is_some_and(|filter| filter(launch))
 }
 
 #[cfg(test)]

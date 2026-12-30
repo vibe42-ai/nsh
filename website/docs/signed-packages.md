@@ -413,8 +413,12 @@ replace_app(bundle, Some(AssetBase::Directory(package.assets)), || {
 - It waits up to three seconds for a text composition, a press or a gesture under way to end.
 - A package that fails tells its `trial`; call `replace_app` again with the bundle to go back to.
 
+On an iPad or Android, an app with several windows runs one engine in each: the new code starts in all of them once the
+old code has stopped in every one, and the closure runs once in between.
+
 On Android, the assets are a directory (`None` for the APK's own), and `nsh_platform_android::set_launch` chooses what
-`loadAssetBundle` runs at launch.
+`loadAssetBundle` runs at launch. It is asked for every view; `nsh_platform_android::running_apps()` is how many
+views run the app already, 0 at launch.
 
 Full API: [GPUI](./gpui.md#embedding-in-a-gpui-app), [Embedding in iOS apps](./ios.md#signed-packages),
 [Embedding in Android apps](./android.md#signed-packages).

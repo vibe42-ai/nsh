@@ -46,6 +46,12 @@
 //! through the same entry points from [`NshView`]'s overrides; the event
 //! is remembered ([`Mark`]) so the monitor's notification is not repeated.
 //!
+//! A native component that takes keys in a monitor of its own asks the
+//! keymap itself ([`shortcut`], `ComponentContext::shortcut`). AppKit
+//! promises no order between monitors, so whichever sees the key first
+//! matches it and the other gets that answer, also remembered by [`Mark`]:
+//! a binding fires once.
+//!
 //! Modifier keys change flags, not key values: `flagsChanged` gives the
 //! virtual key code of the modifier and the flags after the transition.
 //! Each is reported as a named `KeyDown`/`KeyUp` (`Shift`, `Control`,
@@ -88,6 +94,9 @@ pub(crate) struct KeyboardState {
     /// The event last reported, so the monitor and a responder's own
     /// `keyDown:` do not report it twice.
     last: Cell<Option<Mark>>,
+    /// The key down last matched against the app's bindings, and whether
+    /// one of them took it ([`shortcut`]).
+    matched: Cell<Option<(Mark, bool)>>,
     /// Whether Caps Lock was on at the last of its `flagsChanged` events:
     /// its key toggles (pressing it again turns it off) where the other
     /// modifier keys hold, so its direction comes from the flag.
@@ -159,7 +168,7 @@ fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
         NSEventType::KeyDown => {
             // The app's shortcuts keep their precedence: a binding that
             // fires consumes the key before any view or menu sees it.
-            if crate::keymap::pressed(surface, event) {
+            if shortcut(surface, event) {
                 return true;
             }
             // The dev host's reload keeps the key it has always had, as
@@ -176,6 +185,22 @@ fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether one of the app's bindings takes key-down `event`. An event is
+/// matched once: asked again (by a component's own monitor, or by the
+/// component AppKit then hands the event to), it has the same answer and no
+/// binding fires a second time.
+pub(crate) fn shortcut(surface: &Rc<Surface>, event: &NSEvent) -> bool {
+    let mark = Mark::of(event);
+    if let Some((last, taken)) = surface.keyboard.matched.get()
+        && last == mark
+    {
+        return taken;
+    }
+    let taken = crate::keymap::pressed(surface, event);
+    surface.keyboard.matched.set(Some((mark, taken)));
+    taken
 }
 
 /// A key went down on the focused view: reports its `KeyDown` and returns

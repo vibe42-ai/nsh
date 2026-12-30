@@ -424,6 +424,44 @@ app.onOpenURL = { url in
 }
 ```
 
+## 多个窗口
+
+用 `run_app` 运行的应用在 iPad 上可以有多个窗口。在它的 Info.plist 里设置两个键：
+
+```xml
+<key>UIApplicationSupportsMultipleScenes</key>
+<true/>
+<key>NSUserActivityTypes</key>
+<array><string>nsh.window</string></array>
+```
+
+用户可以从系统里打开窗口，Rust 代码在主线程上用 `nsh_platform_ios::windows` 打开：
+
+| 函数 | |
+|---|---|
+| `open(key)` | 打开名为 `key` 的窗口，已有这个 key 的窗口时把它带到前面。应用只有一个窗口时（例如在 iPhone 上）返回 `false`。 |
+| `focus(key)`、`close(key)` | 把窗口带到前面，或彻底关闭它。没有这个窗口时返回 `false`。 |
+| `keys()` | 应用各窗口的 key，包括被系统移出内存的窗口。 |
+
+每个窗口运行自己的引擎，窗口之间不共享 JS 状态。应用用 `host.params.window`（`nsh/host`）读取所在窗口的 key；用户打开的窗口会得到一个新的 key。
+系统恢复窗口、应用重新启动后，key 都不变，所以可以用它记录窗口显示的内容。
+
+```rust
+use std::sync::Arc;
+use nsh_platform_ios::{AppOptions, AppSource, run_app};
+
+let options = AppOptions {
+    // 之后打开的窗口运行什么；不设置时与第一个窗口相同。
+    next_window: Some(Arc::new(|| load_bundle())),
+    // 某个窗口已彻底关闭，或请求的窗口没有打开。
+    window_closed: Some(Arc::new(|key| forget_window(&key))),
+    ..AppOptions::default()
+};
+run_app(AppSource::Bundle(bundle), options);
+```
+
+链接交给系统选中的那个场景的窗口，点开的通知交给最后开始监听的窗口。
+
 ## 在 Rust 中弹出视图
 
 需要显示系统视图控制器（相机、分享面板）的 Rust 代码，把它弹在发起调用的那个 surface 之上。在主线程任务（`run_on_main_thread`）里，

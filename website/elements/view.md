@@ -96,7 +96,7 @@ set (`flexDirection: "column"`, `flex-col`, `.flex_col()`). A view that sets no 
 `classList`; the `Styled` methods in Rust), `disabled`, the press props (`onPress`, `onLongPress`, `onPressDown`,
 `onPressUp`, `delayLongPress`, `hitSlop`), the state styles (`activeStyle`, `hoverStyle`,
 `focusStyle`, `disabledStyle`, `checkedStyle`), `onMouseEnter` / `onMouseMove` / `onMouseLeave`, `onWheel`, `onPinch`, `onMouseUp`, `onAuxClick`, `onContextMenu`,
-`onFileDragEnter` / `onFileDragLeave` / `onFileDrop`, the drag and drop props inside the app (`dragValue`, `dragPreview`, `canDrop` and their events, [Drag and drop](./drag-and-drop.md)), `focusable`, `captureKeys`, `onKeyDown` / `onKeyUp`, `onLayout`, `ref`, `nativeID`, `testID`, the page's
+`onFileDragEnter` / `onFileDragLeave` / `onFileDrop`, `onTextDrop`, the drag and drop props inside the app (`dragValue`, `dragPreview`, `canDrop` and their events, [Drag and drop](./drag-and-drop.md)), `focusable`, `captureKeys`, `onKeyDown` / `onKeyUp`, `onLayout`, `ref`, `nativeID`, `testID`, the page's
 markup on the web (`web={{ element }}`), the
 gesture props (`pan`, `pinch`, `rotation` and their events), the touch and responder props, the accessibility props
 and `ios` / `android` / `desktop`.
@@ -180,9 +180,10 @@ view()
 | `onMouseUp` | `.on_mouse_up` | `MouseEvent` | A mouse button was released over the view (or a view inside it): `button`, `position`, `pagePosition` and `modifiers`; desktops, the terminal and the web, never iOS or Android. A release outside the view is not reported (no pointer capture). |
 | `onAuxClick` | `.on_aux_click` | `AuxClickEvent` | A non-primary mouse button was pressed and released within 10 points without an existing action taking either transition: `button` (with `nativeButton` when `"other"`), `position`, `pagePosition` and `modifiers`; dispatched after `onMouseUp` from the nearest live shared ancestor ([auxiliary clicks](./index.md#auxiliary-clicks)). Desktops, the terminal and the web, never iOS or Android. |
 | `onContextMenu` | `.on_context_menu` | `ContextMenuEvent` | A context menu was asked for over the view: the secondary button, the keyboard in the browser or a screen reader on macOS and Windows ([context menus](./index.md#context-menus)). |
-| `onFileDragEnter` | `.on_file_drag_enter` | `{ uris: string[], mimeTypes: string[], links: string[] }` (`FileDragEvent`) | A drag of local files or web links entered the active destination with its offered files, types and links. |
+| `onFileDragEnter` | `.on_file_drag_enter` | `{ uris: string[], mimeTypes: string[], links: string[], fileCount: number \| null }` (`FileDragEvent`) | A drag of local files or web links entered the active destination with its offered files, types, links and number of files. |
 | `onFileDragLeave` | `.on_file_drag_leave` | none | A drag of local files or web links left the active destination. |
 | `onFileDrop` | `.on_file_drop` | `{ uris: string[], mimeTypes: string[], links: string[], pagePosition? }` (`FileDropEvent`) | Local files, directories or web links were dropped on the destination (desktops, iOS, Android and the Web). |
+| `onTextDrop` | `.on_text_drop` | `{ text: string, html: string, pagePosition }` (`TextDrop`) | Text dragged from another app or view was dropped on the view (desktops, iOS, Android and the Web; [dropped text](#dropped-text)). |
 | `onDragEnter` / `onDragOver` / `onDragLeave` | `.on_drag_enter` / `.on_drag_over` / `.on_drag_leave` | `{ value }`; `onDragOver`: `{ value, x, y, width, height }` (`DragEvent`) | A drag the destination takes came over it / moved over it, with the pointer in it / left it. |
 | `onDrop` | `.on_drop` | `{ value, x, y, width, height }` (`DragEvent`) | A drag inside the app was let go over the view; listening makes it a drop destination. |
 | `onLayout` | `.on_layout` | `{ bounds }` (`Bounds<Points>`) | The frame relative to the parent changed. |
@@ -213,6 +214,11 @@ file-list preload finishes, including when the pointer stays still, and ignores 
 Moving between destinations reports leave then entry with the same offered list. `onFileDragLeave` clears the
 preview. Rust entry handlers receive `&FileDragEvent`; existing `||`, `|_: &()|` and `Listener<()>` handlers work too.
 
+`onFileDragEnter` also gives `fileCount` (Rust: `file_count`), the number of files the drag offers on every platform,
+whichever field describes them. Links are not counted: it is `0` for a drag of links alone. It is `null` (`None` in
+Rust) when the system tells before the drop only that the drag has files, as Android and Safari do: say that files can
+be dropped, without a number.
+
 On AppKit, a drag that carries no file URLs but promises files, such as an image dragged out of a page in Safari or
 Chrome or an attachment from Mail, is taken as well. Its files are only written once dropped, so `onFileDragEnter`
 gives `uris: []` with the promised files' `mimeTypes`, and `onFileDrop` gives `uris: []` and the files' contents in
@@ -233,10 +239,11 @@ pictures.
 On iOS (and iPadOS), a view with `onFileDrop` takes the files of a drag, such as images and documents dragged from Photos,
 Files, Safari or the app's own web views. The closest view
 that listens takes them, as on desktops. A drag's items carry no file URLs, only data in types that are read
-when they are dropped, so `onFileDragEnter` gives `uris: []` there, and `onFileDrop` gives the `file:` URLs of copies
-in the app's temporary directory (`pagePosition` too), in the drag's order. NSH leaves the copies there, where the
-system removes them in time: move or upload what the app keeps. An item that offers only text or a link
-is no file, and is not offered. A text input inside the view keeps what it accepts: UIKit's text drop takes text and
+when they are dropped, so `onFileDragEnter` gives `uris: []` there with the files' `mimeTypes`, and `onFileDrop`
+gives the `file:` URLs of copies in the app's temporary directory (`pagePosition` too), in the drag's order. NSH leaves the copies there, where the
+system removes them in time: move or upload what the app keeps. An item with a file name is a file even when it
+holds text, such as a `.txt` or `.csv` from Files. Text without a file name is no file: it goes to
+[`onTextDrop`](#dropped-text). A text input inside the view keeps what it accepts: UIKit's text drop takes text and
 links, so an image that also carries its link (from a web page) goes into the input as its link.
 
 On Android, a view with `onFileDrop` takes the files another app drags into it in split screen or a freeform window,
@@ -245,18 +252,18 @@ same hit testing as touches. As on iOS, Android opens a drag's data only at the 
 `uris: []`, and `onFileDrop` gives the `file:` URLs of copies in the app's cache directory, named as the providing app
 names them (with the extension of their type when the name has none), in the drag's order, with `pagePosition`;
 then the view hears `onFileDragLeave`. NSH leaves the copies there, where the system removes them in time: move or
-upload what the app keeps. A drag that offers only text or links is no file drag and stays with text inputs; a drag
-of files over a text input inside the view goes to the view.
+upload what the app keeps. A drag that offers only text is no file drag and stays with text inputs or goes to
+[`onTextDrop`](#dropped-text); a drag of files over a text input inside the view goes to the view.
 
 Views with `onFileDrop` also receive web links dragged from a browser in `links` on both `onFileDragEnter` and
 `onFileDrop` (Rust: `FileDragEvent::links` and `FileDropEvent::links`). `uris` holds local `file:` URLs only. Only
 absolute `http:` and `https:` URLs with a host qualify as links. Native Shell ignores other schemes (`javascript:`,
 `data:`, `ftp:`), relative URLs and plain text. When a dragged item offers both a file (a local file, promised file or
 image data) and a URL, it arrives as that file only. Separate items in the same drag each arrive in their own field, in
-the drag's order. macOS (AppKit), Linux (GTK), Windows (Win32) and the Web deliver links (`links` is empty on iOS,
-Android and the GPUI backend for now). On Linux and Windows, an image dragged out of a browser arrives as its link. On
-the Web and Windows, a drag carrying files delivers files only. Browsers also withhold drag data until the drop, so
-`onFileDragEnter` reports an empty `links` array on the Web.
+the drag's order. macOS (AppKit), Linux (GTK), Windows (Win32), iOS, Android and the Web deliver links (`links` is
+empty on the GPUI backend for now). On Linux and Windows, an image dragged out of a browser arrives as its link. On
+the Web and Windows, a drag carrying files delivers files only. The Web, iOS and Android withhold drag data until the
+drop, so `onFileDragEnter` reports an empty `links` array there.
 
 ```tsx tabs
 const hint = signal("");
@@ -307,6 +314,44 @@ native state. The app decides whether to read, open or transfer the received fil
 Text inputs belong to the destination around them: files dropped on an input's text reach that destination as
 anywhere else in it, with the same enter and leave events, and the input keeps its text as it was. Text dragged
 into an input, and files dropped on an input outside any destination, behave as the platform's text fields do.
+
+## Dropped text
+
+A view with `onTextDrop` takes text dragged onto it from another app or from another view, such as a selection in a
+browser or a document. Listen to it where text has a use of its own, such as a terminal or a canvas. Text inputs and
+[`RichEditor`](./rich-editor.md) take dropped text without it.
+
+```tsx tabs
+const note = signal("");
+
+<View onTextDrop={(event) => note.set(event.text)} style={{ minHeight: 160, padding: 24 }}>
+  <Text>{note() || "Drop text here"}</Text>
+</View>
+```
+
+```rust tabs
+let note = signal(String::new());
+
+view()
+    .min_h(px(160.0))
+    .p(px(24.0))
+    .on_text_drop(move |event: &TextDrop| note.set(event.text.clone()))
+    .child(text(move || if note.get().is_empty() { "Drop text here".into() } else { note.get() }))
+```
+
+`text` is the plain text, never empty. `html` is the same content as HTML, or `""` when the drag has none. Linux
+always gives `""`.
+`pagePosition` is where the text was let go, in the window's root view, as in `onFileDrop`.
+
+- **What counts as text**: a drag that offers plain text and no file, picture or web link. Those go to `onFileDrop`,
+  and a view that listens only to `onFileDrop` refuses text. HTML without plain text is refused too. On iOS and
+  Android, a link that also carries its address as text arrives as that text where the view has no `onFileDrop`.
+- **Which view takes it**: the closest enabled view that listens. Text dropped on a text input stays with the input,
+  which handles it as the platform's text fields do.
+- **While it hovers**: no event reports the drag before the drop. The desktops and the Web show the system's copy
+  pointer over a view that takes the text, and iOS shows its copy badge.
+
+macOS, Linux, Windows, iOS, Android and the Web deliver dropped text. The GPUI backend does not yet.
 
 ## Ref methods
 

@@ -242,6 +242,16 @@ fn aux_click_reports_named_and_extra_buttons_and_rejects_left_or_invalid() {
 }
 
 #[test]
+fn dropped_text_keeps_its_html_and_point() {
+    let sent = json!({ "text": "ls", "html": "<b>ls</b>", "pagePosition": { "x": 3, "y": 4.5 } });
+    let Some(EventPayload::TextDrop(drop)) = payload(EventKind::TextDrop, sent) else {
+        panic!("dropped text is a TextDrop payload");
+    };
+    assert_eq!((&*drop.text, &*drop.html), ("ls", "<b>ls</b>"));
+    assert_eq!(drop.page_position, point(px(3.0), px(4.5)));
+}
+
+#[test]
 fn file_drop_classifies_web_links_and_drops_unacceptable_schemes() {
     let Some((EventKind::FileDrop, EventPayload::FileContents(contents))) = crate::event::file_drop(
         false,
@@ -388,6 +398,7 @@ fn file_drag_enter_reports_types_only_and_no_links() {
         panic!("drag enter always produces a FileDragEnter payload");
     };
     assert_eq!(enter_files.mime_types, ["image/png"]);
+    assert_eq!(enter_files.file_count(), Some(1));
     assert!(enter_files.links.is_empty());
     assert!(enter_files.page_position.is_none());
 
@@ -399,6 +410,18 @@ fn file_drag_enter_reports_types_only_and_no_links() {
     assert!(enter_links.mime_types.is_empty());
     assert!(enter_links.links.is_empty());
     assert!(enter_links.page_position.is_none());
+    assert_eq!(enter_links.file_count(), Some(0));
+
+    let Some((EventKind::FileDragEnter, EventPayload::FileContents(hidden))) =
+        crate::event::file_drop(
+            true,
+            &json!({ "mimeTypes": [], "files": [], "uncounted": true }),
+            Vec::new(),
+        )
+    else {
+        panic!("a drag whose files are not listed enters too");
+    };
+    assert_eq!(hidden.file_count(), None);
 }
 
 #[test]

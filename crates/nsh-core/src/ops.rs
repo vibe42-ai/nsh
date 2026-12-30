@@ -279,7 +279,7 @@ events! {
     DetentChange = "onDetentChange": "The user moved an iOS sheet dialog to another of its `detents` (dragging it, its grabber, a scroll at its edge, a screen reader; payload: [`EventPayload::Json`], `{ detent }`, [`SheetDetent::change_payload`]).",
     FocusIn = "onFocusIn": "The keyboard focus came into the view: onto it or a view inside it, from outside (it entered `focus-within`; raised by the core). Moving between views inside it is no new coming in.",
     FocusOut = "onFocusOut": "The keyboard focus left the view: from it or a view inside it to one outside, or to none (it left `focus-within`; raised by the core).",
-    TextDrop = "onTextDrop" as "": "Text dragged from another app or view was dropped on the view (payload: [`EventPayload::TextDrop`]): a Rust component's, such as `RichEditor`'s, which inserts it where it was let go (iOS, Android).",
+    TextDrop = "onTextDrop": "Text dragged from another app or view was dropped on the view (payload: [`EventPayload::TextDrop`]), on desktops, iOS, Android and the Web: a drag that offers no file, picture or link. A text input keeps the text let go on it. No event reports the drag before its drop.",
     OpenAppSettings = "onOpenAppSettings" as "": "A [`Command::OpenAppSettings`] request finished (root only; payload: `id`, `opened`: whether the system opened the app's page in its settings; [`crate::mobile::open_app_settings`]; never reaches a listener).",
     BackProgress = "onBackProgress" as "": "A step of the system's back gesture that no modal takes, while the app listens (root only; Android 14 and later; payload: [`BackProgressEvent::payload`], `phase`, `progress` and `edge`).",
     FloatingCursor = "onFloatingCursor" as "": "The keyboard's trackpad (UIKit's floating cursor: the space bar held, two fingers on an iPad's keyboard) started, moved or ended on an input that listens, and leaves the input's own caret where it is: a Rust component that draws the caret itself, such as `RichEditor`, moves it (iOS 17 and later; payload: `phase`, `\"start\"`, `\"move\"` or `\"end\"`; `position`, but at the end, the trackpad's point in the input, which moves as the finger does).",
@@ -1178,9 +1178,10 @@ pub struct PasteEvent {
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 pub struct TextDrop {
-    /// The plain text, empty when the drag held none.
+    /// The plain text.
     pub text: String,
-    /// The same content as HTML, empty when the drag held none.
+    /// The same content as HTML, empty when the drag held none (and on
+    /// Linux).
     pub html: String,
     /// The drop point in the window's coordinates.
     pub page_position: Point<Points>,
@@ -1432,6 +1433,9 @@ pub struct FileContents {
     /// The `http:` and `https:` links the drag offers, in its order
     /// ([`crate::platform::web_link`] passed each).
     pub links: Vec<String>,
+    /// The drag holds files, and the platform does not say how many before
+    /// the drop: `uris` and `mime_types` are no count then.
+    pub uncounted: bool,
 }
 
 impl FileContents {
@@ -1459,6 +1463,20 @@ impl FileContents {
     pub fn with_links(mut self, links: Vec<String>) -> Self {
         self.links = links;
         self
+    }
+
+    /// These contents as a drag's whose files the platform does not count
+    /// before the drop.
+    pub fn with_uncounted(mut self) -> Self {
+        self.uncounted = true;
+        self
+    }
+
+    /// How many files the drag offers, its links left out: `None` when the
+    /// platform does not say.
+    pub fn file_count(&self) -> Option<u32> {
+        let count = self.uris.len() + self.mime_types.len();
+        (!self.uncounted).then(|| count.try_into().unwrap_or(u32::MAX))
     }
 }
 

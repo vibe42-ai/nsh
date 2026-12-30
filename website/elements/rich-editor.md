@@ -265,7 +265,8 @@ do, and `onFileDragEnter` / `onFileDragLeave` follow the drag, for a hint such a
 
 Text dragged onto the editor from another app or another view goes in where it is let go: the caret moves there and
 the text goes in as a paste of it would (with its HTML when the drag has some, through `transformPasted` and
-`handlePaste`), as one undo step. iOS delivers text drops; the desktops and Android leave text drags to the platform.
+`handlePaste`), as one undo step. This works on macOS, Linux, Windows, iOS, Android and the Web. A
+[file with text in it](./view.md#dropped-text), such as a `.txt`, is a file and calls `onFileDrop`.
 
 ```tsx
 <RichEditor

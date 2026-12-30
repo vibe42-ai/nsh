@@ -30,8 +30,8 @@ On [Linux](./linux.md) a web view is a WebKitGTK page drawn inside its view: NSH
 covers it, and its parents clip it. The `webview` capability also applies to the navigations of frames there (an
 `iframe` of a host that is not granted stays empty), and `scrollable: false` stops the page itself from scrolling
 (elements inside it still scroll). Apps need WebKitGTK 6.0 installed; a runtime built without it shows a neutral
-placeholder. Videos play the formats the installed GStreamer plugins decode; `rate` is not supported (they
-play at 1×), and `onEnd` only comes for videos that do not loop.
+placeholder. Videos play the formats the installed GStreamer plugins decode; `rate` works without `controls` and
+keeps the sound's pitch ([what it needs](./linux.md)), and `onEnd` only comes for videos that do not loop.
 
 On [Windows](./windows.md) a web view is a WebView2 control in a child window that follows its view: it is clipped to
 its parents and rounded corners, but NSH content drawn over it (a dialog, a sheet) stays under it. It needs the

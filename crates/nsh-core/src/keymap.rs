@@ -13,7 +13,8 @@
 //! Platforms match a key by the character it types without modifiers, and
 //! on a layout that types no ASCII there (Cyrillic, Greek, ...) by the US
 //! layout's character of the same key, as menus do, so shortcuts work on
-//! any layout.
+//! any layout. The Menu key of a PC keyboard has no name: it is matched as
+//! `shift+f10`, which asks for the same menu ([`Keystroke::from_menu_key`]).
 
 use std::{fmt, sync::Arc};
 
@@ -445,6 +446,22 @@ impl Keystroke {
     pub fn parse_with(text: &str, apple: bool) -> Result<Keystroke, KeystrokeError> {
         let (modifiers, key) = parse_keystroke(text, apple, parse_key)?;
         Ok(Keystroke { modifiers, key })
+    }
+
+    /// The keystroke the keyboard's Menu key (`VK_APPS`, the DOM's
+    /// `ContextMenu`) is matched against the app's bindings as, held with
+    /// `modifiers`: `shift+f10`, which asks for the same menu, so a binding
+    /// of it takes both keys. The key has no name of its own to bind.
+    /// `None` when `modifiers` make it another request
+    /// ([`crate::input::opens_context_menu`]).
+    pub fn from_menu_key(modifiers: Modifiers) -> Option<Keystroke> {
+        crate::input::opens_context_menu(true, None, modifiers).then_some(Keystroke {
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            key: Key::F(10),
+        })
     }
 
     /// Why the platform keeps this keystroke for itself on `os` (quitting,
@@ -1295,6 +1312,28 @@ mod tests {
             Keymap::new(vec![]).find_typed(7, "a", none, focus, false, false),
             KeyMatch::None
         );
+    }
+
+    /// A binding of Shift+F10 takes the Menu key too, held with Shift or
+    /// alone; with Control, Alt or Command it asks for no menu.
+    #[test]
+    fn the_menu_key_is_matched_as_shift_f10() {
+        let bound = Keystroke::parse_with("shift+f10", false).unwrap();
+        let none = Modifiers::default();
+        let shift = Modifiers {
+            shift: true,
+            ..none
+        };
+        assert_eq!(Keystroke::from_menu_key(none), Some(bound));
+        assert_eq!(Keystroke::from_menu_key(shift), Some(bound));
+        for held in [
+            Modifiers { ctrl: true, ..none },
+            Modifiers { alt: true, ..shift },
+            Modifiers { cmd: true, ..none },
+        ] {
+            assert_eq!(Keystroke::from_menu_key(held), None, "{held:?}");
+        }
+        assert!(Keystroke::parse_with("menu", false).is_err());
     }
 
     #[test]

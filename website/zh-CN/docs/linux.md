@@ -27,6 +27,8 @@ NSH 应用也能在 Linux 上运行。Linux 后端用 GTK 4 控件渲染应用�
   才加载 GStreamer。应用运行的机器上需要 GStreamer 及其 base 插件（桌面系统自带），以及应用要播放的视频和音频格式对应的插件。
   没有 GStreamer 时应用照常启动，加载声音会失败，错误信息会写明缺少哪个库。应用没有导入 `Sound` 时，`nsh package` 构建的
   TSX 应用 runner 不包含声音（运行时的 Cargo feature `sound`）；视频和 `AudioPlayer` 都通过 GTK 播放，不受影响。
+  视频的 [`rate`](../elements/video.md) 不为 1 时需要这个 feature、提供 `gtk4paintablesink` 的插件（Debian 和 Ubuntu 上是
+  `gstreamer1.0-gtk4`，Arch 上是 `gst-plugin-gtk4`）以及 good 和 bad 插件；缺少时视频以 1× 播放。
 
 ## 运行应用
 
@@ -226,6 +228,7 @@ TSX 应用用 [`<Window>` 和 `Window.open`](../modules/nsh-desktop.md#windows) 
 | Ctrl+R | 重新加载最新的构建（`nsh run`） |
 
 应用自己的快捷键（[`keymap`](../modules/nsh.md#keymap)）是一个窗口范围的快捷键控制器；Ctrl+Q 和 F11 不能被绑定。
+有焦点的视图设置了 `captureKeys="all"` 时，这两个键和 Ctrl+W 都先交给它，再轮到窗口。
 
 快捷键适用于任何键盘布局（在西里尔或希腊字母布局下，Ctrl+C 是美式布局中输入 C 的那个键）。确认输入法组合文字（中文、日文等）的回车
 不会提交。`onKeyPress` 报告的与 React Native 一致：输入的文字、`"Enter"`、`"Backspace"` 和 `"Escape"`；该回调仅用于通知，不会阻止 `closeOnEscape` 关闭窗口（如需先拦截 Escape，请使用 [`keymap`](../modules/nsh.md#keymap)；窗口的 `closeOnEscape` 在 Alt+←、Back 键和鼠标后退键上同样会关闭窗口，在窗口里添加的 [`BackHandler`](../modules/nsh-mobile.md#backhandler) 监听器返回 `true` 即可拦下），粘贴的文字不报告。
@@ -237,7 +240,7 @@ Web 视图是绘制在 NSH 视图之内的 WebKitGTK 页面：sheet、对话框�
 
 不支持：
 
-- **视频的 `rate`**：GTK 只能以正常速度播放。`onEnd` 只对不循环的视频触发。
+- **带 `controls` 的视频的 `rate`**：GTK 的控制栏只能以正常速度播放。`onEnd` 只对不循环的视频触发。
 - **`mixBlendMode` 和 `backdropFilter`**（背景色仍会绘制）。背景模糊尚未实现；使用 GTK 4.22 copy 和 paste 节点的实验不属于当前渲染实现。
 - **窗口的 `backdrop`**：不绘制系统材质，窗口保留自身的背景。
 - **输入辅助视图**和**状态栏**（桌面上没有对应物）。

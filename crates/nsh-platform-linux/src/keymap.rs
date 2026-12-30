@@ -6,7 +6,8 @@
 //!
 //! GTK matches the triggers, also on the keys of the layout's Latin group
 //! under other layouts, as it does the application's accelerators. A
-//! binding's action decides on the spot whether it fires (where the focus
+//! binding of Shift+F10 has the Menu key's triggers too
+//! ([`bound_triggers`]). A binding's action decides on the spot whether it fires (where the focus
 //! is: `KeyBinding::in_text`; Return and Space on a focused control only
 //! when `KeyBinding::for_focus`), reports it to JS with the root's
 //! `KeyCommand` event and stops the key; JS runs the handler afterwards.
@@ -85,14 +86,16 @@ pub(crate) fn set(surface: &Rc<Surface>, keymap: Arc<Keymap>) {
         if skipped(binding) {
             continue;
         }
-        if let Some(trigger) = trigger(&binding.keystroke, |key| shifted(&display, key))
-            .and_then(|t| gtk::ShortcutTrigger::parse_string(&t))
-        {
-            triggers.push(Claim {
-                trigger,
-                binding: *binding,
-            });
-        }
+        let bound = bound_triggers(&binding.keystroke, |key| shifted(&display, key));
+        triggers.extend(
+            bound
+                .iter()
+                .filter_map(|t| gtk::ShortcutTrigger::parse_string(t))
+                .map(|trigger| Claim {
+                    trigger,
+                    binding: *binding,
+                }),
+        );
     }
     *surface.keymap.triggers.borrow_mut() = triggers;
     *surface.keymap.keymap.borrow_mut() = Some(keymap);
@@ -135,9 +138,7 @@ pub(crate) fn attach(surface: &Rc<Surface>, root: &NshView) {
         if skipped(binding) || binding.window.is_some_and(|w| w != window) {
             continue;
         }
-        let Some(trigger) = trigger(&binding.keystroke, |key| shifted(&display, key)) else {
-            continue;
-        };
+        let bound = bound_triggers(&binding.keystroke, |key| shifted(&display, key));
         let weak = Rc::downgrade(surface);
         let binding = *binding;
         let (id, repeat, pass_through) = (binding.id, binding.repeat, binding.pass_through);
@@ -172,10 +173,11 @@ pub(crate) fn attach(surface: &Rc<Surface>, root: &NshView) {
             }
             _ => glib::Propagation::Proceed,
         });
-        let Some(trigger) = gtk::ShortcutTrigger::parse_string(&trigger) else {
-            continue;
-        };
-        controller.add_shortcut(gtk::Shortcut::new(Some(trigger), Some(action)));
+        for trigger in bound {
+            if let Some(trigger) = gtk::ShortcutTrigger::parse_string(&trigger) {
+                controller.add_shortcut(gtk::Shortcut::new(Some(trigger), Some(action.clone())));
+            }
+        }
     }
     root.add_controller(controller.clone());
     controllers.push((root.downgrade(), controller));
@@ -668,6 +670,20 @@ fn shifted(display: &gtk::gdk::Display, key: gtk::gdk::Key) -> Option<ShiftedKey
         },
         |key| has_level0(display, key),
     )
+}
+
+/// The GTK triggers a binding of `keystroke` is added with: its own
+/// ([`trigger`]), and those of the Menu key, alone or with Shift, for the
+/// keystroke that key is matched as ([`Keystroke::from_menu_key`]).
+fn bound_triggers(
+    keystroke: &Keystroke,
+    shifted: impl Fn(gtk::gdk::Key) -> Option<ShiftedKey>,
+) -> Vec<String> {
+    let mut bound: Vec<String> = trigger(keystroke, shifted).into_iter().collect();
+    if Keystroke::from_menu_key(Modifiers::default()) == Some(*keystroke) {
+        bound.extend(["Menu", "<Shift>Menu"].map(String::from));
+    }
+    bound
 }
 
 /// The GTK trigger of `keystroke` (`<Control><Shift>p`). A key event
@@ -1168,6 +1184,20 @@ mod tests {
         assert_eq!(t("mod+shift+1"), "<Control><Shift>exclam");
         assert_eq!(t("shift+tab"), "<Shift>ISO_Left_Tab");
         assert_eq!(t("mod+="), "<Control>equal");
+    }
+
+    /// A binding of Shift+F10 takes the Menu key too, no other one does.
+    #[test]
+    fn shift_f10_has_the_menu_keys_triggers() {
+        let bound = |s| super::bound_triggers(&stroke(s), |_| None);
+        assert_eq!(bound("shift+f10"), ["<Shift>F10", "Menu", "<Shift>Menu"]);
+        assert_eq!(bound("f10"), ["F10"]);
+        assert_eq!(bound("ctrl+shift+f10"), ["<Control><Shift>F10"]);
+        run(move || {
+            for name in bound("shift+f10") {
+                assert_eq!(trigger(&name).to_string(), name);
+            }
+        });
     }
 
     #[test]

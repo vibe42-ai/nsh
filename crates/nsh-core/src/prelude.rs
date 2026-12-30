@@ -211,6 +211,7 @@ pub use crate::element::{
     System,
     Task,
     Text,
+    TextDrop,
     TextSelectionEndpoint,
     TextSelectionEvent,
     TextShadow,

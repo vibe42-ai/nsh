@@ -1935,6 +1935,7 @@ fn payload_object<'js>(cx: &Ctx<'js>, payload: &EventPayload) -> rquickjs::Resul
             // Contents come only where there are no paths (the Web, macOS file promises).
             obj.set("files", rquickjs::Array::new(cx.clone())?)?;
             obj.set("links", rquickjs::Array::new(cx.clone())?)?;
+            obj.set("fileCount", uris.len() as f64)?;
             if let EventPayload::FileDropAt { page_position, .. } = payload {
                 obj.set("pagePosition", point_object(cx, *page_position)?)?;
             }
@@ -1957,6 +1958,11 @@ fn payload_object<'js>(cx: &Ctx<'js>, payload: &EventPayload) -> rquickjs::Resul
                 links.set(index, link.as_str())?;
             }
             obj.set("links", links)?;
+            // `null` when the platform does not count them, as declared.
+            match drop.file_count() {
+                Some(count) => obj.set("fileCount", count)?,
+                None => obj.set("fileCount", Value::new_null(cx.clone()))?,
+            }
             let files = rquickjs::Array::new(cx.clone())?;
             for (index, file) in drop.files.iter().enumerate() {
                 let entry = rquickjs::Object::new(cx.clone())?;
@@ -3522,6 +3528,32 @@ const report = (v) => text(String(v));
     }
 
     #[test]
+    fn a_text_drop_delivers_its_text_html_and_point() {
+        let host = Host::new().unwrap();
+        host.eval_source(
+            r#"
+            import { element, prop } from "nsh:rt";
+            const target = element("view");
+            prop(target, "onTextDrop", (e) => {
+                globalThis.seen = [e.text, e.html, `${e.pagePosition.x},${e.pagePosition.y}`];
+            });
+        "#,
+        )
+        .unwrap();
+        let drop =
+            nsh_core::TextDrop::new("ls\n".into(), "<b>ls</b>".into(), point(px(3.0), px(4.5)));
+        host.dispatch_event(
+            2,
+            EventKind::TextDrop,
+            &EventPayload::TextDrop(Box::new(drop)),
+        );
+        host.cx.with(|cx| {
+            let seen: Vec<String> = cx.globals().get("seen").unwrap();
+            assert_eq!(seen, ["ls\n", "<b>ls</b>", "3,4.5"]);
+        });
+    }
+
+    #[test]
     fn file_drag_entry_delivers_metadata_before_drop_and_keeps_no_argument_handlers() {
         let host = Host::new().unwrap();
         host.eval_source(
@@ -3599,6 +3631,13 @@ const report = (v) => text(String(v));
                 ["text/plain"]
             );
             assert_eq!(obj.get::<_, Vec<String>>("links").unwrap(), links);
+            assert_eq!(obj.get::<_, u32>("fileCount").unwrap(), 1);
+            let uncounted =
+                nsh_core::FileContents::new(Vec::new(), Vec::new(), None).with_uncounted();
+            let value =
+                payload_object(&cx, &EventPayload::FileContents(Box::new(uncounted))).unwrap();
+            let count: Value = value.as_object().unwrap().get("fileCount").unwrap();
+            assert!(count.is_null());
             let local = payload_object(&cx, &EventPayload::FileDrop(uris.clone())).unwrap();
             let none: Vec<String> = local.as_object().unwrap().get("links").unwrap();
             assert!(none.is_empty());

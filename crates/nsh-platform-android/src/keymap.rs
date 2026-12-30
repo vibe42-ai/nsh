@@ -133,8 +133,8 @@ const META_SHIFT_ON: i32 = 0x1;
 const META_ALT_ON: i32 = 0x2;
 const META_CTRL_ON: i32 = 0x1000;
 const META_META_ON: i32 = 0x10000;
-/// The right Alt key: AltGr on the layouts that have it.
-const META_ALT_RIGHT_ON: i32 = 0x20;
+/// `KeyEvent.KEYCODE_MENU`.
+const KEYCODE_MENU: i32 = 82;
 
 /// A view's table, and the keys whose press the table consumed and that
 /// are still down.
@@ -199,9 +199,13 @@ fn remove(keys: &mut Vec<i32>, code: i32) -> bool {
 /// types no ASCII there is the US layout's key of the same code.
 /// Bindings name keys by the US layout's characters, so the keypad's `+`
 /// and `*` are `shift+=` and `shift+8`, as on the main keyboard (`"+"` is
-/// no valid binding); its `-`, `/` and `.` are themselves.
+/// no valid binding); its `-`, `/` and `.` are themselves. The Menu key is
+/// `shift+f10` ([`Keystroke::from_menu_key`]).
 pub(crate) fn keystroke(code: i32, unicode: i32, meta: i32) -> Option<Keystroke> {
     let mut modifiers = modifiers(meta);
+    if code == KEYCODE_MENU {
+        return Keystroke::from_menu_key(modifiers);
+    }
     let key = match Key::from_android_keycode(code)? {
         us @ Key::Char(c) if c != ' ' => match char::from_u32(unicode as u32) {
             Some(c) if c.is_ascii_graphic() => Key::Char(c.to_ascii_lowercase()),
@@ -338,6 +342,8 @@ fn meta_of(modifiers: Modifiers) -> i32 {
 /// (`KeyEvent.getEventTime()`). `focused` is the node that has the focus (`ROOT_ID` for `NshView`, a
 /// modal's id in its dialog); `window` names the binding window;
 /// `control` says the focused view takes presses ([`Keymap::find_at`]);
+/// `alt_graph`: right Alt types the character, from the layout's AltGr
+/// level (`KeyDispatch.altGraph`), which no shortcut takes;
 /// `default_prevented`/`raw` are the mounted decisions for this
 /// transition. Returns whether the app's shortcuts or a mounted
 /// `capture_keys` rule take the key (then Android runs no default).
@@ -358,14 +364,16 @@ extern "system" fn Java_com_longbridge_nsh_Native_keyDown(
     focused: jint,
     window: jint,
     control: jboolean,
+    alt_graph: jboolean,
     default_prevented: jboolean,
     raw: jboolean,
 ) -> jboolean {
     // SAFETY: Java passes its live handle.
     let host = unsafe { crate::host::host(handle) };
+    let alt_graph = alt_graph != 0;
     // A shortcut (held with Control, Alt or Meta, not AltGr typing) is
     // no keyboard input for `focus-visible:`.
-    let held = typed_text(unicode, text, meta).map_or(modifiers(meta), |(_, m)| m);
+    let held = typed_text(text, meta, alt_graph).map_or(modifiers(meta), |(_, m)| m);
     note_key(host, code, held.holds_shortcut());
     if shortcut(
         host,
@@ -374,6 +382,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_keyDown(
         unicode,
         Some(text),
         meta,
+        alt_graph,
         editing != 0,
         control != 0,
         repeat != 0,
@@ -490,12 +499,18 @@ extern "system" fn Java_com_longbridge_nsh_Native_keyShortcut(
     meta: jint,
     window: jint,
     control: jboolean,
+    alt_graph: jboolean,
     repeat: jboolean,
     editing: jboolean,
 ) -> jboolean {
     // SAFETY: Java passes its live handle.
     let host = unsafe { crate::host::host(handle) };
-    note_key(host, code, modifiers(meta).holds_shortcut());
+    let alt_graph = alt_graph != 0;
+    let held = Modifiers {
+        alt_graph,
+        ..modifiers(meta)
+    };
+    note_key(host, code, held.holds_shortcut());
     if shortcut(
         host,
         window,
@@ -503,6 +518,7 @@ extern "system" fn Java_com_longbridge_nsh_Native_keyShortcut(
         unicode,
         None,
         meta,
+        alt_graph,
         editing != 0,
         control != 0,
         repeat != 0,
@@ -554,7 +570,9 @@ fn keyboard_key(code: i32) -> bool {
 }
 
 /// Whether the table takes key `code` (firing its binding) in `window`,
-/// where `control` is a focused view that takes presses. A key no binding
+/// where `control` is a focused view that takes presses. A key that types
+/// from the layout's AltGr level (`alt_graph`) is matched with no
+/// shortcut. A key no binding
 /// takes that types `text` (`KeyEvent.getUnicodeChar(metaState)`: the
 /// character with the modifiers held, Shift's `A`, AltGr's `@`, the
 /// layout's `é` or `ж`) goes to the bindings of typed characters (a
@@ -570,12 +588,13 @@ fn shortcut(
     unicode: i32,
     text: Option<i32>,
     meta: i32,
+    alt_graph: bool,
     editing: bool,
     control: bool,
     repeat: bool,
 ) -> bool {
-    let stroke = keystroke(code, unicode, meta);
-    let typed = text.and_then(|text| typed_text(unicode, text, meta));
+    let stroke = shortcut_stroke(code, unicode, meta, alt_graph);
+    let typed = text.and_then(|text| typed_text(text, meta, alt_graph));
     if stroke.is_none() && typed.is_none() {
         return false;
     }
@@ -606,6 +625,11 @@ fn shortcut(
         (found, typed_fired)
     };
     if let Some(id) = found.fired() {
+        if code == KEYCODE_MENU {
+            // A system key to `note_key`, but here a keyboard's Shift+F10:
+            // the focus in what the binding opens shows, and comes back.
+            host.input_with(nsh_core::platform::InputModality::Keyboard);
+        }
         let payload = match &fired_text {
             Some(text) => nsh_core::keymap::typed_payload(id, text),
             None => EventPayload::Value(PayloadValue::Number(f64::from(id))),
@@ -615,16 +639,25 @@ fn shortcut(
     found.consumed()
 }
 
+/// The [`keystroke`] the app's bindings are matched with: none for a key
+/// that types from the layout's AltGr level (`alt_graph`), whose Alt is
+/// held to type.
+fn shortcut_stroke(code: i32, unicode: i32, meta: i32, alt_graph: bool) -> Option<Keystroke> {
+    if alt_graph {
+        return None;
+    }
+    keystroke(code, unicode, meta)
+}
+
 /// The text a key down types for the bindings of typed characters, and the
 /// modifiers it typed it with: `text` (`getUnicodeChar(metaState)`) when
-/// printable. Right Alt typing another character than the key's own
-/// (`unicode`, `getUnicodeChar(0)`) is AltGr.
-fn typed_text(unicode: i32, text: i32, meta: i32) -> Option<(String, Modifiers)> {
-    let c = printable(text)?;
-    let mut modifiers = modifiers(meta);
-    modifiers.alt_graph = meta & META_ALT_RIGHT_ON != 0
-        && printable(unicode).is_none_or(|own| own.to_lowercase().ne(c.to_lowercase()));
-    Some((c.to_string(), modifiers))
+/// printable.
+fn typed_text(text: i32, meta: i32, alt_graph: bool) -> Option<(String, Modifiers)> {
+    let modifiers = Modifiers {
+        alt_graph,
+        ..modifiers(meta)
+    };
+    Some((printable(text)?.to_string(), modifiers))
 }
 
 /// The shared [`KeyEvent`] of a press or release. Android's key code names
@@ -980,18 +1013,32 @@ mod tests {
     #[test]
     fn a_key_types_its_character_with_the_modifiers_held() {
         use super::typed_text;
-        let (text, m) = typed_text('a' as i32, 'A' as i32, META_SHIFT_ON).unwrap();
+        let (text, m) = typed_text('A' as i32, META_SHIFT_ON, false).unwrap();
         assert_eq!(text, "A");
         assert!(m.shift && !m.alt_graph);
-        assert_eq!(typed_text('л' as i32, 'ж' as i32, 0).unwrap().0, "ж");
-        // Right Alt typing `@` on Q's key is AltGr.
-        let altgr = META_ALT_ON | super::META_ALT_RIGHT_ON;
-        let (text, m) = typed_text('q' as i32, '@' as i32, altgr).unwrap();
+        assert_eq!(typed_text('ж' as i32, 0, false).unwrap().0, "ж");
+        let (text, m) = typed_text('@' as i32, META_ALT_ON, true).unwrap();
         assert_eq!(text, "@");
         assert!(m.alt_graph);
         // Nothing typed, or a control character.
-        assert!(typed_text(0, 0, 0).is_none());
-        assert!(typed_text('\t' as i32, '\t' as i32, 0).is_none());
+        assert!(typed_text(0, 0, false).is_none());
+        assert!(typed_text('\t' as i32, 0, false).is_none());
+    }
+
+    /// Right Alt typing a character is no shortcut; where the layout has no
+    /// AltGr level (`alt_graph` unset), it is Alt as the left one.
+    #[test]
+    fn a_character_of_the_altgr_level_matches_no_shortcut() {
+        let parse = |t| Keystroke::parse(t, nsh_core::platform::Os::Android).ok();
+        let shift_alt = META_SHIFT_ON | META_ALT_ON;
+        let ctrl_alt = META_CTRL_ON | META_ALT_ON;
+        for (code, key, meta, bound) in [
+            (8, '1', shift_alt, "alt+shift+1"),
+            (41, 'm', ctrl_alt, "ctrl+alt+m"),
+        ] {
+            assert_eq!(shortcut_stroke(code, key as i32, meta, false), parse(bound));
+            assert_eq!(shortcut_stroke(code, key as i32, meta, true), None);
+        }
     }
 
     #[test]
@@ -1006,6 +1053,16 @@ mod tests {
         // A layout typing another letter there (AZERTY's A on Q's key).
         assert_eq!(keystroke(45, 'a' as i32, 0), parse("a"));
         assert_eq!(keystroke(59, 0, META_SHIFT_ON), None);
+    }
+
+    /// The Menu key is matched as Shift+F10, alone or held with Shift.
+    #[test]
+    fn the_menu_key_is_shift_f10() {
+        let bound = Keystroke::parse("shift+f10", nsh_core::platform::Os::Android).unwrap();
+        assert_eq!(keystroke(KEYCODE_MENU, 0, 0), Some(bound));
+        assert_eq!(keystroke(KEYCODE_MENU, 0, META_SHIFT_ON), Some(bound));
+        assert_eq!(keystroke(140, 0, META_SHIFT_ON), Some(bound));
+        assert_eq!(keystroke(KEYCODE_MENU, 0, META_CTRL_ON), None);
     }
 
     /// The keypad's operators match the bindings the main keyboard's

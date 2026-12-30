@@ -51,6 +51,10 @@ pub struct FileDragEvent {
     pub mime_types: Vec<String>,
     /// The web links offered, as [`FileDropEvent::links`].
     pub links: Vec<String>,
+    /// How many files the drag offers (TS: `fileCount`): 0 for links alone,
+    /// `None` when the system tells before the drop only that there are some
+    /// (Android, some browsers).
+    pub file_count: Option<u32>,
 }
 
 /// The MIME types of the files `uris` name, in their order.
@@ -939,6 +943,13 @@ pub(crate) fn file_drop(p: &EventPayload) -> Option<Cow<'_, FileDropEvent>> {
     }
 }
 
+pub(crate) fn text_drop(p: &EventPayload) -> Option<Cow<'_, crate::TextDrop>> {
+    match p {
+        EventPayload::TextDrop(drop) => Some(Cow::Borrowed(drop)),
+        _ => None,
+    }
+}
+
 pub(crate) fn file_drag(p: &EventPayload) -> Option<Cow<'_, FileDragEvent>> {
     match p {
         EventPayload::FileDrop(uris) | EventPayload::FileDropAt { uris, .. } => {
@@ -946,12 +957,14 @@ pub(crate) fn file_drag(p: &EventPayload) -> Option<Cow<'_, FileDragEvent>> {
                 uris: uris.clone(),
                 mime_types: mime_types(uris),
                 links: Vec::new(),
+                file_count: Some(uris.len().try_into().unwrap_or(u32::MAX)),
             }))
         }
         EventPayload::FileContents(c) => Some(Cow::Owned(FileDragEvent {
             uris: c.uris.clone(),
             mime_types: content_mime_types(c),
             links: c.links.clone(),
+            file_count: c.file_count(),
         })),
         _ => None,
     }
@@ -1003,6 +1016,7 @@ mod tests {
         let drag = super::file_drag(&offered).unwrap();
         assert_eq!(drag.uris, uris);
         assert_eq!(drag.mime_types, types);
+        assert_eq!(drag.file_count, Some(3));
         let at = EventPayload::FileDropAt {
             uris: uris.clone(),
             page_position: point(Points(3.0), Points(4.0)),
@@ -1066,6 +1080,14 @@ mod tests {
         assert_eq!(drag.uris, uris);
         assert_eq!(drag.mime_types, ["text/plain", "", "image/png"]);
         assert_eq!(drag.links, links);
+        assert_eq!(drag.file_count, Some(3));
+        let count = |contents: FileContents| {
+            let payload = EventPayload::FileContents(Box::new(contents));
+            super::file_drag(&payload).unwrap().file_count
+        };
+        let none = || FileContents::new(Vec::new(), Vec::new(), None);
+        assert_eq!(count(none().with_links(links.clone())), Some(0));
+        assert_eq!(count(none().with_uncounted()), None);
         let local = EventPayload::FileDrop(uris);
         assert!(super::file_drop(&local).unwrap().links.is_empty());
     }

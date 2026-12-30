@@ -12,8 +12,8 @@ Any view can be dragged onto another inside the app: a row into a group, a categ
 column. A view with a `dragValue` is a drag source carrying that value; a view with `onDrop` is a drop destination.
 The destination decides whether it takes the value (`canDrop`), shows that a drag is over it (`data-drag-over:`
 classes), learns where the pointer is in it (`onDragOver`, for an insertion line before or after) and receives the
-value on release (`onDrop`). These props sit next to `onFileDrop`, which takes files and links dragged in from other
-apps.
+value on release (`onDrop`). These props sit next to `onFileDrop` and `onTextDrop`, which take files, links and
+text dragged in from other apps.
 
 ```tsx tabs
 import { mount, signal, Text, View } from "nsh";

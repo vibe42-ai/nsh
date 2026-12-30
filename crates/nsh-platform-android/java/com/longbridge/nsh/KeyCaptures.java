@@ -9,7 +9,8 @@ package com.longbridge.nsh;
  * use ({@code keymap.rs} {@code keystroke}): a printable ASCII character on
  * the key's layout (letters lower case), else the Android key code's US
  * key (39/{@code 'л'} is {@code k}), else a named key, with the exact
- * modifiers. {@code none} captures nothing, {@code all} every key, and
+ * modifiers. The Menu key, which the app's shortcuts match as Shift+F10, is
+ * a system key and none of these. {@code none} captures nothing, {@code all} every key, and
  * {@code keys} the listed ones. State is a flat {@code int[]}: mode, and
  * for {@code keys} the count and each key's id and modifiers.
  * {@code keymap.rs} {@code capture_key} and {@code capture_modifiers} write

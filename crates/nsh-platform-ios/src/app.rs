@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
-    sync::Mutex,
+    rc::Rc,
+    sync::{Arc, Mutex},
 };
 
 use nsh_core::Color;
@@ -21,7 +22,7 @@ use objc2_ui_kit::{
     UIWindowSceneSessionRoleApplication,
 };
 
-use crate::{image::AssetBase, surface::SurfaceOptions, view::AppView};
+use crate::{image::AssetBase, surface::SurfaceOptions, system::ScreenState, view::AppView};
 
 /// Size of the Mac Catalyst window: an iPhone-sized simulator.
 const CATALYST_WINDOW: CGSize = CGSize {
@@ -46,8 +47,14 @@ pub enum AppSource {
     DevServer(String),
 }
 
+/// What a window opened after the first one runs, and where its assets are
+/// ([`AppOptions::next_window`]).
+type NextWindow = Arc<dyn Fn() -> Option<(Bundle, Option<AssetBase>)> + Send + Sync>;
+/// Told the key of a window that is gone ([`AppOptions::window_closed`]).
+type WindowClosed = Arc<dyn Fn(String) + Send + Sync>;
+
 /// Options for [`run_app`].
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AppOptions {
     /// Log per-commit timings.
     pub trace: bool,
@@ -66,8 +73,37 @@ pub struct AppOptions {
     pub fps: bool,
     /// The app's channel with the apps it runs (`nsh/host`): their launch
     /// parameters, events to them and handlers of their calls and posts
-    /// ([`SurfaceOptions::host`]). A new one by default.
+    /// ([`SurfaceOptions::host`]). A new one by default. It is the first
+    /// window's; each further one starts with its parameters and handlers
+    /// ([`nsh_engine::HostChannel::for_another_view`]). The parameter
+    /// `window` is each window's key ([`crate::windows`]).
     pub host: nsh_engine::HostChannel,
+    /// What each window opened after the first one runs, where the app has
+    /// several ([`crate::windows`]); called on the main thread. Without it, or
+    /// when it gives `None`, a window runs what the first one was started
+    /// with, or was replaced with since ([`crate::replace_app`]).
+    pub next_window: Option<NextWindow>,
+    /// Told the key ([`crate::windows`]) of each window that is gone for good:
+    /// closed by the user or the app, or one asked for that the system did not
+    /// open. A window the system only took out of memory is not. Called on
+    /// the main thread, where the app has several windows; those closed while
+    /// it did not run are told after its next launch.
+    pub window_closed: Option<WindowClosed>,
+}
+
+impl std::fmt::Debug for AppOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppOptions")
+            .field("trace", &self.trace)
+            .field("asset_base", &self.asset_base)
+            .field("support_dir", &self.support_dir)
+            .field("cache", &self.cache)
+            .field("fps", &self.fps)
+            .field("host", &self.host)
+            .field("next_window", &self.next_window.is_some())
+            .field("window_closed", &self.window_closed.is_some())
+            .finish()
+    }
 }
 
 /// Whether `path` is inside the app's own bundle (which the system verifies
@@ -86,14 +122,34 @@ pub fn in_app_bundle(path: &std::path::Path) -> bool {
 /// UIKit instantiates by class.
 static LAUNCH: Mutex<Option<(AppSource, AppOptions)>> = Mutex::new(None);
 
-/// Main-thread state of the standalone app.
-struct AppState {
+/// A window of the standalone app, with an engine of its own.
+struct AppWindow {
+    /// The scene session it belongs to (`persistentIdentifier`).
+    session: RefCell<String>,
+    /// Its key ([`crate::windows`]).
+    key: String,
     window: Retained<UIWindow>,
     view: AppView,
 }
 
 thread_local! {
-    static APP: RefCell<Option<AppState>> = const { RefCell::new(None) };
+    /// The app's windows, oldest first, those whose scene the system took
+    /// included.
+    static WINDOWS: RefCell<Vec<Rc<AppWindow>>> = const { RefCell::new(Vec::new()) };
+    /// What the app runs, once it launched.
+    static RUNNING: RefCell<Option<Running>> = const { RefCell::new(None) };
+}
+
+struct Running {
+    /// For its further windows; `None` where it has one only.
+    source: Option<AppSource>,
+    options: AppOptions,
+}
+
+/// The app's windows, out of `WINDOWS`: what runs in them may open or close
+/// one.
+fn app_windows() -> Vec<Rc<AppWindow>> {
+    WINDOWS.with_borrow(Clone::clone)
 }
 
 define_class!(
@@ -131,6 +187,20 @@ define_class!(
             unsafe { config.setDelegateClass(Some(SceneDelegate::class())) };
             config
         }
+
+        #[unsafe(method(application:didDiscardSceneSessions:))]
+        fn did_discard_scenes(
+            &self,
+            application: &UIApplication,
+            sessions: &NSSet<UISceneSession>,
+        ) {
+            // With one window, the app's goes to its next scene (`connect`).
+            if application.supportsMultipleScenes() {
+                for session in sessions.iter() {
+                    discard(&session);
+                }
+            }
+        }
     }
 );
 
@@ -156,7 +226,9 @@ define_class!(
             let Some(scene) = scene.downcast_ref::<UIWindowScene>() else {
                 return;
             };
-            connect(self.mtm(), scene);
+            let Some(window) = connect(self.mtm(), scene, session, options) else {
+                return;
+            };
             // The link that launched the app, if one did.
             // SAFETY: a documented property, a set of `UIOpenURLContext`;
             // nil when no link launched the app (iOS 27 returns nil, not an
@@ -164,7 +236,7 @@ define_class!(
             let contexts: Option<Retained<NSSet<AnyObject>>> =
                 unsafe { msg_send![options, URLContexts] };
             if let Some(contexts) = contexts {
-                url_schemes(&contexts);
+                window.url_schemes(&contexts);
             }
             // An address continued from another device (Handoff), or a
             // Universal Link, that launched the app.
@@ -173,22 +245,28 @@ define_class!(
             let activities: Option<Retained<NSSet<NSUserActivity>>> =
                 unsafe { msg_send![options, userActivities] };
             for activity in activities.iter().flat_map(|set| set.iter()) {
-                continue_activity(&activity);
+                window.continue_activity(&activity);
             }
         }
 
         // Links of the schemes the app claims (`CFBundleURLTypes`) while it
         // runs.
         #[unsafe(method(scene:openURLContexts:))]
-        fn open_url_contexts(&self, _scene: &UIScene, contexts: &NSSet<AnyObject>) {
-            url_schemes(contexts);
+        fn open_url_contexts(&self, scene: &UIScene, contexts: &NSSet<AnyObject>) {
+            match window_in(scene) {
+                Some(window) => window.url_schemes(contexts),
+                None => log::warn!("link dropped: no app runs"),
+            }
         }
 
         // An address continued while the app runs (`SurfaceOptions::handoff`),
         // or a Universal Link.
         #[unsafe(method(scene:continueUserActivity:))]
-        fn continue_user_activity(&self, _scene: &UIScene, activity: &NSUserActivity) {
-            continue_activity(activity);
+        fn continue_user_activity(&self, scene: &UIScene, activity: &NSUserActivity) {
+            match window_in(scene) {
+                Some(window) => window.continue_activity(activity),
+                None => log::warn!("link dropped: no app runs"),
+            }
         }
     }
 
@@ -197,40 +275,48 @@ define_class!(
 
 const WHITE_BACKDROP: Color = Color::rgba(255, 255, 255, 255);
 
+/// A window's root controller's state.
+#[derive(Default)]
+pub(crate) struct RootState {
+    /// The backdrop the app set last; none while the window still shows the
+    /// launch screen's color, before the app's first frame.
+    backdrop: Cell<Option<Color>>,
+    /// The status bar and the orientations the window's app asked for.
+    screen: Rc<ScreenState>,
+}
+
 define_class!(
     /// The window's root controller: shows the status bar the app sets,
     /// and takes the orientations of the page shown.
     #[unsafe(super(UIViewController, UIResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    /// The backdrop the app set last; none while the window still shows the
-    /// launch screen's color, before the app's first frame.
-    #[ivars = Cell<Option<Color>>]
+    #[ivars = RootState]
     pub(crate) struct RootController;
 
     impl RootController {
         #[unsafe(method(preferredStatusBarStyle))]
         fn preferred_status_bar_style(&self) -> objc2_ui_kit::UIStatusBarStyle {
-            crate::system::preferred_status_bar_style()
+            self.ivars().screen.status_bar_style()
         }
 
         #[unsafe(method(prefersStatusBarHidden))]
         fn prefers_status_bar_hidden(&self) -> bool {
-            crate::system::prefers_status_bar_hidden()
+            self.ivars().screen.status_bar_hidden()
         }
 
         #[unsafe(method(prefersHomeIndicatorAutoHidden))]
         fn prefers_home_indicator_auto_hidden(&self) -> bool {
-            crate::system::prefers_home_indicator_auto_hidden()
+            self.ivars().screen.full_screen()
         }
 
         #[unsafe(method(preferredStatusBarUpdateAnimation))]
         fn preferred_status_bar_update_animation(&self) -> objc2_ui_kit::UIStatusBarAnimation {
-            crate::system::status_bar_animation()
+            self.ivars().screen.status_bar_animation()
         }
 
         #[unsafe(method(supportedInterfaceOrientations))]
         fn supported_interface_orientations(&self) -> UIInterfaceOrientationMask {
-            if let Some(mask) = crate::system::page_orientations() {
+            if let Some(mask) = self.ivars().screen.page_orientations() {
                 return mask;
             }
             // SAFETY: calling the superclass implementation.
@@ -241,7 +327,7 @@ define_class!(
 
 impl RootController {
     fn install(window: &UIWindow) -> Retained<UIView> {
-        let this = Self::alloc(window.mtm()).set_ivars(Cell::new(None));
+        let this = Self::alloc(window.mtm()).set_ivars(RootState::default());
         // SAFETY: the superclass's designated initializer, without a nib.
         let controller: Retained<Self> = unsafe {
             msg_send![super(this), initWithNibName: None::<&NSString>, bundle: None::<&NSBundle>]
@@ -266,10 +352,15 @@ impl RootController {
             .then_some((controller, window))
     }
 
+    /// The status bar and the orientations the window's app asked for.
+    pub(crate) fn screen(&self) -> Rc<ScreenState> {
+        self.ivars().screen.clone()
+    }
+
     pub(crate) fn set_backdrop(&self, window: &UIWindow, color: Option<Color>) {
         // A surface without a background still draws black text by default.
         let color = color.unwrap_or(WHITE_BACKDROP);
-        if self.ivars().replace(Some(color)) == Some(color) {
+        if self.ivars().backdrop.replace(Some(color)) == Some(color) {
             return;
         }
         let background = if color == WHITE_BACKDROP {
@@ -286,7 +377,7 @@ impl RootController {
     /// Whether the window still shows the launch screen's color: the app
     /// has set no backdrop yet.
     pub(crate) fn shows_launch_color(&self) -> bool {
-        self.ivars().get().is_none()
+        self.ivars().backdrop.get().is_none()
     }
 
     pub(crate) fn apply_appearance(&self, window: &UIWindow, style: UIUserInterfaceStyle) {
@@ -310,59 +401,100 @@ fn launch_background() -> Option<Retained<UIColor>> {
     UIColor::colorNamed(&name)
 }
 
-/// Hands the address `activity` carries ([`nsh_platform_apple::handoff`])
-/// to the app as a link: one handed off from another device, or a web link
-/// (a Universal Link), which the core checks as every link.
-fn continue_activity(activity: &NSUserActivity) {
-    let Some(url) = nsh_platform_apple::handoff::continued_url(activity)
-        .or_else(|| nsh_platform_apple::handoff::web_link(activity))
-    else {
-        return;
-    };
-    APP.with(|app| match &*app.borrow() {
-        Some(app) => app.view.url_scheme(url),
-        None => log::warn!("link dropped: no app runs"),
-    });
-}
+impl AppWindow {
+    /// Hands the address `activity` carries ([`nsh_platform_apple::handoff`])
+    /// to the window's app as a link: one handed off from another device, or a
+    /// web link (a Universal Link), which the core checks as every link.
+    fn continue_activity(&self, activity: &NSUserActivity) {
+        if let Some(url) = nsh_platform_apple::handoff::continued_url(activity)
+            .or_else(|| nsh_platform_apple::handoff::web_link(activity))
+        {
+            self.view.url_scheme(url);
+        }
+    }
 
-/// Hands the URLs of `contexts` (`UIOpenURLContext`s) to the app.
-fn url_schemes(contexts: &NSSet<AnyObject>) {
-    for context in contexts.iter() {
-        // SAFETY: `UIOpenURLContext`'s documented `URL` property.
-        let url: Retained<NSURL> = unsafe { msg_send![&*context, URL] };
-        let Some(url) = url.absoluteString() else {
-            continue;
-        };
-        APP.with(|app| match &*app.borrow() {
-            Some(app) => app.view.url_scheme(url.to_string()),
-            None => log::warn!("link dropped: no app runs"),
-        });
+    /// Hands the URLs of `contexts` (`UIOpenURLContext`s) to the window's app.
+    fn url_schemes(&self, contexts: &NSSet<AnyObject>) {
+        for context in contexts.iter() {
+            // SAFETY: `UIOpenURLContext`'s documented `URL` property.
+            let url: Retained<NSURL> = unsafe { msg_send![&*context, URL] };
+            if let Some(url) = url.absoluteString() {
+                self.view.url_scheme(url.to_string());
+            }
+        }
+    }
+
+    /// Shows the window, as it is, with what is presented over it, in `scene`
+    /// of `session`.
+    fn enter(&self, scene: &UIWindowScene, session: &UISceneSession) {
+        *self.session.borrow_mut() = session.persistentIdentifier().to_string();
+        crate::windows::name(session, &self.key);
+        hide_title(scene);
+        self.window.setWindowScene(Some(scene));
+        self.window.makeKeyAndVisible();
     }
 }
 
-fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
+/// The app's window of session `id` (`persistentIdentifier`).
+fn window_of_session(id: &str) -> Option<Rc<AppWindow>> {
+    app_windows()
+        .into_iter()
+        .find(|window| *window.session.borrow() == *id)
+}
+
+/// The app's window in `scene`.
+fn window_in(scene: &UIScene) -> Option<Rc<AppWindow>> {
+    window_of_session(&scene.session().persistentIdentifier().to_string())
+}
+
+/// The key of the app's window of `session`, if it has one.
+pub(crate) fn window_key(session: &UISceneSession) -> Option<String> {
+    window_of_session(&session.persistentIdentifier().to_string()).map(|window| window.key.clone())
+}
+
+fn connect(
+    mtm: MainThreadMarker,
+    scene: &UIWindowScene,
+    session: &UISceneSession,
+    connection: &UISceneConnectionOptions,
+) -> Option<Rc<AppWindow>> {
     // The system takes the scene of an app in the background when it needs
     // its memory, and connects another when the user comes back, while the
     // process, the app and its window live on: the window goes to the new
-    // scene as it is, with what is presented over it.
-    if let Some(window) = window() {
-        hide_title(scene);
-        window.setWindowScene(Some(scene));
-        window.makeKeyAndVisible();
-        return;
+    // scene. An app of one window has its own back whatever the session.
+    let several = UIApplication::sharedApplication(mtm).supportsMultipleScenes();
+    let known = window_of_session(&session.persistentIdentifier().to_string())
+        .or_else(|| app_windows().into_iter().next().filter(|_| !several));
+    if let Some(window) = known {
+        window.enter(scene, session);
+        return Some(window);
     }
-    let Some((source, options)) = LAUNCH.lock().expect("launch lock").take() else {
-        return log::error!("no app to launch");
+    let launch = LAUNCH.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let running = match launch {
+        Some((source, options)) => {
+            RUNNING.set(Some(Running {
+                source: several.then(|| source.clone()),
+                options: options.clone(),
+            }));
+            Some((source, options))
+        }
+        None => next_window(),
     };
+    let Some((source, options)) = running else {
+        log::error!("no app to launch");
+        return None;
+    };
+    let key = crate::windows::key_for(session, connection);
+    let mut params = options.host.params();
+    params.insert("window".into(), key.clone().into());
+    options.host.set_params(params);
     if let Some(restrictions) = scene.sizeRestrictions() {
         // Only Mac Catalyst has resizable windows.
         restrictions.setMinimumSize(CATALYST_WINDOW);
         restrictions.setMaximumSize(CATALYST_WINDOW);
     }
-    hide_title(scene);
     let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), scene);
     let root = RootController::install(&window);
-    window.makeKeyAndVisible();
     let view = AppView::new(
         mtm,
         root.bounds(),
@@ -383,18 +515,95 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
         },
     );
     root.addSubview(view.view());
+    let window = Rc::new(AppWindow {
+        session: RefCell::default(),
+        key,
+        window,
+        view,
+    });
+    window.enter(scene, session);
+    WINDOWS.with_borrow_mut(|windows| windows.push(window.clone()));
     match source {
-        AppSource::Rust(root) => view.run(root),
-        AppSource::Bundle(bundle) => view.load(bundle),
+        AppSource::Rust(root) => window.view.run(root),
+        AppSource::Bundle(bundle) => window.view.load(bundle),
         #[cfg(feature = "dev")]
-        AppSource::DevServer(url) => view.connect_dev_server(url),
+        AppSource::DevServer(url) => window.view.connect_dev_server(url),
     }
-    APP.with(|app| *app.borrow_mut() = Some(AppState { window, view }));
+    Some(window)
 }
 
-/// The standalone app's window.
-pub(crate) fn window() -> Option<Retained<UIWindow>> {
-    APP.with(|app| app.borrow().as_ref().map(|app| app.window.clone()))
+/// What a window after the first one runs.
+fn next_window() -> Option<(AppSource, AppOptions)> {
+    let (source, mut options) = RUNNING.with_borrow(|running| {
+        let running = running.as_ref()?;
+        Some((running.source.clone(), running.options.clone()))
+    })?;
+    options.host = options.host.for_another_view();
+    match options.next_window.as_ref().and_then(|next| next()) {
+        Some((bundle, assets)) => {
+            options.asset_base = assets;
+            Some((AppSource::Bundle(bundle), options))
+        }
+        None => Some((source?, options)),
+    }
+}
+
+/// The window of `session` is closed for good: its app stops, and the host is
+/// told.
+fn discard(session: &UISceneSession) {
+    let id = session.persistentIdentifier().to_string();
+    let window = window_of_session(&id);
+    let key = window
+        .as_ref()
+        .map(|window| window.key.clone())
+        .or_else(|| crate::windows::key_of(session));
+    if let Some(window) = window {
+        WINDOWS.with_borrow_mut(|windows| windows.retain(|w| !Rc::ptr_eq(w, &window)));
+        crate::replace::uncover_window(&window.window);
+        window.view.stop();
+        crate::system::set_orientations(0, window.view.view());
+        window.window.setHidden(true);
+        window.window.setWindowScene(None);
+    }
+    if let Some(key) = key {
+        closed(key);
+    }
+}
+
+/// Tells the host the window of `key` is gone ([`AppOptions::window_closed`]).
+pub(crate) fn closed(key: String) {
+    let told = RUNNING.with_borrow(|running| running.as_ref()?.options.window_closed.clone());
+    // The system may tell of one closed earlier before the first window is up.
+    let told = told.or_else(|| {
+        let launch = LAUNCH.lock().unwrap_or_else(|e| e.into_inner());
+        launch.as_ref()?.1.window_closed.clone()
+    });
+    if let Some(told) = told {
+        told(key);
+    }
+}
+
+/// Whether the app shows a window of `key`, or keeps it while the system took
+/// its scene.
+pub(crate) fn has_window(key: &str) -> bool {
+    app_windows().iter().any(|window| window.key == key)
+}
+
+/// The standalone app's windows.
+pub(crate) fn windows() -> Vec<Retained<UIWindow>> {
+    app_windows()
+        .iter()
+        .map(|window| window.window.clone())
+        .collect()
+}
+
+/// The standalone app's window that shows surface `view`, also while a
+/// full-screen modal has taken the view out of it.
+pub(crate) fn window_of(view: &UIView) -> Option<Retained<UIWindow>> {
+    app_windows()
+        .iter()
+        .find(|window| view.isDescendantOfView(window.view.view()))
+        .map(|window| window.window.clone())
 }
 
 /// [`crate::replace_app`], on the main thread, once nothing holds it back.
@@ -403,20 +612,33 @@ pub(crate) fn replace_running(
     asset_base: Option<AssetBase>,
     on_start: impl FnOnce(),
 ) {
-    APP.with(|app| {
-        let app = app.borrow();
-        let Some(app) = &*app else {
-            return log::warn!("no standalone app runs: nothing to replace");
-        };
+    let windows = app_windows();
+    if windows.is_empty() {
+        return log::warn!("no standalone app runs: nothing to replace");
+    }
+    for app in &windows {
         crate::replace::cover(&app.window);
         app.view.stop();
         // The next app locks none and shows no page yet, and says nothing of
         // it: what the old one held the screen to goes with it.
         crate::system::set_orientations(0, app.view.view());
-        app.view.set_asset_base(asset_base);
-        on_start();
-        app.view.load(bundle);
+        app.view.set_asset_base(asset_base.clone());
+    }
+    RUNNING.with_borrow_mut(|running| {
+        if let Some(running) = running
+            && let Some(source) = &mut running.source
+        {
+            *source = AppSource::Bundle(bundle.clone());
+            running.options.asset_base = asset_base;
+        }
     });
+    on_start();
+    if let Some((last, others)) = windows.split_last() {
+        for app in others {
+            app.view.load(bundle.clone());
+        }
+        last.view.load(bundle);
+    }
 }
 
 /// Mac Catalyst: hides the window's title and toolbar, so the title bar is
@@ -443,6 +665,10 @@ fn hide_title(scene: &UIWindowScene) {
 }
 
 /// Runs a standalone app full-window. Never returns.
+///
+/// On an iPad, an app whose Info.plist sets `UIApplicationSupportsMultipleScenes`
+/// may have several windows, each with an engine of its own
+/// ([`crate::windows`]).
 ///
 /// Must be called on the main thread, before any other UIKit use. The
 /// application delegate's callbacks reach the observers added before it

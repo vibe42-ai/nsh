@@ -295,6 +295,22 @@ impl NativeComponent for DatePicker {
 
 Android 上的 Rust 方法和该 trait 的其他方法一样，还多一个 `JNIEnv` 参数。
 
+### 留给应用和系统的按键
+
+使用所有按键的组件（终端、远程屏幕）先询问，就不会占用应用的快捷键（[`keymap`](../modules/nsh.md#keymap)）。
+在 Windows 上按键由组件自己的窗口收到，在 iOS 上由组件自己的第一响应者收到；在 macOS 上，组件自己的本地事件监视器可能先于 NSH 看到按键：
+
+| 方法 | |
+|---|---|
+| Windows：`ComponentContext::shortcut(vk, repeat)`；macOS：`ComponentContext::shortcut(&event)` | 这次按下是否属于某个快捷键；属于时快捷键已执行，组件忽略这个键。macOS 上同一个事件无论问几次，快捷键只执行一次。 |
+| Windows：`ComponentContext::reserved_key(vk)`；macOS：`ComponentContext::reserved_key(&event)` | 这个键是否由系统保留（Cmd+Q、Cmd+H；Alt+F4、F11）：把它交给 `DefWindowProcW` 或 AppKit。 |
+
+| iOS：`ComponentContext::shortcut_began(presses)` | 在 `pressesBegan:withEvent:` 里调用：这些按键是否属于某个快捷键；属于时快捷键已执行，组件忽略这个键。 |
+| iOS：`ComponentContext::shortcut_ended(presses)` | 在 `pressesEnded:withEvent:` 和 `pressesCancelled:withEvent:` 里，对 `shortcut_began` 接走的键调用：它们的抬起归快捷键，连发的快捷键随之停止。 |
+| iOS：`ComponentContext::reserved_key(presses)` | 这些按键里是否有系统保留的（Cmd+Q、Cmd+H、Cmd+M）：把它交给 `super`。 |
+
+在主线程调用。iOS 上组件正在组字时不要询问，那些键属于输入法。用 AltGr 输入的字符不算快捷键。Linux 和 Android 上快捷键先于组件处理按键。
+
 ## 在 iOS 上注册（Swift）
 
 实现 `NshComponent`，并在 `NshAppView` 上注册一个工厂：

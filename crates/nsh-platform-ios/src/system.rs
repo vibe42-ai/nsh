@@ -20,7 +20,7 @@ use nsh_core::{
 };
 use nsh_engine::EngineControl;
 use objc2::{
-    AllocAnyThread, ClassType, MainThreadMarker, MainThreadOnly, msg_send,
+    AllocAnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool, ProtocolObject},
 };
@@ -55,30 +55,115 @@ thread_local! {
     /// The mounters of the apps running on this thread, whose shaders the
     /// background trims ([`observe_shaders`]).
     static SURFACE_MOUNTERS: RefCell<Vec<std::sync::Weak<crate::mount::MounterCell>>> = const { RefCell::new(Vec::new()) };
-    /// The status bar the app asked for (one per process, like the bar).
-    static STATUS_BAR: Cell<StatusBarConfig> = Cell::new(StatusBarConfig::default());
+    /// What an app in an embedding app's window asked of the screen: its
+    /// view controllers read it without naming a window
+    /// ([`preferred_status_bar_style`]). A standalone app's windows each have
+    /// their own ([`screen_of`]).
+    static EMBEDDED: Rc<ScreenState> = Rc::default();
     /// The appearance the app asked for last (`setColorScheme`), for what
     /// is not a subview of a surface: the standalone window, status bar, alerts and modals.
     static APPEARANCE: Cell<UIUserInterfaceStyle> = const { Cell::new(UIUserInterfaceStyle::Unspecified) };
     /// The embedding app's appearance (`AppView::set_appearance`), which
     /// stands in for the system's under [`APPEARANCE`]'s `Unspecified`.
     static HOST_APPEARANCE: Cell<UIUserInterfaceStyle> = const { Cell::new(UIUserInterfaceStyle::Unspecified) };
+}
+
+/// What the app shown in a window asked of the status bar and the screen's
+/// orientation.
+pub(crate) struct ScreenState {
+    status_bar: Cell<StatusBarConfig>,
     /// The orientations the page shown asked for (`supportedOrientations`;
-    /// empty: the app's), one per process like the status bar.
-    static ORIENTATIONS: Cell<UIInterfaceOrientationMask> = const { Cell::new(UIInterfaceOrientationMask(0)) };
+    /// empty: the app's).
+    orientations: Cell<UIInterfaceOrientationMask>,
     /// How the app's own pages (no page's setting) showed the screen when
     /// a page's setting came, to turn back to when it goes and the device
-    /// says nothing (lying flat). Like `ORIENTATIONS` and `TURNING`, one
-    /// per process, not per scene: right for a phone's single window; on
-    /// an iPad with several scenes, one scene's turn can be recorded for
-    /// another.
-    static APP_ORIENTATION: Cell<UIInterfaceOrientation> = const { Cell::new(UIInterfaceOrientation::Unknown) };
+    /// says nothing (lying flat).
+    app_orientation: Cell<UIInterfaceOrientation>,
     /// A turn asked for on the app's own pages, and when: the scene shows
     /// the old orientation until it is done.
-    static TURNING: Cell<Option<(UIInterfaceOrientation, Instant)>> = const { Cell::new(None) };
+    turning: Cell<Option<(UIInterfaceOrientation, Instant)>>,
     /// Whether NSH has the device report its orientation: from a page's
     /// setting until the app's own orientations apply again.
-    static WATCHING: Cell<bool> = const { Cell::new(false) };
+    watching: Cell<bool>,
+}
+
+impl Default for ScreenState {
+    fn default() -> Self {
+        Self {
+            status_bar: Cell::default(),
+            orientations: Cell::new(UIInterfaceOrientationMask(0)),
+            app_orientation: Cell::new(UIInterfaceOrientation::Unknown),
+            turning: Cell::new(None),
+            watching: Cell::new(false),
+        }
+    }
+}
+
+impl ScreenState {
+    /// `preferredStatusBarStyle` of the window's view controllers.
+    pub(crate) fn status_bar_style(&self) -> UIStatusBarStyle {
+        match self.status_bar.get().style {
+            // The default follows the app's appearance when it has one.
+            StatusBarStyle::Default => match APPEARANCE.get() {
+                UIUserInterfaceStyle::Dark => UIStatusBarStyle::LightContent,
+                UIUserInterfaceStyle::Light => UIStatusBarStyle::DarkContent,
+                _ => UIStatusBarStyle::Default,
+            },
+            StatusBarStyle::Light => UIStatusBarStyle::LightContent,
+            StatusBarStyle::Dark => UIStatusBarStyle::DarkContent,
+        }
+    }
+
+    /// Whether the app hid the status bar, for `prefersStatusBarHidden`.
+    pub(crate) fn status_bar_hidden(&self) -> bool {
+        self.status_bar.get().hidden
+    }
+
+    /// Whether the app fills the screen, for `prefersHomeIndicatorAutoHidden`.
+    pub(crate) fn full_screen(&self) -> bool {
+        self.status_bar.get().full_screen
+    }
+
+    /// How status bar changes animate, for `preferredStatusBarUpdateAnimation`.
+    pub(crate) fn status_bar_animation(&self) -> UIStatusBarAnimation {
+        if self.status_bar.get().animated {
+            UIStatusBarAnimation::Fade
+        } else {
+            UIStatusBarAnimation::None
+        }
+    }
+
+    /// The orientations the page shown asked for, for
+    /// `supportedInterfaceOrientations` (`None`: the controller's own).
+    pub(crate) fn page_orientations(&self) -> Option<UIInterfaceOrientationMask> {
+        let mask = self.orientations.get();
+        (!mask.is_empty()).then_some(mask)
+    }
+}
+
+/// The state of the window `controller` is shown in: its root controller's
+/// under the ones that present it.
+pub(crate) fn screen_of(controller: &UIViewController) -> Rc<ScreenState> {
+    let mut root = controller.retain();
+    while let Some(under) = root
+        .presentingViewController()
+        .or_else(|| root.parentViewController())
+    {
+        root = under;
+    }
+    match root.downcast_ref::<crate::app::RootController>() {
+        Some(root) => root.screen(),
+        None => EMBEDDED.with(Rc::clone),
+    }
+}
+
+/// The state of the window surface `view` is in, also while a full-screen
+/// modal has taken the view out of it.
+fn screen_of_surface(view: &UIView) -> Rc<ScreenState> {
+    crate::navigation::controller_of(view).map_or_else(
+        || EMBEDDED.with(Rc::clone),
+        |controller| screen_of(&controller),
+    )
 }
 
 /// How long a turn asked for may take before the scene shows it.
@@ -306,43 +391,27 @@ pub(crate) fn style_presented(c: &UIViewController, style: UIUserInterfaceStyle)
     }
 }
 
-/// The status bar style the app asked for, for view controllers'
-/// `preferredStatusBarStyle` (embedders forward theirs here too).
+/// The status bar style the app asked for, for an embedding app's view
+/// controllers to forward their `preferredStatusBarStyle` to.
 pub fn preferred_status_bar_style() -> UIStatusBarStyle {
-    match STATUS_BAR.get().style {
-        // The default follows the app's appearance when it has one.
-        StatusBarStyle::Default => match APPEARANCE.get() {
-            UIUserInterfaceStyle::Dark => UIStatusBarStyle::LightContent,
-            UIUserInterfaceStyle::Light => UIStatusBarStyle::DarkContent,
-            _ => UIStatusBarStyle::Default,
-        },
-        StatusBarStyle::Light => UIStatusBarStyle::LightContent,
-        StatusBarStyle::Dark => UIStatusBarStyle::DarkContent,
-    }
+    EMBEDDED.with(|screen| screen.status_bar_style())
 }
 
-/// Whether the app hid the status bar, for `prefersStatusBarHidden`.
+/// Whether the app hid the status bar, for an embedding app's
+/// `prefersStatusBarHidden`.
 pub fn prefers_status_bar_hidden() -> bool {
-    STATUS_BAR.get().hidden
+    EMBEDDED.with(|screen| screen.status_bar_hidden())
 }
 
-/// Whether the app fills the screen, for `prefersHomeIndicatorAutoHidden`.
-pub(crate) fn prefers_home_indicator_auto_hidden() -> bool {
-    STATUS_BAR.get().full_screen
-}
-
-/// How status bar changes animate, for `preferredStatusBarUpdateAnimation`.
+/// How status bar changes animate, for an embedding app's
+/// `preferredStatusBarUpdateAnimation`.
 pub fn status_bar_animation() -> UIStatusBarAnimation {
-    if STATUS_BAR.get().animated {
-        UIStatusBarAnimation::Fade
-    } else {
-        UIStatusBarAnimation::None
-    }
+    EMBEDDED.with(|screen| screen.status_bar_animation())
 }
 
 /// Applies `config`: asks the controllers of `view`'s window to update.
 pub(crate) fn set_status_bar(config: StatusBarConfig, view: &UIView) {
-    STATUS_BAR.set(config);
+    screen_of_surface(view).status_bar.set(config);
     let Some(window) = view.window() else { return };
     let update = move || {
         let mut controller = window.rootViewController();
@@ -383,28 +452,28 @@ pub(crate) fn orientation_mask(bits: u8) -> UIInterfaceOrientationMask {
     mask
 }
 
-/// The orientations the page shown asked for, for view controllers'
+/// The orientations the page shown asked for, for an embedding app's
 /// `supportedInterfaceOrientations` (`None`: the controller's own).
+#[cfg(feature = "embed")]
 pub(crate) fn page_orientations() -> Option<UIInterfaceOrientationMask> {
-    let mask = ORIENTATIONS.get();
-    (!mask.is_empty()).then_some(mask)
+    EMBEDDED.with(|screen| screen.page_orientations())
 }
 
 /// Applies the page's `supportedOrientations` ([`nsh_core::Command::Orientations`]):
 /// asks the controllers of `view`'s window to rotate to them.
 pub(crate) fn set_orientations(bits: u8, view: &UIView) {
     let mask = orientation_mask(bits);
-    let was_own = ORIENTATIONS.get().is_empty();
-    ORIENTATIONS.set(mask);
+    let screen = screen_of_surface(view);
+    let was_own = screen.orientations.replace(mask).is_empty();
     // How the device is held, to turn back to when the orientations widen
     // again: reported while a page's setting applies, read before the
     // reports stop.
     let device = UIDevice::currentDevice(view.mtm());
-    if !mask.is_empty() && !WATCHING.replace(true) {
+    if !mask.is_empty() && !screen.watching.replace(true) {
         device.beginGeneratingDeviceOrientationNotifications();
     }
     let held = device.orientation();
-    if mask.is_empty() && WATCHING.replace(false) {
+    if mask.is_empty() && screen.watching.replace(false) {
         device.endGeneratingDeviceOrientationNotifications();
     }
     let Some(window) = view.window() else { return };
@@ -433,11 +502,12 @@ pub(crate) fn set_orientations(bits: u8, view: &UIView) {
         // A page's setting comes: remember how the app's pages show the
         // screen, unless a turn back to it is not done yet.
         let shown = scene.effectiveGeometry().interfaceOrientation();
-        let turning = TURNING
+        let turning = screen
+            .turning
             .take()
             .is_some_and(|(to, at)| shown != to && at.elapsed() < TURN_TIME);
         if !turning {
-            APP_ORIENTATION.set(shown);
+            screen.app_orientation.set(shown);
         }
     }
     let mut top = None;
@@ -458,7 +528,7 @@ pub(crate) fn set_orientations(bits: u8, view: &UIView) {
         UIDeviceOrientation::PortraitUpsideDown => UIInterfaceOrientation::PortraitUpsideDown,
         UIDeviceOrientation::LandscapeLeft => UIInterfaceOrientation::LandscapeRight,
         UIDeviceOrientation::LandscapeRight => UIInterfaceOrientation::LandscapeLeft,
-        _ if mask.is_empty() => APP_ORIENTATION.get(),
+        _ if mask.is_empty() => screen.app_orientation.get(),
         _ => return,
     };
     if wanted == UIInterfaceOrientation::Unknown {
@@ -471,8 +541,8 @@ pub(crate) fn set_orientations(bits: u8, view: &UIView) {
         return;
     }
     if mask.is_empty() {
-        APP_ORIENTATION.set(wanted);
-        TURNING.set(Some((wanted, Instant::now())));
+        screen.app_orientation.set(wanted);
+        screen.turning.set(Some((wanted, Instant::now())));
     }
     let preferences = UIWindowSceneGeometryPreferencesIOS::initWithInterfaceOrientations(
         UIWindowSceneGeometryPreferencesIOS::alloc(),
@@ -1198,13 +1268,10 @@ impl Item {
         data?.firstObject()
     }
 
-    /// The type of the file this item is, if it is one: an item that is no
-    /// text, link or image gives its first file type (a document copied in
-    /// Files offers `com.adobe.pdf` or `org.openxmlformats.spreadsheetml.sheet`,
-    /// no file URL); one whose provider suggests a name is a file even when
-    /// its type is text (a `.csv` or `.txt` copied in Files offers
-    /// `public.comma-separated-values-text` or `public.plain-text`), and
-    /// gives its first type that is data but no link. Images are read apart.
+    /// The type of the file this item is, if it is one, as a drag's items
+    /// ([`crate::file_drop::file_type_of`]; a document copied in Files
+    /// offers `com.adobe.pdf` or `org.openxmlformats.spreadsheetml.sheet`, no
+    /// file URL). Links and images are read apart.
     fn file_type(&self) -> Option<Retained<NSString>> {
         use crate::file_drop::conforms;
         let link_or_image =
@@ -1212,15 +1279,7 @@ impl Item {
         if self.types.iter().any(|kind| link_or_image(&kind)) {
             return None;
         }
-        if self.suggested.is_some() {
-            return self.types.iter().find(|kind| conforms(kind, "public.data"));
-        }
-        if self.types.iter().any(|kind| conforms(&kind, "public.text")) {
-            return None;
-        }
-        self.types
-            .iter()
-            .find(|kind| crate::file_drop::is_file_type(kind))
+        crate::file_drop::file_type_of(&self.types, self.suggested.is_some())
     }
 
     /// Whether this item is a text file ([`Item::file_type`]).

@@ -3159,6 +3159,8 @@ interface KeyBindingOptions {
 
 快捷键在 macOS、Windows、Linux 和浏览器中可用（浏览器自己的按键，比如 Ctrl+T 或 Cmd+W，不会传给页面），在接了硬件键盘的 iOS 和 Android 上也可用：iPad 的键盘、在 Mac 上运行的 iPad 应用、平板或 Chromebook 的键盘，以及模拟器的键盘。同一份代码在所有平台上运行；没有键盘时，不会有按键触发这些绑定。
 
+用 AltGr（有这一层的键盘布局上的右 Alt）输入的字符是文字，不触发任何绑定：德语键盘上 AltGr+Q 输入 `@`，即使绑定了 `ctrl+alt+q` 也一样。
+
 ### Action 与 JSON keymap
 
 **Action** 是有名字的命令，写作 `namespace::Name`（`editor::Rename`、`menu::SelectNext`）。keymap 把按键映射到 Action，真正做事的代码只处理 Action，不关心按键。这样用户和应用改按键时不用动这段代码。
@@ -3297,6 +3299,8 @@ iOS 与 macOS 一致（`mod` 是 Command），Android 与 Windows、Linux 一致
 应用自己的快捷键请用 `mod`：它就是各平台应用习惯使用的那个键（macOS 上是 ⌘K，Windows 和 Linux 上是 Ctrl+K），一种写法到处适用。Windows 键和 Super 基本归系统使用，所以在 macOS 以外很少该用 `cmd`。
 
 键可以是字母、数字或标点键，写作它在美式键盘上不按 Shift 时输入的字符（`k`、`1`、`,`、`/`、`[`；`?` 写作 `"shift+/"`，Shift+K 写作 `"shift+k"`），也可以是名称：`plus`（`=` / `+` 键，也可写 `=`）、`minus`（也可写 `-`）、`space`、`enter`（`return`）、`escape`（`esc`）、`tab`、`backspace`、`delete`（`del`）、`insert`、方向键 `up`、`down`、`left`、`right`（`arrowup` 等）、`home`、`end`、`pageup`、`pagedown`、`f1` 到 `f24`。大小写不影响：`"Mod+Shift+K"` 就是 `"mod+shift+k"`，大写字母表示同一个键，并不意味着 Shift（`"mod+K"` 就是 `"mod+k"`）。推荐的写法是全小写，本页示例都这样写。`"mod-k"` 和 `"mod++"` 会报错，错误信息给出正确的写法。`nsh/desktop` 的菜单快捷键使用同样的写法。
+
+PC 键盘上的菜单键没有自己的名称。绑定 `"shift+f10"` 就同时接收菜单键，因为这两个键都用来打开上下文菜单。macOS、Windows、Linux、iOS、Android 和 Web 都是如此，接在 Mac 或 iPad 上的 PC 键盘也一样。在浏览器里，按键被绑定接收后，浏览器自己的上下文菜单不会打开。
 
 快捷键适用于任何键盘布局：在西里尔或希腊字母布局下，`mod+k` 是美式布局中输入 K 的那个键，与菜单快捷键一致。
 

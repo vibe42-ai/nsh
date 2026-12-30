@@ -157,6 +157,25 @@ impl HostChannel {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A channel for another view of the same app: it starts with this one's
+    /// parameters and handlers, and the events sent to one never reach the
+    /// other. What is set on either afterwards is its own.
+    pub fn for_another_view(&self) -> Self {
+        let inner = self.lock();
+        Self {
+            inner: Arc::new(Mutex::new(Inner {
+                params: inner.params.clone(),
+                configured: inner.configured,
+                handlers: inner.handlers.clone(),
+                url_handler: inner.url_handler.clone(),
+                module_fakes: inner.module_fakes.clone(),
+                fake_handlers: inner.fake_handlers.clone(),
+                ..Inner::default()
+            })),
+            calls: Arc::default(),
+        }
+    }
+
     /// How many of the apps' calls a handler has and has not answered yet.
     /// A headless test driver waits for them before it ends a step: their
     /// answer comes from another thread, in real time.

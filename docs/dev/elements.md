@@ -622,7 +622,9 @@ misses the deadline is not waited for again until it catches up (`docs/dev/macos
   `KeyCommand` (the binding's id), so the main thread never waits for JS (`docs/dev/js-modules.md`, the macOS and
   Linux pages' "Keyboard"). A binding that passes its key through (`passThrough`, Rust's
   `KeyOptions::pass_through`; `KeyMatch::Notify`) is reported and the key goes on as if nothing were bound: Tab
-  still moves the focus, which is how `Select` and `Combobox` close an open list on Tab. iOS and Android match a hardware keyboard's keys: iOS in `pressesBegan:` of a focused
+  still moves the focus, which is how `Select` and `Combobox` close an open list on Tab. A PC keyboard's Menu key
+  has no name to bind: macOS, iOS, Linux, Windows, Android and the web match it as `shift+f10`, the same request
+  (`Keystroke::from_menu_key`). iOS and Android match a hardware keyboard's keys: iOS in `pressesBegan:` of a focused
   focusable view (before its raw keys), of its text inputs (before UIKit's text system) and of the root view
   (presses nothing inside handled), keys named by their HID usage (`Key::from_hid_usage`) and the character they
   type, a `repeat` binding firing on a timer of its own while the key is held (UIKit sends a held key's press once);

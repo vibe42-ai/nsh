@@ -101,6 +101,8 @@ public class NshView extends FrameLayout {
     private final TouchTracker touches;
     /** This window's shortcuts, raw keys, capture rules and Tab traversal. */
     private final KeyDispatch keys;
+    /** The drags this window takes. */
+    final FileDrops drops;
     private final ViewTreeObserver.OnTouchModeChangeListener keyboardFocus = inTouchMode -> {
         if (!inTouchMode) focusForKeyboard();
     };
@@ -222,7 +224,7 @@ public class NshView extends FrameLayout {
     private volatile String assetApk;
     /** Where the APK's own app keeps its assets ({@link #loadAssetBundle}), once it was loaded. */
     private volatile String appAssets;
-    /** The picture of the replaced app over the view ({@link #replaceApp}). */
+    /** The picture of the replaced app over the view ({@link #replaceApps}). */
     private android.graphics.drawable.Drawable cover;
     /** The replaced app's last batch was applied: the next one is the new app's. */
     private boolean coverEnds;
@@ -287,8 +289,9 @@ public class NshView extends FrameLayout {
         addView(root, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         touches = new TouchTracker(mounter, this);
         mounter.touchTrackers.add(touches);
-        // Files dragged in from other apps (`onFileDrop`).
-        setOnDragListener(new FileDrops(mounter, this));
+        // Files and text dragged in (`onFileDrop`, `onTextDrop`).
+        drops = new FileDrops(mounter, this);
+        setOnDragListener(drops);
         keys = new KeyDispatch(mounter, root, 1);
         setClipChildren(false);
         // Holds focus when no input does (see InputBox.blur).
@@ -801,12 +804,17 @@ public class NshView extends FrameLayout {
     private static final long ABANDONED_MS = 15_000;
 
     /**
-     * Called by the native side ({@code replace_app}, any thread): once the user is in the middle of nothing, the
-     * view shows a picture of itself, and the next app runs under it.
+     * Called by the native side ({@code replace_app}, any thread) with the views that run the app and each one's part
+     * of the replacement: once the user is in the middle of nothing in it, a view shows a picture of itself and its
+     * app stops under it; the next one starts there once every view's app stopped.
      */
-    void replaceApp(long replacement) {
+    static void replaceApps(Object[] views, long[] replacements) {
         long since = android.os.SystemClock.uptimeMillis();
-        toUi(() -> settle(since, replacement));
+        for (int i = 0; i < views.length; i++) {
+            NshView view = (NshView) views[i];
+            long replacement = replacements[i];
+            view.toUi(() -> view.settle(since, replacement));
+        }
     }
 
     private void settle(long since, long replacement) {

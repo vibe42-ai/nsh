@@ -2944,6 +2944,20 @@ impl App {
         step(&this, move |app| app.drop_files(&selector, uris)).await
     }
 
+    /// Drops `text` (and `html`, the same as HTML), dragged from another app
+    /// or view, on the middle of what `selector` names: it, or the nearest
+    /// view around it listening, hears `onTextDrop`. A text input there
+    /// keeps the text and rejects the step. Headless only.
+    pub async fn drop_text(
+        this: Instance<Self>,
+        selector: String,
+        text: String,
+        html: Option<String>,
+    ) -> Result<(), JsError> {
+        let html = html.unwrap_or_default();
+        step(&this, move |app| app.drop_text(&selector, &text, &html)).await
+    }
+
     /// Lifts the finger `dragAndHold` left down, where it is, at rest as a
     /// finger held still: the time the steps between let pass (a `wait`)
     /// passed for it, so its touch's `timestamp` comes that much after its

@@ -5094,11 +5094,15 @@ pub(crate) fn hit_target(root: &NshView, x: f32, y: f32) -> Option<HitTarget> {
     }
 }
 
-/// The closest file-drop listener under the pointer, within its modal root.
-pub(crate) fn file_drop_target(surface: &Surface, x: f32, y: f32) -> Option<NshView> {
+/// The closest listener to drops of `kind` (files or text) under the
+/// pointer, within its modal root. A text input keeps the text let go on it.
+pub(crate) fn drop_target(surface: &Surface, x: f32, y: f32, kind: EventKind) -> Option<NshView> {
     let mut view = pick(&event_root(surface), x, y)?.view;
     loop {
-        if view.state().events.contains(EventKind::FileDrop) {
+        if kind == EventKind::TextDrop && view.kind() == ViewKind::Input {
+            return None;
+        }
+        if view.state().events.contains(kind) {
             return Some(view);
         }
         if view.kind() == ViewKind::Modal || view.id() == ROOT_ID {

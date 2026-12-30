@@ -1,8 +1,9 @@
-//! GTK file-list drops, routed through the surface's existing hit testing.
+//! GTK file-list and text drops, routed through the surface's existing hit
+//! testing.
 use std::{cell::RefCell, rc::Rc, sync::Once};
 
 use gtk4::{self as gtk, gdk, glib, prelude::*};
-use nsh_core::{EventKind, EventPayload, FileContents, NodeId};
+use nsh_core::{EventKind, EventPayload, FileContents, NodeId, TextDrop};
 
 use crate::{input, surface::Surface, view::NshView};
 
@@ -92,13 +93,21 @@ fn is_file_url(url: &str) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
 }
 
+/// The drop controllers of one kind, each with the root view it is on.
+type Controllers = RefCell<Vec<(glib::WeakRef<NshView>, gtk::DropTarget)>>;
+
 #[derive(Default)]
 pub(crate) struct State {
     target: RefCell<Option<NshView>>,
     position: RefCell<Option<(glib::WeakRef<NshView>, f64, f64)>>,
     dropped: RefCell<Option<Dropped>>,
-    controllers: RefCell<Vec<(glib::WeakRef<NshView>, gtk::DropTarget)>>,
+    controllers: Controllers,
     destinations: RefCell<Destinations>,
+    /// The controllers that take text, and the views that listen to it:
+    /// apart from the files', as either kind may come and go while the
+    /// other stays.
+    text_controllers: Controllers,
+    text_destinations: RefCell<Destinations>,
     #[cfg(test)]
     sent: RefCell<Vec<(NodeId, EventKind, EventPayload)>>,
 }
@@ -171,22 +180,24 @@ impl Destinations {
 }
 
 pub(crate) fn events_changed(surface: &Rc<Surface>, view: &NshView) {
-    destination_changed(
-        surface,
-        view.id(),
-        view.state().events.contains(EventKind::FileDrop),
-    );
+    let events = view.state().events;
+    destination_changed(surface, view.id(), events.contains(EventKind::FileDrop));
+    text_destination_changed(surface, view.id(), events.contains(EventKind::TextDrop));
 }
 
 pub(crate) fn deleted(surface: &Rc<Surface>, id: NodeId) {
     destination_changed(surface, id, false);
+    text_destination_changed(surface, id, false);
 }
 
 fn destination_changed(surface: &Rc<Surface>, id: NodeId, enabled: bool) {
     let registration = surface.file_drop.destinations.borrow_mut().set(id, enabled);
     match registration {
         Some(true) => install(surface),
-        Some(false) => remove_controllers(surface),
+        Some(false) => {
+            clear(surface);
+            remove(&surface.file_drop.controllers);
+        }
         None => {}
     }
     if !enabled {
@@ -202,13 +213,34 @@ fn destination_changed(surface: &Rc<Surface>, id: NodeId, enabled: bool) {
     }
 }
 
-/// Attaches a file-drop controller to a window's root view when any view in the
-/// surface listens to `onFileDrop`.
-pub(crate) fn attach(surface: &Rc<Surface>, root: &NshView) {
-    if surface.file_drop.destinations.borrow().count() == 0 {
-        return;
+fn text_destination_changed(surface: &Rc<Surface>, id: NodeId, enabled: bool) {
+    let registration = surface
+        .file_drop
+        .text_destinations
+        .borrow_mut()
+        .set(id, enabled);
+    match registration {
+        Some(true) => {
+            attach_text_to(surface, &surface.root);
+            for (_, root) in crate::window::roots(surface) {
+                attach_text_to(surface, &root);
+            }
+        }
+        Some(false) => remove(&surface.file_drop.text_controllers),
+        None => {}
     }
-    attach_to(surface, root);
+}
+
+/// Attaches the drop controllers to a window's root view: for files when any
+/// view in the surface listens to `onFileDrop`, for text when any listens to
+/// `onTextDrop`.
+pub(crate) fn attach(surface: &Rc<Surface>, root: &NshView) {
+    if surface.file_drop.destinations.borrow().count() != 0 {
+        attach_to(surface, root);
+    }
+    if surface.file_drop.text_destinations.borrow().count() != 0 {
+        attach_text_to(surface, root);
+    }
 }
 
 fn install(surface: &Rc<Surface>) {
@@ -218,13 +250,89 @@ fn install(surface: &Rc<Surface>) {
     }
 }
 
-fn attach_to(surface: &Rc<Surface>, root: &NshView) {
-    let mut controllers = surface.file_drop.controllers.borrow_mut();
+/// Whether `root` has one of `controllers`; forgets those of closed windows.
+fn attached(
+    controllers: &mut Vec<(glib::WeakRef<NshView>, gtk::DropTarget)>,
+    root: &NshView,
+) -> bool {
     controllers.retain(|(r, _)| r.upgrade().is_some());
-    if controllers
+    controllers
         .iter()
         .any(|(r, _)| r.upgrade().as_ref() == Some(root))
-    {
+}
+
+/// Attaches the controller that takes text to a window's root view. It is
+/// not the files': that one hears a drag before the widgets under it
+/// (capture), where it would take strings from GTK's text inputs, which take
+/// the text dragged over them themselves. In the bubble phase only the
+/// drags they leave come here.
+fn attach_text_to(surface: &Rc<Surface>, root: &NshView) {
+    let mut controllers = surface.file_drop.text_controllers.borrow_mut();
+    if attached(&mut controllers, root) {
+        return;
+    }
+    let controller = gtk::DropTarget::new(
+        glib::Type::STRING,
+        gdk::DragAction::COPY | gdk::DragAction::MOVE,
+    );
+    controller.set_propagation_phase(gtk::PropagationPhase::Bubble);
+    controller.connect_accept(|controller, drop| {
+        drop.actions().intersects(controller.actions()) && offers_text(&drop.formats())
+    });
+    let weak_root = root.downgrade();
+    let hover = move |controller: &gtk::DropTarget, x: f64, y: f64| {
+        let accepts = weak_root
+            .upgrade()
+            .and_then(|root| input::drop_target_in(&root, x as f32, y as f32, EventKind::TextDrop))
+            .is_some();
+        action(accepts, offered(controller))
+    };
+    controller.connect_enter(hover.clone());
+    controller.connect_motion(hover);
+    let weak = Rc::downgrade(surface);
+    let weak_root = root.downgrade();
+    controller.connect_drop(move |_, value, x, y| {
+        let (Some(surface), Some(root)) = (weak.upgrade(), weak_root.upgrade()) else {
+            return false;
+        };
+        value
+            .get::<String>()
+            .is_ok_and(|text| drop_text_in(&surface, &root, x as f32, y as f32, text))
+    });
+    root.add_controller(controller.clone());
+    controllers.push((root.downgrade(), controller));
+}
+
+/// Whether a drag of `formats` is text: it offers a string, and neither
+/// files nor a web link, which `onFileDrop` takes.
+fn offers_text(formats: &gdk::ContentFormats) -> bool {
+    formats.contains_type(glib::Type::STRING)
+        && !formats.contains_type(gdk::FileList::static_type())
+        && !formats.contain_mime_type(MOZ_URL_MIME)
+}
+
+/// Text let go at `x`, `y` in `root`: whether a view there takes it. Empty
+/// text is no drop.
+fn drop_text_in(surface: &Surface, root: &NshView, x: f32, y: f32, text: String) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let Some(destination) = input::drop_target_in(root, x, y, EventKind::TextDrop) else {
+        return false;
+    };
+    let page_position = nsh_core::prelude::point(nsh_core::Points(x), nsh_core::Points(y));
+    emit(
+        surface,
+        destination.id(),
+        EventKind::TextDrop,
+        EventPayload::TextDrop(Box::new(TextDrop::new(text, String::new(), page_position))),
+    );
+    true
+}
+
+fn attach_to(surface: &Rc<Surface>, root: &NshView) {
+    let mut controllers = surface.file_drop.controllers.borrow_mut();
+    if attached(&mut controllers, root) {
         return;
     }
     register_moz_url();
@@ -291,7 +399,7 @@ fn attach_to(surface: &Rc<Surface>, root: &NshView) {
 /// list has neither local files nor web links; entry always carries items.
 fn update(surface: &Surface, root: &NshView, x: f64, y: f64) -> bool {
     *surface.file_drop.position.borrow_mut() = Some((root.downgrade(), x, y));
-    let target = input::file_drop_target_in(root, x as f32, y as f32);
+    let target = input::drop_target_in(root, x as f32, y as f32, EventKind::FileDrop);
     let (accepts, ready) = match surface.file_drop.dropped.borrow().as_ref() {
         None => (target.is_some(), false),
         Some(dropped) => {
@@ -415,19 +523,22 @@ fn clear(surface: &Surface) {
     set_target(surface, None);
 }
 
-fn remove_controllers(surface: &Surface) {
-    clear(surface);
-    for (root, controller) in surface.file_drop.controllers.borrow_mut().drain(..) {
+/// Takes `controllers` off their root views.
+fn remove(controllers: &Controllers) {
+    for (root, controller) in controllers.borrow_mut().drain(..) {
         if let Some(root) = root.upgrade() {
             root.remove_controller(&controller);
         }
     }
-    set_target(surface, None);
 }
 
 pub(crate) fn reset(surface: &Surface) {
-    remove_controllers(surface);
-    *surface.file_drop.destinations.borrow_mut() = Destinations::default();
+    let state = &surface.file_drop;
+    clear(surface);
+    remove(&state.controllers);
+    remove(&state.text_controllers);
+    *state.destinations.borrow_mut() = Destinations::default();
+    *state.text_destinations.borrow_mut() = Destinations::default();
 }
 
 #[cfg(any(feature = "dev", test))]
@@ -452,7 +563,7 @@ fn split_dropped(uris: Vec<String>) -> Result<Dropped, String> {
 }
 
 fn drop_in(surface: &Surface, root: &NshView, x: f32, y: f32, dropped: Dropped) -> bool {
-    let Some(destination) = input::file_drop_target_in(root, x, y) else {
+    let Some(destination) = input::drop_target_in(root, x, y, EventKind::FileDrop) else {
         clear(surface);
         return false;
     };
@@ -1162,6 +1273,127 @@ mod tests {
 
             reset(&surface);
             assert!(surface.file_drop.controllers.borrow().is_empty());
+        });
+    }
+
+    fn listen(view: &NshView, kind: EventKind, on: bool) {
+        view.state_mut().events.set(kind, on);
+    }
+
+    #[test]
+    fn text_listeners_come_and_go_apart_from_the_files() {
+        gtk_test::run(|| {
+            let surface = gtk_test::surface();
+            let window_root = NshView::new(2, nsh_core::ViewKind::View);
+            let counts = |surface: &Surface| {
+                let state = &surface.file_drop;
+                (
+                    state.controllers.borrow().len(),
+                    state.text_controllers.borrow().len(),
+                )
+            };
+
+            // A view that takes files already starts to take text.
+            listen(&surface.root, EventKind::FileDrop, true);
+            events_changed(&surface, &surface.root);
+            assert_eq!(counts(&surface), (1, 0));
+            listen(&surface.root, EventKind::TextDrop, true);
+            events_changed(&surface, &surface.root);
+            assert_eq!(counts(&surface), (1, 1));
+            let (_, controller) = surface.file_drop.text_controllers.borrow()[0].clone();
+            assert_eq!(
+                controller.propagation_phase(),
+                gtk::PropagationPhase::Bubble
+            );
+
+            // A window that opens later takes both.
+            attach(&surface, &window_root);
+            attach(&surface, &window_root);
+            assert_eq!(counts(&surface), (2, 2));
+
+            listen(&surface.root, EventKind::TextDrop, false);
+            events_changed(&surface, &surface.root);
+            assert_eq!(counts(&surface), (2, 0));
+            listen(&surface.root, EventKind::TextDrop, true);
+            events_changed(&surface, &surface.root);
+            listen(&surface.root, EventKind::FileDrop, false);
+            events_changed(&surface, &surface.root);
+            assert_eq!(counts(&surface), (0, 1));
+            deleted(&surface, surface.root.id());
+            assert_eq!(counts(&surface), (0, 0));
+
+            events_changed(&surface, &surface.root);
+            assert_eq!(counts(&surface), (0, 1));
+            reset(&surface);
+            assert_eq!(counts(&surface), (0, 0));
+            assert_eq!(surface.file_drop.text_destinations.borrow().count(), 0);
+        });
+    }
+
+    #[test]
+    fn only_a_drag_without_files_or_a_link_is_text() {
+        gtk_test::run(|| {
+            let text = |mimes: &[&str]| {
+                offers_text(&gdk::ContentFormats::new(mimes).union_deserialize_types())
+            };
+            assert!(text(&["text/plain;charset=utf-8", "text/html"]));
+            assert!(text(&["text/plain", "application/x-private"]));
+            assert!(!text(&["text/html"]));
+            assert!(!text(&["text/uri-list", "text/plain"]));
+            assert!(!text(&[MOZ_URL_MIME, "text/plain"]));
+            assert!(!text(&["image/png"]));
+        });
+    }
+
+    #[test]
+    fn text_goes_to_the_closest_listener_but_not_past_an_input() {
+        use nsh_core::{MountItem, ROOT_ID, ViewKind};
+
+        gtk_test::run(|| {
+            let surface = gtk_test::surface();
+            surface.root.state_mut().frame = gtk_test::frame(0.0, 0.0, 100.0, 100.0);
+            let create = |id, kind| MountItem::Create { id, kind };
+            let insert = |parent, child| MountItem::Insert {
+                parent,
+                child,
+                before: None,
+            };
+            let place = |id, y| MountItem::Frame {
+                id,
+                frame: gtk_test::frame(0.0, y, 100.0, 50.0),
+            };
+            gtk_test::apply(
+                &surface,
+                &[
+                    create(2, ViewKind::View),
+                    create(4, ViewKind::Input),
+                    insert(ROOT_ID, 2),
+                    insert(ROOT_ID, 4),
+                    place(2, 0.0),
+                    place(4, 50.0),
+                ],
+            );
+            listen(&surface.root, EventKind::TextDrop, true);
+            // Listens to files only: the view around it takes the text.
+            listen(&gtk_test::view(&surface, 2), EventKind::FileDrop, true);
+
+            let drop = |y, text: &str| drop_text_in(&surface, &surface.root, 10.0, y, text.into());
+            assert!(!drop(10.0, ""));
+            assert!(!drop(60.0, "for the input"));
+            assert!(surface.file_drop.sent.borrow().is_empty());
+            assert!(drop(10.0, "a\nb"));
+            assert_eq!(
+                surface.file_drop.sent.take(),
+                [(
+                    ROOT_ID,
+                    EventKind::TextDrop,
+                    EventPayload::TextDrop(Box::new(TextDrop::new(
+                        "a\nb".into(),
+                        String::new(),
+                        nsh_core::prelude::point(nsh_core::Points(10.0), nsh_core::Points(10.0)),
+                    ))),
+                )]
+            );
         });
     }
 }

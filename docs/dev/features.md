@@ -18,7 +18,7 @@ The large optional parts of a native runtime are Cargo features of the platform 
 | `updater` | `nsh/updater`'s checks, downloads and installs (nsh-updater) | On native platforms `checkForUpdate` and `checkForPackage` reject with `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`, naming the feature, when the app ships an `"updater"` configuration, and find none without one (as with the feature); downloads and installs reject |
 | `svg` | resvg, usvg, tiny-skia (SVG images) | `asset!`/`assets!` of an SVG file fails the build naming the feature; an SVG loaded at run time (URL, bytes) shows nothing and its load fails naming the feature |
 | `net` | ureq and rustls: `fetch` and remote images (Linux, Windows, TUI, GPUI; macOS, iOS and Android use the system's HTTP) | `fetch` rejects; `<Image>` shows files, assets and inline data only |
-| `sound` | GStreamer (Linux only: `nsh-platform-linux`, `nsh-linux-app`; the other platforms play sounds with the system's audio) | `Sound.load` rejects with `not-supported`, naming the feature; `AudioPlayer` and `Video` play as before, through GTK |
+| `sound` | GStreamer (Linux only: `nsh-platform-linux`, `nsh-linux-app`; the other platforms play sounds with the system's audio) | `Sound.load` rejects with `not-supported`, naming the feature; `AudioPlayer` and `Video` play as before, through GTK, and a `Video` only at 1× |
 | `webview` | WebKitGTK (Linux), WebView2 (Windows) | A web view fails at once, as on a platform that shows none |
 | `webp` | image-webp, the decoder of WebP images (Linux and Windows only: `nsh-platform-linux`, `nsh-linux-app`, `nsh-platform-windows`, `nsh-windows-app`; about 350 kB, saved whole only with `svg` off too, since resvg decodes the WebP images an SVG embeds with the same crate: on Linux about 270 kB with `svg` on) | Only the system reads a WebP, GDK on Linux and WIC on Windows: where it has a codec for it (webp-pixbuf-loader on Linux) an image shows and an animation shows its first frame; elsewhere its load fails naming the feature |
 | `media` | Media Foundation and XAudio2 (Windows only: `nsh-platform-windows`, `nsh-windows-app`) | A `Video` shows nothing and a warning naming the feature is logged once; `Sound.load` and `AudioPlayer` fail with `not-supported`, naming the feature |
@@ -47,7 +47,7 @@ What is kept:
 - `webview`: kept when the app may make a `WebView` (the bundle spells its tag, `webview`, or the app's Rust code
   spells `WebView` or `web_view`);
 - `sound` (Linux's GStreamer): kept when the bundle imports `Sound` from `nsh`, or the app's Rust code names
-  `load_sound`; GTK plays `AudioPlayer` and `Video` without it;
+  `load_sound`; GTK plays `AudioPlayer` and `Video` without it, a `Video` at another `rate` needs it;
 - `media` (Windows' Media Foundation and XAudio2): kept when the bundle imports `Sound`, `AudioPlayer` or `Video` from
   `nsh` or spells the tag `video` (the compiled `<Video>`), or the app's Rust code names `load_sound`, `audio_player` or
   `video` (whole names, so `Win32_SoundDevice` or an icon's `Icon::Video` keeps nothing);

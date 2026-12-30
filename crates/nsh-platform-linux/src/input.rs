@@ -4191,12 +4191,17 @@ fn touchpad_hold(surface: &Rc<Surface>, phase: gdk::TouchpadGesturePhase, x: f32
     true
 }
 
-/// The closest file-drop listener under `x`, `y` in `root`, within its modal root.
-pub(crate) fn file_drop_target_in(root: &NshView, x: f32, y: f32) -> Option<NshView> {
+/// The closest listener to the drop `kind` (of files or text) under `x`, `y`
+/// in `root`, within its modal root. Files let go on a text input are the
+/// destination's around it; text is the input's alone.
+pub(crate) fn drop_target_in(root: &NshView, x: f32, y: f32, kind: EventKind) -> Option<NshView> {
     let mut view = pick(root, x, y)?.view;
     loop {
-        if view.state().events.contains(EventKind::FileDrop) {
+        if view.state().events.contains(kind) {
             return Some(view);
+        }
+        if kind == EventKind::TextDrop && view.kind() == ViewKind::Input {
+            return None;
         }
         if view.kind() == ViewKind::Modal || view.id() == root.id() || view.id() == ROOT_ID {
             return None;

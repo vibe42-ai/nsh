@@ -50,8 +50,11 @@ final class Notifications {
     /** The group of silent notifications, which has no summary to alert. */
     private static final String SILENT_GROUP = "com.longbridge.nsh.silent";
 
-    /** The mounter that listens to presses, once the app does. UI thread. */
-    private static Mounter listener;
+    /**
+     * The mounters that listen to presses, once their apps do, the last one to at the end: it hears a press. UI
+     * thread.
+     */
+    private static final List<Mounter> listeners = new ArrayList<>();
     /** Presses before the app listens. UI thread. */
     private static final List<String> presses = new ArrayList<>();
     /** The count {@code setBadge} set. UI thread. */
@@ -96,7 +99,8 @@ final class Notifications {
                 return;
             }
             case 3: {
-                listener = mounter;
+                listeners.remove(mounter);
+                listeners.add(mounter);
                 List<String> waiting = new ArrayList<>(presses);
                 presses.clear();
                 for (String id : waiting) pressed(id);
@@ -124,7 +128,7 @@ final class Notifications {
 
     /** The mounter went: nothing is reported to it any more. UI thread. */
     static void forget(Mounter mounter) {
-        if (listener == mounter) listener = null;
+        listeners.remove(mounter);
     }
 
     /**
@@ -209,10 +213,11 @@ final class Notifications {
     private static native void nativeForeignPressed(String extras, String action, String data);
 
     private static void pressed(String id) {
-        if (listener == null) {
+        if (listeners.isEmpty()) {
             presses.add(id);
             return;
         }
+        Mounter listener = listeners.get(listeners.size() - 1);
         listener.eventMap(1, Native.NOTIFICATION, new String[] {"pressed"}, new Object[] {id});
     }
 

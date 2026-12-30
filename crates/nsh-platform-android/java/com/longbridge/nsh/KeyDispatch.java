@@ -232,7 +232,7 @@ final class KeyDispatch {
         int node = mounter.keyNode(focus, fallback);
         boolean editing = node == 0 || (focus instanceof Box && ((Box) focus).wantsTextInput());
         return Native.keyShortcut(mounter.handle(), e.getKeyCode(), e.getUnicodeChar(0),
-                e.getMetaState(), fallback, mounter.control(node), e.getRepeatCount() > 0,
+                e.getMetaState(), fallback, mounter.control(node), altGraph(e), e.getRepeatCount() > 0,
                 editing);
     }
 
@@ -400,7 +400,19 @@ final class KeyDispatch {
         boolean prevented = raw && mounter.keyCaptured(node, fallback, e);
         return Native.keyDown(mounter.handle(), code, unicode, text, meta, scan,
                 e.getEventTime(), e.getRepeatCount() > 0, editing, node, fallback,
-                mounter.control(node), prevented, raw);
+                mounter.control(node), altGraph(e), prevented, raw);
+    }
+
+    /**
+     * Whether the key types from its layout's AltGr level: right Alt is held without the left one, and types what the
+     * left one does not. A layout without that level gives both the same, and right Alt is Alt there.
+     */
+    static boolean altGraph(KeyEvent e) {
+        int meta = e.getMetaState() & ~(KeyEvent.META_CTRL_MASK | KeyEvent.META_META_MASK);
+        if ((meta & KeyEvent.META_ALT_RIGHT_ON) == 0 || (meta & KeyEvent.META_ALT_LEFT_ON) != 0) return false;
+        int typed = e.getUnicodeChar(meta);
+        int left = e.getUnicodeChar((meta & ~KeyEvent.META_ALT_RIGHT_ON) | KeyEvent.META_ALT_LEFT_ON);
+        return typed != 0 && typed != left;
     }
 
     /** The Menu key or Shift+F10 ({@code nsh_core::input::opens_context_menu}). */

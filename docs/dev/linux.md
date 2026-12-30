@@ -17,7 +17,7 @@ packages (`libgtk-4-dev` on Debian / Ubuntu, `gtk4` on Arch, `gtk4-devel` on Fed
 and, for QuickJS, clang. GStreamer needs no development package: sounds (`sound.rs`, the feature `sound`) load
 `libgstreamer-1.0.so.0` and `libgstapp-1.0.so.0` at run time (`gst.rs`), so an app starts without GStreamer and a
 sound's load then fails naming the library missing; without the feature `sound_off.rs` fails every load as
-`not-supported`. Running the sound tests needs GStreamer and its base plug-ins installed. Running the widget tests
+`not-supported`. A video at another speed than its own (`native/gst_player.rs`) loads them the same way. Running the sound tests needs GStreamer and its base plug-ins installed. Running the widget tests
 on a virtual display (`xvfb-run`) needs Xvfb (`xvfb` and `xauth` on Debian / Ubuntu, `xorg-server-xvfb` on Arch,
 `xorg-x11-server-Xvfb` on Fedora). Off Linux the crates are empty (like the other platform crates off their targets), so check them on
 Linux:
@@ -160,7 +160,7 @@ carries bubblewrap's reason, as when WebKitGTK is not installed.
 | Navigation | `navigation.rs` | The decisions shared with the other desktops (`nsh_core::navigation`: the screens a stack shows and the user popped, transitions' timing, easing and offsets, what going back acts on); pages are child views, only the top one (and the one below during a transition) child-visible; NSH draws no header: a page's `header` (the app's view) is a child of the page that the core places at its top, as wide as the page, with the content below it and kept above it (the system header's items of iOS and Android stay hidden); the opaque page backdrop follows the surface's `background` token and color scheme, composited over the libadwaita window color (also the fallback when unset). `contentBackground={false}` or an opaque page fill hides the backdrop; departing pages leave as a `gtk::WidgetPaintable` image; Escape (unless a text field has the focus: Escape leaves the field), Alt+Left, the Back key and the mouse's back button send `onBackPress` to the top page when the app listens and pop natively unless its `popOnBack` is false (a stack inside the newest dialog first, else that dialog gets the close attempt, `"cancel"`, and closes when `closeOnEscape`; without a dialog in the window, the app's back listeners hear it before the stacks, a window of the app's own naming itself in the root's `BackPress` (its root node) so that only the listeners added in it or outside every window hear it; when none takes it, the core sends `Command::Back` on that root and the platform goes back in that window, keeping no state of its own between the key and the command; a back nothing in the window took, no dialog, listener or stack, closes it when `closeOnEscape`) |
 | Dialogs (`Dialog`) | `navigation.rs` | Children of the root above the app's views, at the size of the surface, sliding up or fading in: transparent layers with no look of their own, showing only the app's popup and backdrop (`presentation` is ignored); the views under the newest dialog cannot take the focus (`can-focus` off), and the widget that had it when a dialog opened gets it back when it closes |
 | Alerts (`AlertDialog`) | `system.rs` | GTK widgets the root hosts over the app's views (not separate windows: they stay with an embedded surface and never block the main loop) No text field yet: an alert's `input` is left out and its answer has no `value`. |
-| Video | `native.rs` | `gtk::MediaFile` (GStreamer) in a `gtk::Picture`, or `gtk::Video` with `controls` |
+| Video | `native.rs`, `native/gst_player.rs` | `gtk::MediaFile` (GStreamer) in a `gtk::Picture`, or `gtk::Video` with `controls`; a `playbin3` of NSH's own once `rate` is not 1 (below) |
 | Web views | `native/web.rs` | `WebKitWebView` (WebKitGTK 6.0, feature `webview`) hosted in the node's view like a video (mapped only while the view has a size, and loading only once mapped and allocated, with scripts and reloads before that dropped: a web process started for a view of 0 × 0 sometimes begins a frame it never ends, and the page stays blank for good), so it stacks, clips, fades and transforms with NSH content (dialogs, alerts and later siblings draw over it; departing pages keep its last frame in their `WidgetPaintable`): no composition surfaces. iOS's bridge (`window.nsh.postMessage` through a script message handler), injected scripts as top-frame user scripts, `javaScriptEnabled` as `enable-javascript-markup`, `scrollable: false` as a user style sheet hiding the top document's overflow, `allowsBackForwardNavigationGestures`, user agent; the `webview` capability decided in `decide-policy` (for frames too: WebKitGTK does not tell them apart); responses it cannot show are refused, not downloaded; website data per app id in a `NetworkSession` (`$XDG_DATA_HOME/<app id>/webkit`, cache in `$XDG_CACHE_HOME`), which lives as long as one of the app's web views does, so an app without web views (one left running in the tray) doesn't keep WebKit's network process; session cookies end with it; an ephemeral session of its own for an `incognito` web view; the URL schemes the app serves (`url_scheme`) registered on the web context once each, as secure and CORS-enabled, and answered per web view (`native/web_scheme.rs`; answers from other threads queued on the main context, requests cancelled when the web view commits a new page or goes); the page's `prefers-color-scheme` follows GTK's settings, which follow the app. Pointer events GTK would send to a clipped-off part of a page are kept from it (`input.rs`); Escape a focused page does not use leaves it, Alt+Left / Alt+Right / Back / Forward and the mouse's side buttons move in the page's history first |
 | Native components | `native.rs` | `AppView::register_component(name, factory)`; a `NativeComponent`'s widget fills the node's view; `ComponentContext::emit` / `set_size` from any thread |
 | Accessibility | `access.rs` | `GtkAccessible` (AT-SPI): roles from `role` / text / press handlers / labelled images, labels, descriptions, values, states; `accessibilityElementsHidden` and `visibility: hidden` (as in a browser) hide the subtree (`AccessibleState::Hidden`); `testID` as the widget name; live regions emulated with `gtk_accessible_announce`; children in tree order, a scroll view's and a page list's (`ViewProps::screen_order`) as they are on screen (`NshView::reading_children`, through `GtkAccessible`'s first child and next sibling: the widgets keep their order, which is their paint order) |
@@ -198,6 +198,16 @@ arrives as its link (`links`) rather than as a file there. Removing the last des
 removes the controller; disabling or deleting the current target clears its drag state.
 The implementation lives in `file_drop.rs`.
 
+Views listening to `onTextDrop` install a second root `GtkDropTarget`, for strings, on
+every window (one that opens later too), counted apart from the files': either kind of
+listener comes and goes while the other stays. It is in the bubble phase, after the
+widgets under the pointer, so GTK's text inputs keep the text dragged over them; the
+capture-phase file controller would take it from them. It refuses a drag that also offers
+a `GdkFileList` or `text/x-moz-url`, prefers Copy and gives the string to the closest
+listener within its modal, never past a text input (its padding, a read-only one). Nothing
+is reported while the drag hovers, empty text is no drop, and `html` is empty: the
+controller reads the string only.
+
 ## Keyboard
 
 A key goes through the window's controllers in GTK's order: capture from the window down to the focus widget, then
@@ -207,9 +217,11 @@ bubble back up. What NSH adds:
   role and `Application.quit()` do: the windows close, then the application's run ends; while the app listens to
   `quitRequest`, Ctrl+Q and the `quit` role report a quit request to it instead (`chrome::ask_quit`); `Application.restart()` takes
   the same path, then `run_app` starts the program again once the process has exited, `nsh_core::restart`; a development host, feature `dev`, only quits), Ctrl+W closes the
-  window (GtkWindow's `window.close`, a bubble-phase shortcut of the window rather than an application accelerator,
-  which would run before everything: the app may bind Ctrl+W), F11 toggles full screen, as GNOME apps do; the dev host's Ctrl+R (`dev.rs`) is a
-  global-scope `gtk::ShortcutController`. Application accelerators and shortcut triggers also match the key of the
+  window (GtkWindow's `window.close`), F11 toggles full screen, as GNOME apps do. Each is a bubble-phase shortcut of
+  the window (`window.rs`: `quit_shortcut`, `close_shortcut`, `fullscreen_action`) rather than an application
+  accelerator, which would run before everything: the app may bind Ctrl+W, and a focused view that takes every key
+  (`captureKeys="all"`, a native component showing a remote screen) may take all three. The dev host's Ctrl+R (`dev.rs`) is a
+  global-scope `gtk::ShortcutController`. Shortcut triggers also match the key of the
   layout's Latin group, so they work under Cyrillic or Greek layouts.
 - **In a field** (`text_input.rs`), GTK's own bindings edit: Ctrl+arrows, Ctrl+Backspace / Delete, Home / End and their
   Shift variants, Ctrl+A / X / C / V, Ctrl+Z / Ctrl+Shift+Z (a secure field refuses cut and copy; `maxLength`
@@ -236,7 +248,8 @@ bubble back up. What NSH adds:
   controllers (in the bubble phase a field would take Ctrl+A or Ctrl+Return first); one `gtk::Shortcut` per binding
   (newest first, a `<Control><Shift>p` trigger, which GTK also matches on the Latin group's keys; a shifted key other
   than a letter is named by the keyval Shift types on the display's layout, `shift+/` as `<Shift>question`, since
-  GTK compares the event's keyval); its action fires only where the binding may (the
+  GTK compares the event's keyval; a binding of `shift+f10` has the triggers `Menu` and `<Shift>Menu` too, as the Menu
+  key is matched as that keystroke, `Keystroke::from_menu_key`); its action fires only where the binding may (the
   focus in another surface: never; in a text widget or hosted widget: only bindings `in_text`), reports the root's
   `KeyCommand` and stops the key, else lets GTK go on. The window key path dispatches application-menu shortcuts
   (`chrome.rs`) after app bindings and a custom view's capture decision, before native defaults. Exact layout
@@ -443,7 +456,14 @@ memory (~28 MB for the Rust app) at a much higher CPU cost for animated content.
   functions every page needs: a WebKitGTK without it refuses such a page. A page it lets through loads twice, so
   `onLoadStart` comes twice (a form's `POST` comes back as a `GET`). Without the
   feature a `WebView` shows a neutral placeholder and ignores its commands.
-- **Video**: GTK streams have no playback rate, so `rate` is ignored (warned once); a looping video never ends, so
+- **Video**: GTK streams have no playback rate. The first `rate` other than 1 hands the video, at its place and
+  playing or paused as it was, to a `RatePlayer` (`native/gst_player.rs`, feature `sound`): a `playbin3` whose sound
+  goes through `scaletempo` (the pitch stays) and whose picture `gtk4paintablesink` draws, inside a `glsinkbin` where
+  it draws GL textures; `fakevideosink` for a file without a picture. A rate and a seek are one accurate, flushing
+  `gst_element_seek`; while one is under way only the last asked after it is kept. GTK's stream stays on screen,
+  paused, until the new player's first frame, and that source is the new player's from then on, back at 1 too. A video
+  with `controls` keeps GTK's stream, whose controls take no other; there, and with one of the elements or the feature
+  missing, it plays at 1× (warned once). A looping video never ends, so
   `onEnd` only comes for videos that do not loop. Which formats play depends on the installed GStreamer plugins.
   Freeing a stream on Wayland under GTK before 4.24.2 would terminate GTK's own EGL display and stop the window
   drawing, so there a closed video's stream stays paused until the process exits (`closing_ends_gtk_egl`).

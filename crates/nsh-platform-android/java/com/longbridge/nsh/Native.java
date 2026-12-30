@@ -299,12 +299,12 @@ final class Native {
     static native void packageFree(long pkg);
 
     /**
-     * Runs the app {@link NshView#replaceApp} was asked for in place of the running one, taking {@code replacement}.
-     * UI thread.
+     * Stops the running app for the one {@link NshView#replaceApps} was asked for, which starts in every view once
+     * all have stopped, taking {@code replacement}, the view's part. UI thread.
      */
     static native void replaceNow(long handle, long replacement);
 
-    /** Gives up a replacement of {@link NshView#replaceApp} whose view is gone. */
+    /** Gives up the part of a replacement of {@link NshView#replaceApps} whose view is gone. UI thread. */
     static native void replaceDrop(long replacement);
 
     /**
@@ -403,12 +403,13 @@ final class Native {
      * the focused node ({@code ROOT_ID} when {@code NshView} holds the focus, a modal's id in its
      * dialog, `0` for a native child that owns its keys); {@code windowId}: that window's root node
      * for `nsh/keymap` bindings; {@code control}: the focused node takes presses (`Keymap::find_at`);
+     * {@code altGraph}: the key types from the layout's AltGr level ({@link KeyDispatch#altGraph});
      * {@code defaultPrevented}: a mounted rule captures this transition; {@code raw}: the focused
      * view or an ancestor hears raw keys. No capture rule or listener builds no raw event.
      */
     static native boolean keyDown(long handle, int keyCode, int unicode, int text, int meta, int scanCode,
             long time, boolean repeat, boolean editing, int focusedId, int windowId, boolean control,
-            boolean defaultPrevented, boolean raw);
+            boolean altGraph, boolean defaultPrevented, boolean raw);
 
     /**
      * A hardware key went up: whether its release is consumed (the app's shortcuts held it, or a
@@ -426,7 +427,7 @@ final class Native {
      * event is reported here; a key the shortcuts leave goes on to {@link #keyDown}.
      */
     static native boolean keyShortcut(long handle, int keyCode, int unicode, int meta, int windowId,
-            boolean control, boolean repeat, boolean editing);
+            boolean control, boolean altGraph, boolean repeat, boolean editing);
 
     /** The window lost the focus or the app went away: no held key has a release any more. */
     static native void keyReset(long handle);
@@ -521,10 +522,10 @@ final class Native {
 
     /**
      * A file drag for node {@code id}: {@link #FILE_DRAG_ENTER} with the files offered (none yet on Android, which
-     * opens a drag's data only at the drop) or {@link #FILE_DROP} with the dropped files' app-owned copies, as
-     * {@code file:} URLs; a drop's point ({@code x}, {@code y}) in the surface's points.
+     * opens a drag's data only at the drop; {@code uncounted}: it has some, whose number is not known before) or {@link #FILE_DROP} with the dropped files' app-owned copies, as
+     * {@code file:} URLs, and the web links dropped; a drop's point ({@code x}, {@code y}) in the surface's points.
      */
-    static native void fileDrop(long handle, int id, int kind, String[] uris, float x, float y);
+    static native void fileDrop(long handle, int id, int kind, String[] uris, boolean uncounted, float x, float y);
 
     /**
      * {@link #CANVAS_IMAGE} on the root: the answer to `OffscreenCanvas` render {@code request}, the encoded image

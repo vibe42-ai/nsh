@@ -25,11 +25,12 @@ use nsh_core::{
     },
 };
 use nsh_engine::EngineControl;
-use objc2::MainThreadMarker;
-use objc2_ui_kit::UIView;
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_foundation::NSSet;
+use objc2_ui_kit::{UIPress, UIView};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::native_view::NshView;
+use crate::{native_view::NshView, target::EventTarget};
 
 /// A native component made by a registered factory.
 pub trait NativeComponent {
@@ -128,6 +129,46 @@ impl ComponentContext {
     /// back.
     pub fn focus_previous(&self) {
         self.focus_beside(true);
+    }
+
+    /// Whether the app's shortcuts (`nsh`'s `keymap`) take the hardware keys
+    /// `presses` begins on the component's own first responder
+    /// (`pressesBegan:withEvent:`). UIKit gives a key to the first responder
+    /// before the surface hears it, so a component that takes the keyboard
+    /// asks before it uses one, and hands the key's release to
+    /// [`Self::shortcut_ended`] when this took it. A binding that lets the
+    /// key through is reported, and this returns false. It counts as a
+    /// focused text input (`when`); a component that composes text asks
+    /// nothing meanwhile, the keys are the input method's. On the main thread
+    /// only: false elsewhere.
+    pub fn shortcut_began(&self, presses: &NSSet<UIPress>) -> bool {
+        self.target()
+            .is_some_and(|target| crate::keymap::component_began(&target, presses))
+    }
+
+    /// The keys `presses` ends or cancels, which [`Self::shortcut_began`]
+    /// took, are released: a binding that repeats stops. Whether they were
+    /// the shortcuts'. On the main thread only: false elsewhere.
+    pub fn shortcut_ended(&self, presses: &NSSet<UIPress>) -> bool {
+        self.target()
+            .is_some_and(|target| crate::keymap::ended(&target, presses))
+    }
+
+    /// Whether `presses` holds a keystroke the system keeps for itself
+    /// ([`Keystroke::reserved`]: quitting, hiding or minimizing the app), which
+    /// no binding takes: a component that sends every key elsewhere leaves it
+    /// to UIKit by asking. On the main thread only: false elsewhere.
+    ///
+    /// [`Keystroke::reserved`]: nsh_core::keymap::Keystroke::reserved
+    pub fn reserved_key(&self, presses: &NSSet<UIPress>) -> bool {
+        MainThreadMarker::new().is_some_and(|mtm| crate::keymap::reserved(presses, mtm))
+    }
+
+    /// The surface's target, while the component's view is mounted; `None` off
+    /// the main thread.
+    fn target(&self) -> Option<Retained<EventTarget>> {
+        let mtm = MainThreadMarker::new()?;
+        self.container.get(mtm).load()?.keyboard_target()
     }
 
     /// On the main queue's next turn: the component may call from any

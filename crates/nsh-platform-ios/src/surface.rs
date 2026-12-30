@@ -81,7 +81,9 @@ impl MountSink for MainThreadSink {
             let mtm = MainThreadMarker::new().expect("main queue runs on the main thread");
             if let Some(mounter) = mounter.get(mtm).borrow_mut().as_mut() {
                 mounter.apply(batch);
-                crate::replace::uncover();
+                if let Some(root) = mounter.ui_view(nsh_core::ROOT_ID) {
+                    crate::replace::uncover(&root);
+                }
             }
         });
     }
@@ -1005,9 +1007,14 @@ impl RootView {
                     || name.isEqualToString(UIKeyboardDidShowNotification),
             )
         };
-        if completed && self.ivars().keyboard.get().0 == Keyboard::Hidden {
+        // The keyboard of another of the app's windows covers nothing here;
+        // one this window had went there.
+        let elsewhere = self.keyboard_is_elsewhere();
+        let hidden = self.ivars().keyboard.get().0 == Keyboard::Hidden;
+        if (completed || elsewhere) && hidden {
             return;
         }
+        let (hiding, showing) = (hiding || elsewhere, showing && !elsewhere);
 
         let start = objc2_quartz_core::CACurrentMediaTime();
         let info = note.userInfo();
@@ -1112,6 +1119,16 @@ impl RootView {
                 start,
             },
         );
+    }
+
+    /// Whether the keyboard is another window's: this one is not the key
+    /// window, and nothing in it but the surface's root has the focus.
+    fn keyboard_is_elsewhere(&self) -> bool {
+        self.window().is_some_and(|window| {
+            !window.isKeyWindow()
+                && crate::keyboard::first_responder(&window)
+                    .is_none_or(|view| crate::keyboard::is_root_focus(&view))
+        })
     }
 
     /// Reads the docked keyboard from UIKit's layout guide from now on.

@@ -167,7 +167,8 @@ The app host is not a user window. It owns:
 - the application menu on macOS (the system menu bar) and the default
   application menu on Windows and Linux;
 - the window registry and focus;
-- tray, global shortcuts, single-instance and file-open routing.
+- tray, global shortcuts, single-instance and file-open routing (a host with launches of its own takes them first:
+  `nsh_core::single_instance::set_launch_filter`).
 
 On Windows the host's dispatcher is a message-only window (`HWND_MESSAGE`)
 and the engine surface is a hidden top-level window; on Linux the host is the
@@ -331,7 +332,9 @@ adds what a reload does not need:
 - **The old picture.** macOS and Linux put a bitmap of the content over the new root, iOS and Android over the window or
   view; Windows keeps the swap chain, which goes on showing its last frame, and paints nothing before the first frame.
   What is not in the app's own rendering (a web view, a video) may be missing from it.
-- **When.** It waits for an IME composition, a press or a gesture to end, 3 s at most.
+- **When.** It waits for an IME composition, a press or a gesture to end, 3 s at most, in every window of the app.
+- **Several engines** (iOS, Android). Each window gets its own picture; the next app starts in all of them once the old
+  one has stopped in every one, with `on_start` called once between. A view that goes meanwhile counts as stopped.
 - **`on_start`** runs between the engines, so a host can switch what native modules hold for the app (its channels, the
   version they report) with no call of the old code after it and none of the new before.
 - **Failure.** The next bundle's `trial` is told; the host calls `replace_app` again. The windows no one took over yet
@@ -341,6 +344,30 @@ adds what a reload does not need:
 - **Development.** A host that talks to a dev server itself (`nsh_dev::DevClient`), in a build without the `dev`
   feature, loads each bundle with `replace_app` and its assets from `AssetBase::Http`. On macOS `patch_app` applies the
   server's hot updates between them, keeping the app's state; the other platforms replace the app on every build.
+
+### Windows on phones and tablets: one engine each
+
+The desktops show every `<Window>` of one engine. On iOS and Android a window of the app is a surface of its own with
+an engine of its own: another scene on an iPad, another activity with an `NshView` on Android. Nothing in JS is shared
+between them; the windows share the process, so what native modules hold, and the storage of the app
+(`FileStorage::open` gives one instance per path).
+
+- **iOS** (`app.rs`, `windows.rs`). `run_app` keeps a list of windows, each with its scene session, key, `UIWindow` and
+  `AppView`. A connecting session whose `persistentIdentifier` is known gets its window back as it was (the system had
+  taken the scene for its memory); where `UIApplication.supportsMultipleScenes` is false the one window goes to any
+  session, as before. Otherwise a window is made: its key is the session's `userInfo["nsh.window"]`, else that of the
+  user activity it was opened with (`nsh.window`, to be listed in `NSUserActivityTypes`), else a new UUID, and it is
+  written back to `userInfo`, which the system keeps across launches. The app reads it as `host.params.window`. What a
+  further window runs is `AppOptions::next_window`'s answer; its `HostChannel` is the first one's `for_another_view`, as
+  a channel serves one engine. `application:didDiscardSceneSessions:` stops the app of a window closed for good and
+  tells `AppOptions::window_closed`. Links go to the window whose scene got them. The status bar and the orientations
+  belong to the window (`system::ScreenState`, held by its `RootController`); the appearance is the process's. A
+  keyboard is another window's, and ignored, while this window is not the key window and nothing in it but the root
+  is the first responder.
+- **Android**. The host makes the activities and their `NshView`s and passes each its parameters (`setParams`).
+  `running_apps()` counts the views that run the APK's own app, so `set_launch`'s closure can tell the launch from a
+  further window.
+- **Notifications**. The engines that listen to presses are a list; the last one to that still runs hears a press.
 
 ## Window registry and focus
 
@@ -459,7 +486,7 @@ namespace, and objects owned by windows or by the application.
 | Area | macOS | Windows | Linux | Headless | iOS/Android/Web |
 |---|---|---|---|---|---|
 | App host | NSApplication delegate | message-only dispatcher + hidden surface | GtkApplication | engine + window model | app host |
-| Visible windows | NSWindows | HWNDs | GtkWindows | model windows | the app surface; `<Window>` renders its content |
+| Visible windows | NSWindows | HWNDs | GtkWindows | model windows | the app surface, one engine per window (below); `<Window>` renders its content |
 | Closing a normal window | removes that window | destroys that HWND | destroys that GtkWindow | removes that window | n/a |
 | Last window | app stays (default) | quits (default) | quits (default) | policy is testable | app lifecycle |
 | Application menu | system menu bar | host only, not shown | host only, not shown | model | none |

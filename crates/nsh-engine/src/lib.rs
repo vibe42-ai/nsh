@@ -2517,6 +2517,17 @@ impl EngineControl {
         self.enqueue_event(id, event, payload, None);
     }
 
+    /// [`Self::dispatch_event`], telling whether the engine still runs: once
+    /// it stopped, nothing takes the event and this is false.
+    pub fn deliver_event(&self, id: NodeId, event: EventKind, payload: EventPayload) -> bool {
+        self.enqueue_event(id, event, payload, None)
+    }
+
+    /// Whether `other` is a handle of the same engine.
+    pub fn same_engine(&self, other: &EngineControl) -> bool {
+        self.tx.same_channel(&other.tx)
+    }
+
     /// Deliver the tray hook as a menu event, then let the platform show
     /// the menu on the main thread after this turn's mount batch.
     #[doc(hidden)]
@@ -2541,14 +2552,16 @@ impl EngineControl {
         event: EventKind,
         payload: EventPayload,
         lifetime: Option<Arc<MenuLifetime>>,
-    ) {
+    ) -> bool {
         // A download's stop acknowledgement is recorded with the cleanup
         // sink before it is queued: the engine may stop after the send but
         // before it consumes the event, and that fact must not be lost.
         // While the core lives the sink only records (the core publishes);
         // once the core is gone the sink cleans.
         self.downloads.dispatch(id, event, &payload);
-        let _ = self.tx.send(Message::Event(id, event, payload, lifetime));
+        self.tx
+            .send(Message::Event(id, event, payload, lifetime))
+            .is_ok()
     }
 
     /// Reports the content offset of a scroll view or list, and how many

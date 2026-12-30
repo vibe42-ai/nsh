@@ -186,7 +186,9 @@ go elsewhere under these rules rather than into them.
   `Promise` getters beside it. `addEventListener` is only the DOM's, on the web globals.
 - **Addresses**: what shows a resource takes it as `src` (`Image`, `Video`, `WebView`, `TextViewImage.src`, as HTML's
   `img`, `video` and `iframe`), any other address is a `url` (`ImageAsset.url`, `WebViewNavigation.url`); never
-  `source` or `{ uri }` wrappers. `onFileDrop({ uris })` keeps its name (decided by the user, 2026-10-21). Inline content has its own prop (`html`,
+  `source` or `{ uri }` wrappers. `onFileDrop({ uris })` keeps its name (decided by the user, 2026-10-21).
+  Text dragged in is an event of its own, `onTextDrop({ text, html, pagePosition })`, rather than a field of
+  `onFileDrop`: a view that listens for files goes on refusing text. Inline content has its own prop (`html`,
   with `baseUrl`, as `srcdoc`).
 - **File dialogs**: native local-path dialogs live on `nsh/desktop` as `FileDialog` (Rust `nsh_core::prelude::file_dialog()` /
   `FileDialog`), modeled on `rfd::AsyncFileDialog` and GTK 4's `GtkFileDialog`: `openFile`, `openFiles`, `openFolder`,

@@ -2,7 +2,7 @@
 // platform reports of a finger, the mouse, dragged files and assistive
 // technologies: press in and out, the mouse coming over, moving (with a
 // button down too) and leaving, file drags entering, leaving and dropping
-// (with the web links a browser drags),
+// (with the web links a browser drags), text dropped,
 // accessibility actions, and the keyboard focus reaching and leaving a
 // view that takes presses. Each handler shows what it gets as text. Its
 // script checks each.
@@ -46,12 +46,13 @@ function App() {
         testID="drop"
         style={{ height: 40 }}
         onFileDragEnter={(e) =>
-          drop.set(`enter ${e.uris.length}: ${e.uris.join(" ")} [${e.mimeTypes.join(" ")}]${linked(e.links)}`)
+          drop.set(`enter ${e.fileCount}: ${e.uris.join(" ")} [${e.mimeTypes.join(" ")}]${linked(e.links)}`)
         }
         onFileDragLeave={() => drop.set(drop() + " leave")}
         onFileDrop={(e) =>
           drop.set(`dropped ${e.uris.length}: ${e.uris.join(" ")} [${e.mimeTypes.join(" ")}]${linked(e.links)}`)
         }
+        onTextDrop={(e) => drop.set(`text ${e.text} html ${e.html}`)}
       />
       <Text>Drop: {drop()}</Text>
       <View

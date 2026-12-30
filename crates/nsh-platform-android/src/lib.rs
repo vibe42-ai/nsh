@@ -71,7 +71,7 @@ pub use nsh_engine::{
     Locale,
 };
 pub use presenting::{native_view, presenting_activity};
-pub use replace::{replace_app, set_launch};
+pub use replace::{replace_app, running_apps, set_launch};
 pub use view::{AppView, SurfaceOptions};
 
 /// The UI sets apps import ([`set_ui_sets`]; by default `nsh/base`).

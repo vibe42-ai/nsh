@@ -118,7 +118,7 @@ define_class!(
         }
 
         // UIDropInteractionDelegate, for the views that listen to
-        // `onFileDrop` or take text drops ([`crate::file_drop`]).
+        // `onFileDrop` or `onTextDrop` ([`crate::file_drop`]).
 
         #[unsafe(method(dropInteraction:canHandleSession:))]
         fn drop_can_handle(&self, interaction: &AnyObject, session: &AnyObject) -> bool {
@@ -133,7 +133,8 @@ define_class!(
                 && view.file_drag_entered(session)
             {
                 let id = view.id();
-                self.with_mounter(move |m| m.file_drag(id, true));
+                let mime_types = crate::file_drop::mime_types(session);
+                self.with_mounter(move |m| m.file_drag_entered(id, mime_types));
             }
         }
 
@@ -184,8 +185,10 @@ define_class!(
             match offer {
                 Some(crate::file_drop::Offer::Files) => {
                     let pending = view.commit_file_drop(session);
-                    crate::file_drop::read(session, move |uris| {
-                        on_main(Box::new(move |m| m.files_dropped(id, pending, in_window, uris)));
+                    crate::file_drop::read(session, move |uris, links| {
+                        on_main(Box::new(move |m| {
+                            m.files_dropped(id, pending, in_window, uris, links);
+                        }));
                     });
                 }
                 Some(crate::file_drop::Offer::Text) => {
@@ -1239,7 +1242,7 @@ impl EventTarget {
     fn file_drag_left(&self, view: &crate::native_view::NshView, session: &AnyObject) {
         if view.take_file_drag(session).is_some() {
             let id = view.id();
-            self.with_mounter(move |m| m.file_drag(id, false));
+            self.with_mounter(move |m| m.file_drag_left(id));
         }
     }
 

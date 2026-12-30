@@ -304,8 +304,7 @@ fn content(rv: Rv) -> impl IntoElement {
             _ => {}
         }
     })
-    // Text dragged in from another app or view goes in where it is let go
-    // (backends that deliver text drops: iOS).
+    // Text dragged in from another app or view goes in where it is let go.
     .on(EventKind::TextDrop, move |p: &EventPayload| {
         if let EventPayload::TextDrop(drop) = p {
             dropped.drop_text(&drop.text, &drop.html, drop.page_position);
