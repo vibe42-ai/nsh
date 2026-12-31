@@ -362,6 +362,9 @@ pub(crate) struct Input {
     /// down on, with the buttons held: they get those pointers until
     /// released.
     raw: RefCell<Vec<(Key, Item, u8)>>,
+    /// Those presses as the views around the items hear them
+    /// ([`raw_touch`]).
+    raw_touches: RefCell<Vec<Pointer>>,
     /// Native gesture values by view.
     gestures: RefCell<FxHashMap<NodeId, (NshView, GestureValues)>>,
     /// The JS responder blocks native scrolling and pans.
@@ -715,6 +718,7 @@ pub(crate) fn reset(surface: &Surface) {
     input.hover_item.borrow_mut().take();
     input.hover_item_key.set(Key::Mouse);
     input.raw.borrow_mut().clear();
+    input.raw_touches.borrow_mut().clear();
     input.gestures.borrow_mut().clear();
     input.js_block.set(false);
     input.last.set(None);
@@ -1902,6 +1906,7 @@ fn raw_pointer(surface: &Rc<Surface>, key: Key, event: &PointerEvent) -> bool {
     if !offer && event.kind == PointerKind::Down {
         notify_press();
     }
+    raw_touch(surface, key, view, event);
     let (lx, ly) = local(view, x, y);
     let handled = native.item.pointer(&ItemPointer {
         kind: event.kind,
@@ -1933,6 +1938,89 @@ fn raw_pointer(surface: &Rc<Surface>, key: Key, event: &PointerEvent) -> bool {
         raw.push((key, item, held));
     }
     true
+}
+
+/// Reports the pointer a raw item takes to the views around it that listen
+/// to touches. The item handles the pointer itself, so nothing here presses,
+/// pans or scrolls: the listeners only observe it, as they do a press on any
+/// other view. The mouse's and a pen's other buttons are no touch.
+fn raw_touch(surface: &Surface, key: Key, view: &NshView, event: &PointerEvent) {
+    let input = &surface.input;
+    let (x, y) = (event.x, event.y);
+    let time = event.time * 1000.0;
+    let held = {
+        let mut touches = input.raw_touches.borrow_mut();
+        let at = touches.iter().position(|p| p.key == key);
+        at.map(|i| touches.swap_remove(i))
+    };
+    if event.kind == PointerKind::Down && event.button == 0 {
+        // A release we never saw (the window lost the capture).
+        if let Some(stale) = held {
+            report(surface, TouchPhase::Cancel, &stale, None);
+        }
+        let path: Vec<NodeId> = chain(view)
+            .iter()
+            .map(|v| v.state())
+            .filter(|s| s.events.contains(EventKind::Touch))
+            .map(|s| s.id)
+            .collect();
+        if path.is_empty() {
+            return;
+        }
+        if input.pointers.borrow().is_empty() && input.raw_touches.borrow().is_empty() {
+            input.js_block.set(false);
+        }
+        let id = input.next_id.get();
+        input.next_id.set(id.wrapping_add(1));
+        let p = Pointer {
+            key,
+            id,
+            button: event.button,
+            touch: key != Key::Mouse,
+            x,
+            y,
+            start: (x, y),
+            start_time: time,
+            time,
+            velocity: VelocityTracker::default(),
+            target: view.clone(),
+            path,
+            reporting: true,
+            press: None,
+            item: None,
+            modifiers: event.modifiers,
+            candidates: Vec::new(),
+            gate: None,
+            pinch: None,
+            pressed: Vec::new(),
+            mode: Mode::Idle,
+            moved: false,
+        };
+        report(surface, TouchPhase::Start, &p, None);
+        input.raw_touches.borrow_mut().push(p);
+        return;
+    }
+    let Some(mut p) = held else {
+        return;
+    };
+    let phase = match event.kind {
+        PointerKind::Move if (p.x, p.y) != (x, y) => TouchPhase::Move,
+        PointerKind::Up if event.button == 0 => TouchPhase::End,
+        PointerKind::Cancel | PointerKind::Leave => TouchPhase::Cancel,
+        _ => {
+            input.raw_touches.borrow_mut().push(p);
+            return;
+        }
+    };
+    p.time = time;
+    // Where a cancel happens means nothing: it stays where it last was.
+    if phase != TouchPhase::Cancel {
+        (p.x, p.y) = (x, y);
+    }
+    report(surface, phase, &p, None);
+    if phase == TouchPhase::Move {
+        input.raw_touches.borrow_mut().push(p);
+    }
 }
 
 /// True when a press at `(x, y)` (root coordinates) goes to a raw item (a
@@ -2996,8 +3084,10 @@ fn finish(surface: &Rc<Surface>, mut p: Pointer, cancelled: bool) {
 fn report(surface: &Surface, phase: TouchPhase, changed: &Pointer, activated: Option<NodeId>) {
     let points = {
         let pointers = surface.input.pointers.borrow();
+        let raw_touches = surface.input.raw_touches.borrow();
         pointers
             .iter()
+            .chain(raw_touches.iter())
             .chain(std::iter::once(changed))
             .filter(|p| p.reporting)
             .map(|p| {
@@ -10626,6 +10716,128 @@ mod tests {
         let _ = summary();
         removed(&surface, &host);
         assert_eq!(summary(), vec![(PointerKind::Cancel, 0, 44, true, false)]);
+
+        reset(&surface);
+    }
+
+    /// A web view handles its own pointers, and the views around it still
+    /// observe them as touches.
+    #[test]
+    fn raw_item_reports_its_pointers_as_touches_to_the_views_around_it() {
+        let surface = Surface::new(Default::default());
+        surface.root.state_mut().frame = rect(0.0, 0.0, 200.0, 200.0);
+        let around = view(
+            &surface.root,
+            2,
+            ViewKind::View,
+            rect(0.0, 0.0, 100.0, 100.0),
+        );
+        let host = view(&around, 3, ViewKind::View, rect(10.0, 10.0, 80.0, 80.0));
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let item: Rc<dyn Hosted> = Rc::new(PointerMetaItem {
+            raw: true,
+            events: log.clone(),
+        });
+        host.set_native(&item, rect(0.0, 0.0, 80.0, 80.0));
+        surface.record_events();
+
+        let send = |kind, x, y, button, buttons, pointer_id, touch| {
+            pointer(
+                &surface,
+                PointerEvent {
+                    kind,
+                    x,
+                    y,
+                    button,
+                    buttons,
+                    pointer: pointer_id,
+                    touch,
+                    pen: false,
+                    time: 1.0,
+                    modifiers: Modifiers::default(),
+                    clicks: 1,
+                },
+            );
+        };
+        let touches = || -> Vec<(TouchPhase, Vec<NodeId>, NodeId, (f32, f32), usize)> {
+            surface
+                .take_events()
+                .into_iter()
+                .filter_map(|(id, kind, payload)| match payload {
+                    EventPayload::Touch(t) => {
+                        assert_eq!((id, kind), (ROOT_ID, EventKind::Touch));
+                        let p = t.points.iter().find(|p| p.changed).unwrap();
+                        let at = (p.location.x.0, p.location.y.0);
+                        Some((t.phase, p.path.clone(), p.target, at, t.points.len()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Nobody listens: only the item hears it.
+        send(PointerKind::Down, 30.0, 30.0, 0, 1, 1, false);
+        send(PointerKind::Up, 30.0, 30.0, 0, 0, 1, false);
+        assert!(touches().is_empty());
+        assert_eq!(log.borrow_mut().drain(..).count(), 2);
+
+        around.state_mut().events.set(EventKind::Touch, true);
+
+        // The mouse: a rest is no move, and the item gets everything.
+        send(PointerKind::Down, 30.0, 30.0, 0, 1, 1, false);
+        send(PointerKind::Move, 30.0, 30.0, 0, 1, 1, false);
+        send(PointerKind::Move, 40.0, 35.0, 0, 1, 1, false);
+        send(PointerKind::Up, 40.0, 35.0, 0, 0, 1, false);
+        assert_eq!(
+            touches(),
+            vec![
+                (TouchPhase::Start, vec![2], 3, (20.0, 20.0), 1),
+                (TouchPhase::Move, vec![], 3, (30.0, 25.0), 1),
+                (TouchPhase::End, vec![], 3, (30.0, 25.0), 1),
+            ]
+        );
+        assert_eq!(log.borrow_mut().drain(..).count(), 4);
+
+        // Its other buttons are no touch, alone or during one.
+        send(PointerKind::Down, 30.0, 30.0, 1, 2, 1, false);
+        send(PointerKind::Up, 30.0, 30.0, 1, 0, 1, false);
+        assert!(touches().is_empty());
+        send(PointerKind::Down, 30.0, 30.0, 0, 1, 1, false);
+        send(PointerKind::Down, 30.0, 30.0, 1, 3, 1, false);
+        send(PointerKind::Up, 30.0, 30.0, 1, 1, 1, false);
+        send(PointerKind::Up, 30.0, 30.0, 0, 0, 1, false);
+        assert_eq!(
+            touches().iter().map(|t| t.0).collect::<Vec<_>>(),
+            vec![TouchPhase::Start, TouchPhase::End]
+        );
+
+        // A release that never came: the old touch ends before the next one.
+        send(PointerKind::Down, 30.0, 30.0, 0, 1, 1, false);
+        send(PointerKind::Down, 50.0, 50.0, 0, 1, 1, false);
+        send(PointerKind::Up, 50.0, 50.0, 0, 0, 1, false);
+        assert_eq!(
+            touches().iter().map(|t| t.0).collect::<Vec<_>>(),
+            vec![
+                TouchPhase::Start,
+                TouchPhase::Cancel,
+                TouchPhase::Start,
+                TouchPhase::End
+            ]
+        );
+
+        // Two fingers are down together, and the view's removal cancels them.
+        send(PointerKind::Down, 30.0, 30.0, 0, 1, 42, true);
+        send(PointerKind::Down, 50.0, 50.0, 0, 1, 43, true);
+        assert_eq!(
+            touches().iter().map(|t| (t.0, t.4)).collect::<Vec<_>>(),
+            vec![(TouchPhase::Start, 1), (TouchPhase::Start, 2)]
+        );
+        removed(&surface, &host);
+        assert_eq!(
+            touches().iter().map(|t| t.0).collect::<Vec<_>>(),
+            vec![TouchPhase::Cancel, TouchPhase::Cancel]
+        );
+        assert!(surface.input.raw_touches.borrow().is_empty());
 
         reset(&surface);
     }
