@@ -111,7 +111,10 @@ fn active_context() -> Option<(gtk::IMContext, bool)> {
         .into_iter()
         .flatten()
         .filter_map(|window| window.downcast::<gtk::Window>().ok())
-        .find(|window| window.is_active())?;
+        // Before GTK 4.18 a window hidden while active stays `is-active`
+        // (`gtk_window_unmap` does not clear it): the window being typed
+        // in is then a second active one.
+        .find(|window| window.is_active() && window.is_mapped())?;
     let focus = GtkWindowExt::focus(&window)?;
     if let Some(context) = im_context(&focus) {
         return Some((context, false));
