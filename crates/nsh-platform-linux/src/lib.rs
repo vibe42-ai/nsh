@@ -98,5 +98,5 @@ pub use crate::{
     links::set_exec_args,
     native::{ComponentContext, ComponentFactory, Components, NativeComponent},
     presenting::{native_view, presenting_window},
-    replace::replace_app,
+    replace::{patch_app, replace_app},
 };

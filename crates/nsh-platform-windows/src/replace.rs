@@ -18,7 +18,7 @@ use std::{
 };
 
 use nsh_core::desktop::WindowKind;
-use nsh_engine::{Bundle, EngineConfig};
+use nsh_engine::{Bundle, EngineConfig, HotUpdate};
 
 use crate::{app_window::Kept, image::AssetBase, surface::Surface, window::UiThread};
 
@@ -92,6 +92,27 @@ pub fn replace_app(
         settle(Instant::now(), move || {
             crate::app::replace_running(bundle, asset_base, on_start);
         });
+    });
+}
+
+/// Applies a development update to the app [`crate::run_app`] runs, in place:
+/// the changed modules run again, everything else keeps its state. For a host
+/// that takes its bundles from a dev server itself (`nsh_dev::DevClient`),
+/// without this crate's `dev` feature. The running bundle must be one the dev
+/// server sent (the hot format, [`nsh_engine::Policy::development`]).
+///
+/// `on_failed` runs on the UI thread (or the caller's thread when no standalone
+/// app is running) when the update cannot be applied in place: load its whole
+/// bundle with [`replace_app`]. An update whose code throws is logged instead,
+/// as the next one can fix it. May be called from any thread. A [`replace_app`]
+/// before it may still wait for the user to finish: send updates only once its
+/// `on_start` ran.
+pub fn patch_app(update: HotUpdate, on_failed: impl Fn() + Send + 'static) {
+    let Some(ui) = *UI.lock().unwrap_or_else(|e| e.into_inner()) else {
+        return on_failed();
+    };
+    ui.invoke(move || {
+        crate::app::patch_running(update, on_failed);
     });
 }
 
@@ -194,5 +215,30 @@ fn close_kept(surface: &Surface) {
     let kept = surface.replacing.kept.take();
     for k in kept {
         crate::app_window::close_kept(k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use super::*;
+
+    #[test]
+    fn patch_app_reports_failure_without_standalone_app() {
+        let failed = Arc::new(AtomicBool::new(false));
+        let flag = failed.clone();
+        patch_app(
+            HotUpdate {
+                name: "hot-1.js".to_owned(),
+                code: String::new(),
+                source_map: None,
+            },
+            move || flag.store(true, Ordering::SeqCst),
+        );
+        assert!(failed.load(Ordering::SeqCst));
     }
 }

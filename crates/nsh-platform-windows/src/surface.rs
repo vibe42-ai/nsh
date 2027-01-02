@@ -1281,7 +1281,6 @@ impl Surface {
     }
 
     /// Runs `f` when a hot update could not be applied in place.
-    #[cfg(feature = "dev")]
     pub(crate) fn set_hot_update_failed(&self, f: impl Fn() + 'static) {
         *self.on_hot_update_failed.borrow_mut() = Some(Box::new(f));
     }

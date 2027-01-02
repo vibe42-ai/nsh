@@ -342,8 +342,9 @@ adds what a reload does not need:
   a host ignores what comes after its verdict. On Windows, where a bundle that does not load at launch ends the app
   with a message, one on trial has 2 s to be replaced first.
 - **Development.** A host that talks to a dev server itself (`nsh_dev::DevClient`), in a build without the `dev`
-  feature, loads each bundle with `replace_app` and its assets from `AssetBase::Http`. On macOS `patch_app` applies the
-  server's hot updates between them, keeping the app's state; the other platforms replace the app on every build.
+  feature, loads each bundle with `replace_app` and its assets from `AssetBase::Http`. On macOS, Linux and Windows
+  `patch_app` applies the server's hot updates between them, keeping the app's state; iOS replaces the app on every
+  build.
 
 ### Windows on phones and tablets: one engine each
 

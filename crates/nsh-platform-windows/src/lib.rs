@@ -114,6 +114,6 @@ pub use crate::{
         Wheel, WindowPlacement,
     },
     presenting::{ElementBounds, element_bounds, presenting_window},
-    replace::replace_app,
+    replace::{patch_app, replace_app},
     text::DWriteTextEngine,
 };
