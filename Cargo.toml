@@ -272,7 +272,10 @@ windows-numerics = "0.3"
 webview2-com = "0.39"
 # The Linux backend (GTK 4.14+: Ubuntu 24.04, Debian 13, Fedora 40).
 gtk4 = { version = "0.11", features = ["v4_14"] }
-pango = { version = "0.22", features = ["v1_44"] }
+# pango 0.22.12 changed public signatures in a patch release (`Analysis::font`
+# now returns `Option<Font>`, `AttrList` needs `&mut`); hold below it until
+# nsh-platform-linux is ported.
+pango = { version = ">=0.22, <0.22.12", features = ["v1_44"] }
 pangocairo = "0.22"
 # The Linux backend's web views (its feature `webview`) open WebKitGTK 6.0 (2.42+ for
 # downloads) with libloading the first time a page is made.
